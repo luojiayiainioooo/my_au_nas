@@ -1127,6 +1127,23 @@ fun FilesScreen(config: ServerConfig) {
             val chosenItems = displayedFiles.filter { it.name in selectedNames }
             val chosenNames = chosenItems.map { it.name }
             LiquidGlassCard(contentPadding = 12.dp, tintColor = Color(0x2A0EA5E9)) {
+                LiquidGlassButton(
+                    text = "批量下载到手机 (${chosenItems.size} 项)",
+                    icon = Icons.Rounded.Download,
+                    accentStart = Color(0xFF0EA5E9),
+                    accentEnd = LiquidPalette.FireflyTeal,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val batch = chosenItems.map { item ->
+                            val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                            Triple(full, item.name, item.isDir)
+                        }
+                        exitMultiSelect()
+                        TransferService.startDownloadBatch(context, batch)
+                        Toast.makeText(context, "⬇️ 已加入后台批量下载 (${batch.size} 项)", Toast.LENGTH_SHORT).show()
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LiquidGlassButton(
                         text = "复制",

@@ -62,6 +62,7 @@ class TransferService : Service() {
         private const val ACTION_UPLOAD = "io.github.auconputer.TRANSFER_UPLOAD"
         private const val ACTION_UPLOAD_CACHE = "io.github.auconputer.TRANSFER_UPLOAD_CACHE"
         private const val ACTION_DOWNLOAD = "io.github.auconputer.TRANSFER_DOWNLOAD"
+        private const val ACTION_DOWNLOAD_BATCH = "io.github.auconputer.TRANSFER_DOWNLOAD_BATCH"
         private const val ACTION_CANCEL = "io.github.auconputer.TRANSFER_CANCEL"
 
         private const val EXTRA_REMOTE_DIR = "remote_dir"
@@ -70,6 +71,9 @@ class TransferService : Service() {
         private const val EXTRA_URIS = "upload_uris"
         private const val EXTRA_CACHE_PATHS = "cache_paths"
         private const val EXTRA_CACHE_NAMES = "cache_names"
+        private const val EXTRA_BATCH_PATHS = "batch_paths"
+        private const val EXTRA_BATCH_NAMES = "batch_names"
+        private const val EXTRA_BATCH_IS_DIRS = "batch_is_dirs"
 
         private const val CHANNEL_ID = "grammer_transfer_live"
         private const val NOTIF_ID = 5246
@@ -104,6 +108,21 @@ class TransferService : Service() {
                 action = ACTION_DOWNLOAD
                 putExtra(EXTRA_REMOTE_PATH, remoteFullPath)
                 putExtra(EXTRA_FILE_NAME, fileName)
+            }
+            context.startForegroundService(intent)
+        }
+
+        /**
+         * 批量后台下载多个文件/文件夹（文件夹自动递归展开并保留子目录结构）
+         * items: Triple(remoteFullPath, name, isDir)
+         */
+        fun startDownloadBatch(context: Context, items: List<Triple<String, String, Boolean>>) {
+            if (items.isEmpty()) return
+            val intent = Intent(context, TransferService::class.java).apply {
+                action = ACTION_DOWNLOAD_BATCH
+                putStringArrayListExtra(EXTRA_BATCH_PATHS, ArrayList(items.map { it.first }))
+                putStringArrayListExtra(EXTRA_BATCH_NAMES, ArrayList(items.map { it.second }))
+                putExtra(EXTRA_BATCH_IS_DIRS, items.map { it.third }.toBooleanArray())
             }
             context.startForegroundService(intent)
         }
@@ -194,6 +213,20 @@ class TransferService : Service() {
                 startForeground(NOTIF_ID, buildNotif("⬇️ 准备后台下载: $fileName", "正在建立高速连接...", 0, true))
                 currentJob?.cancel()
                 currentJob = scope.launch { runDownload(fullPath, fileName) }
+            }
+            ACTION_DOWNLOAD_BATCH -> {
+                val paths = intent.getStringArrayListExtra(EXTRA_BATCH_PATHS) ?: return START_NOT_STICKY
+                val names = intent.getStringArrayListExtra(EXTRA_BATCH_NAMES) ?: return START_NOT_STICKY
+                val isDirs = intent.getBooleanArrayExtra(EXTRA_BATCH_IS_DIRS) ?: BooleanArray(paths.size)
+                if (paths.isEmpty()) return START_NOT_STICKY
+                startForeground(NOTIF_ID, buildNotif("⬇️ 准备批量下载 (${paths.size} 项)...", "正在解析下载队列...", 0, true))
+                currentJob?.cancel()
+                currentJob = scope.launch {
+                    val entries = paths.mapIndexed { i, p ->
+                        Triple(p, names.getOrNull(i) ?: p.substringAfterLast('/'), isDirs.getOrElse(i) { false })
+                    }
+                    runDownloadBatch(entries)
+                }
             }
         }
         return START_NOT_STICKY
@@ -340,62 +373,153 @@ class TransferService : Service() {
         }
     }
 
+    private suspend fun downloadSingleFile(
+        host: String,
+        nasPort: Int,
+        nasUser: String,
+        nasPass: String,
+        tok: String,
+        fullPath: String,
+        fileName: String,
+        relativeSubDir: String,
+        idxLabel: String
+    ) {
+        val rawUrl = openList.getDownloadUrl(host, nasPort, nasUser, nasPass, fullPath).getOrThrow()
+        val req = Request.Builder().url(rawUrl).header("Authorization", tok).build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val body = resp.body ?: error("空文件流")
+            val totalBytes = body.contentLength()
+
+            val subClean = relativeSubDir.trim('/').replace("\\", "/")
+            val relPath = if (subClean.isBlank()) {
+                "${Environment.DIRECTORY_DOWNLOADS}/my_au_nas"
+            } else {
+                "${Environment.DIRECTORY_DOWNLOADS}/my_au_nas/$subClean"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val dstUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("无法创建下载文件")
+
+            val startMs = System.currentTimeMillis()
+            var lastUiMs = 0L
+            try {
+                contentResolver.openOutputStream(dstUri)?.use { out ->
+                    body.byteStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            if (currentJob?.isCancelled == true) throw CancellationException("User canceled")
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            copied += r
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiMs >= 350 || (totalBytes > 0 && copied >= totalBytes)) {
+                                lastUiMs = now
+                                publishProgress(false, fileName, idxLabel, copied, totalBytes, startMs, now)
+                            }
+                        }
+                    }
+                } ?: error("输出流打开失败")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(dstUri, values, null, null)
+            } catch (e: Exception) {
+                contentResolver.delete(dstUri, null, null)
+                throw e
+            }
+        }
+    }
+
+    private suspend fun collectFilesRecursively(
+        host: String,
+        nasPort: Int,
+        nasUser: String,
+        nasPass: String,
+        remoteDir: String,
+        relativeSubDir: String,
+        depth: Int,
+        out: MutableList<Triple<String, String, String>>
+    ) {
+        if (depth > 8) return
+        if (currentJob?.isCancelled == true) throw CancellationException("User canceled")
+        val children = openList.listDir(host, nasPort, nasUser, nasPass, remoteDir).getOrElse { return }
+        for (child in children) {
+            val childPath = if (remoteDir == "/") "/${child.name}" else "${remoteDir.trimEnd('/')}/${child.name}"
+            if (child.isDir) {
+                val nextSub = if (relativeSubDir.isBlank()) child.name else "$relativeSubDir/${child.name}"
+                collectFilesRecursively(host, nasPort, nasUser, nasPass, childPath, nextSub, depth + 1, out)
+            } else {
+                out += Triple(childPath, child.name, relativeSubDir)
+            }
+        }
+    }
+
     private suspend fun runDownload(fullPath: String, fileName: String) {
         try {
             val cfg = ServerConfigStore(applicationContext).getCurrent()
             val ep = SmartEndpointResolver.resolve(cfg)
             if (ep.host.isBlank()) error("尚未配置服务器地址")
-            val rawUrl = openList.getDownloadUrl(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword, fullPath).getOrThrow()
             val tok = openList.ensureToken(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword)
-
-            val req = Request.Builder().url(rawUrl).header("Authorization", tok).build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body ?: error("空文件流")
-                val totalBytes = body.contentLength()
-
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/my_au_nas")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val dstUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: error("无法创建下载文件")
-
-                val startMs = System.currentTimeMillis()
-                var lastUiMs = 0L
-                try {
-                    contentResolver.openOutputStream(dstUri)?.use { out ->
-                        body.byteStream().use { input ->
-                            val buf = ByteArray(64 * 1024)
-                            var copied = 0L
-                            while (true) {
-                                if (currentJob?.isCancelled == true) throw CancellationException("User canceled")
-                                val r = input.read(buf)
-                                if (r <= 0) break
-                                out.write(buf, 0, r)
-                                copied += r
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiMs >= 350 || (totalBytes > 0 && copied >= totalBytes)) {
-                                    lastUiMs = now
-                                    publishProgress(false, fileName, "", copied, totalBytes, startMs, now)
-                                }
-                            }
-                        }
-                    } ?: error("输出流打开失败")
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    contentResolver.update(dstUri, values, null, null)
-                } catch (e: Exception) {
-                    contentResolver.delete(dstUri, null, null)
-                    throw e
-                }
-            }
+            downloadSingleFile(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword, tok, fullPath, fileName, "", "")
             finishTransfer("✅ 已下载至 Download/my_au_nas/$fileName")
         } catch (_: CancellationException) {
             finishTransfer("已取消下载")
         } catch (e: Exception) {
             finishTransfer("❌ 下载失败: ${e.message ?: "网络异常"}")
+        }
+    }
+
+    private suspend fun runDownloadBatch(entries: List<Triple<String, String, Boolean>>) {
+        try {
+            val cfg = ServerConfigStore(applicationContext).getCurrent()
+            val ep = SmartEndpointResolver.resolve(cfg)
+            if (ep.host.isBlank()) error("尚未配置服务器地址")
+            val tok = openList.ensureToken(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword)
+
+            // 展开所有选中的文件与文件夹
+            val tasks = mutableListOf<Triple<String, String, String>>()
+            for ((fullPath, name, isDir) in entries) {
+                if (isDir) {
+                    collectFilesRecursively(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword, fullPath, name, 0, tasks)
+                } else {
+                    tasks += Triple(fullPath, name, "")
+                }
+            }
+            if (tasks.isEmpty()) {
+                finishTransfer("所选目录为空，无文件可下载")
+                return
+            }
+
+            var okCount = 0
+            var failCount = 0
+            for ((idx, task) in tasks.withIndex()) {
+                val (fullPath, fileName, subDir) = task
+                val idxLabel = if (tasks.size > 1) "(${idx + 1}/${tasks.size}) " else ""
+                try {
+                    downloadSingleFile(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword, tok, fullPath, fileName, subDir, idxLabel)
+                    okCount++
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    failCount++
+                }
+            }
+            val msg = if (failCount == 0) {
+                "✅ 批量下载完成 ($okCount/${tasks.size} 个文件) → Download/my_au_nas"
+            } else {
+                "⚠️ 批量下载完成：成功 $okCount，失败 $failCount"
+            }
+            finishTransfer(msg)
+        } catch (_: CancellationException) {
+            finishTransfer("已取消批量下载")
+        } catch (e: Exception) {
+            finishTransfer("❌ 批量下载失败: ${e.message ?: "网络异常"}")
         }
     }
 
