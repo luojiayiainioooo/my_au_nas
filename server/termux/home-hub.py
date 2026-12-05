@@ -397,6 +397,19 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(e)}, code=400)
             return
 
+        if parsed.path == "/api/nas/stats":
+            if not self._check_auth(parsed):
+                self._send_json({"error": "unauthorized"}, code=401)
+                return
+            qs = parse_qs(parsed.query)
+            rel_path = (qs.get("path") or ["/"])[0]
+            try:
+                res = nas_ops_mod.get_path_stats(rel_path)
+                self._send_json(res)
+            except Exception as e:
+                self._send_json({"error": str(e)}, code=400)
+            return
+
         if parsed.path == "/api/nas/thumb":
             if not self._check_auth(parsed):
                 self.send_response(401)

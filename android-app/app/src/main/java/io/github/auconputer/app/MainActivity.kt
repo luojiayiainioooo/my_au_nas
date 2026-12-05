@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,11 +122,17 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { configStore.save(config.copy(pcName = newName)) }
                                 }
                             )
-                            1 -> FilesScreen(config = config)
-                            2 -> SettingsScreen(
+                            1 -> FilesScreen(
                                 config = config,
-                                onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                onBackToHome = { selectedTab = 0 }
                             )
+                            2 -> {
+                                BackHandler(enabled = true) { selectedTab = 0 }
+                                SettingsScreen(
+                                    config = config,
+                                    onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                )
+                            }
                         }
                     }
 

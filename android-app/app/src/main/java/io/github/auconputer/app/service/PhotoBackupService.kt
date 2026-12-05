@@ -42,6 +42,8 @@ data class PhotoBackupState(
     val doneCount: Int = 0,
     val totalPending: Int = 0,
     val skippedCount: Int = 0,
+    val pendingImages: Int = 0,
+    val pendingVideos: Int = 0,
     val summary: String = ""
 )
 
@@ -50,7 +52,8 @@ private data class LocalMediaCandidate(
     val name: String,
     val size: Long,
     val dateSec: Long,
-    val signature: String
+    val signature: String,
+    val isVideo: Boolean
 )
 
 /**
@@ -80,6 +83,23 @@ class PhotoBackupService : Service() {
         fun cancelBackup(context: Context) {
             val intent = Intent(context, PhotoBackupService::class.java).setAction(ACTION_CANCEL)
             runCatching { context.startService(intent) }
+        }
+
+        /** 快速统计本机相册中图片与视频数量 Pair(图片张数, 视频个数) */
+        fun countLocalMedia(context: Context): Pair<Int, Int> {
+            fun countUri(uri: Uri): Int {
+                return runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        "${MediaStore.MediaColumns.SIZE} > 0",
+                        null,
+                        null
+                    )?.use { it.count } ?: 0
+                }.getOrDefault(0)
+            }
+            return countUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) to
+                countUri(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
         }
     }
 
@@ -141,9 +161,13 @@ class PhotoBackupService : Service() {
             }
 
             val backed = extras.getBackedUpSignatures()
-            val allMedia = scanLocalMedia()
+            val filter = extras.photoBackupFilter
+            val splitByType = extras.photoSplitByType
+            val allMedia = scanLocalMedia(filter)
             val pending = allMedia.filter { it.signature !in backed }
             val skipped = allMedia.size - pending.size
+            val pendingImgCount = pending.count { !it.isVideo }
+            val pendingVidCount = pending.count { it.isVideo }
 
             if (pending.isEmpty()) {
                 extras.lastBackupTimeMs = System.currentTimeMillis()
@@ -155,27 +179,36 @@ class PhotoBackupService : Service() {
             val ensuredDirs = mutableSetOf<String>()
             val ymFmt = SimpleDateFormat("yyyy/MM", Locale.US)
 
-            var uploaded = 0
+            var uploadedImg = 0
+            var uploadedVid = 0
             for ((idx, item) in pending.withIndex()) {
                 if (backupJob?.isCancelled == true) throw CancellationException("canceled")
 
                 val ym = ymFmt.format(Date(item.dateSec * 1000L))
-                val targetDir = "$baseDir/$ym"
+                val targetDir = if (splitByType) {
+                    val typeDir = if (item.isVideo) "视频" else "图片"
+                    "$baseDir/$typeDir/$ym"
+                } else {
+                    "$baseDir/$ym"
+                }
                 if (targetDir !in ensuredDirs) {
                     ensureDirChain(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword, targetDir)
                     ensuredDirs += targetDir
                 }
 
+                val kindTag = if (item.isVideo) "视频" else "图片"
                 _state.value = PhotoBackupState(
                     running = true,
                     currentFile = item.name,
                     doneCount = idx,
                     totalPending = pending.size,
                     skippedCount = skipped,
-                    summary = "正在备份 (${idx + 1}/${pending.size}) ${item.name}"
+                    pendingImages = pendingImgCount,
+                    pendingVideos = pendingVidCount,
+                    summary = "正在备份$kindTag (${idx + 1}/${pending.size}) ${item.name}"
                 )
                 val pct = ((idx.toFloat() / pending.size.toFloat()) * 100).toInt()
-                notifyProgress("📸 相册备份中 (${idx + 1}/${pending.size})", item.name, pct)
+                notifyProgress("📸 相册备份中 (${idx + 1}/${pending.size})", "[$kindTag] ${item.name}", pct)
 
                 val res = openList.uploadFile(
                     context = applicationContext,
@@ -191,12 +224,12 @@ class PhotoBackupService : Service() {
                 )
                 if (res.isSuccess) {
                     extras.addBackedUpSignature(item.signature)
-                    uploaded++
+                    if (item.isVideo) uploadedVid++ else uploadedImg++
                 }
             }
 
             extras.lastBackupTimeMs = System.currentTimeMillis()
-            finishBackup("✅ 相册备份完成：新增 $uploaded 项，跳过已备 $skipped 项")
+            finishBackup("✅ 备份完成：新增 $uploadedImg 张图片、$uploadedVid 个视频（跳过已备 $skipped 项）")
         } catch (_: CancellationException) {
             finishBackup("已取消相册备份")
         } catch (e: Exception) {
@@ -213,12 +246,15 @@ class PhotoBackupService : Service() {
         }
     }
 
-    private fun scanLocalMedia(): List<LocalMediaCandidate> {
+    private fun scanLocalMedia(filter: String = "all"): List<LocalMediaCandidate> {
         val result = mutableListOf<LocalMediaCandidate>()
-        val targets = listOf(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        )
+        val targets = mutableListOf<Pair<Uri, Boolean>>()
+        if (filter == "all" || filter == "image") {
+            targets += MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false
+        }
+        if (filter == "all" || filter == "video") {
+            targets += MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
+        }
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
@@ -226,7 +262,7 @@ class PhotoBackupService : Service() {
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATE_MODIFIED
         )
-        for (collection in targets) {
+        for ((collection, isVideo) in targets) {
             runCatching {
                 contentResolver.query(
                     collection,
@@ -249,7 +285,7 @@ class PhotoBackupService : Service() {
                         val mod = c.getLong(modCol)
                         val uri = ContentUris.withAppendedId(collection, id)
                         val sig = "$name|$size|$mod"
-                        result += LocalMediaCandidate(uri, name, size, added, sig)
+                        result += LocalMediaCandidate(uri, name, size, added, sig, isVideo)
                     }
                 }
             }

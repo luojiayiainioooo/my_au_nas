@@ -39,13 +39,15 @@
   - **Dedicated Foreground Transfer Service + Live Telemetry**: `TransferService` keeps uploads/downloads alive with screen off, calculating real-time throughput (`MB/s`) and ETA with 350ms throttled UI updates. External share-to-upload tasks safely stage via private cache and auto-clean on completion;
   - **Server-Side FFmpeg Thumbnail Disk Cache**: Image and video thumbnails are generated once on the server and cached on disk for millisecond-level subsequent loads.
 - **Full-Featured Home NAS Manager**:
-  - Browse, mkdir, rename, multi-select, **copy / cut / paste / move**, and batch share;
+  - Browse, mkdir, rename, multi-select, **batch download (including recursive folder downloads preserving sub-directories)**, **copy / cut / paste / move**, and batch share;
+  - **Folder & File Properties Analytics**: Fast server-side `/api/nas/stats` (with automatic client-side fallback) showing total size, folder/file counts, **exact photo & video counts**, category breakdowns, and top file formats (including camera RAW formats like `.cr2`/`.nef`/`.arw`);
+  - **Smart Back-Gesture Navigation**: Swiping back in the Files tab gracefully exits multi-select/search/trash, navigates up parent folders, and returns to the Dashboard instead of accidentally exiting the app;
   - System Share target (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) to upload files directly from any app;
   - **Recycle Bin (`/.Trash`)** with one-tap restore or empty;
   - **Fast recursive search**, sorting, type filters, and **server-side extract / compress** (ZIP / TAR / TGZ).
 - **Gallery, Auto-Backup & Built-In Readers**:
   - **3 View Modes**: List with rounded thumbnails, 3-column Grid, and Date-Grouped Photo Timeline;
-  - **Incremental Photo/Video Backup**: Auto-archives into `YYYY/MM` folders with deduplication and Wi-Fi-only toggle;
+  - **Classified Incremental Photo/Video Backup**: Live local photo/video counts, filter by **All / Photos Only / Videos Only**, and optional split archival into `图片/YYYY/MM` & `视频/YYYY/MM` with deduplication and Wi-Fi-only toggle;
   - **Native Offline Readers**: Zoomable PDF (`PdfRenderer`), pure-Kotlin OpenXML Office (`.docx` / `.xlsx` / `.pptx`), image viewer, and code/Markdown preview.
 - **Streaming Media Player & HyperOS Dynamic Island**:
   - Stream audio/video without downloading, with rotation toggle, immersive fullscreen, horizontal swipe seek, speed control (`1.0x–2.0x`), resume-from-last-position, and auto-play next;

@@ -79,6 +79,16 @@ class NasExtrasStore(context: Context) {
         get() = prefs.getString("photo_backup_dir", "/Backups/Photos") ?: "/Backups/Photos"
         set(v) = prefs.edit().putString("photo_backup_dir", v.ifBlank { "/Backups/Photos" }).apply()
 
+    /** 备份筛选：all=全部(图片+视频), image=仅图片, video=仅视频 */
+    var photoBackupFilter: String
+        get() = prefs.getString("photo_backup_filter", "all") ?: "all"
+        set(v) = prefs.edit().putString("photo_backup_filter", v).apply()
+
+    /** 是否按中文子目录「图片」「视频」分类归档 */
+    var photoSplitByType: Boolean
+        get() = prefs.getBoolean("photo_split_by_type", true)
+        set(v) = prefs.edit().putBoolean("photo_split_by_type", v).apply()
+
     var lastBackupTimeMs: Long
         get() = prefs.getLong("photo_last_backup_ms", 0L)
         set(v) = prefs.edit().putLong("photo_last_backup_ms", v).apply()

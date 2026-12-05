@@ -84,6 +84,33 @@ data class GlobalSearchItem(
     val modified: String
 )
 
+data class CategoryStat(
+    val count: Int = 0,
+    val size: Long = 0L
+)
+
+data class ExtCount(
+    val ext: String,
+    val count: Int
+)
+
+data class PathStatsResult(
+    val path: String,
+    val name: String,
+    val isDir: Boolean,
+    val totalSize: Long,
+    val fileCount: Int,
+    val dirCount: Int,
+    val modified: String,
+    val image: CategoryStat,
+    val video: CategoryStat,
+    val audio: CategoryStat,
+    val doc: CategoryStat,
+    val archive: CategoryStat,
+    val other: CategoryStat,
+    val topExts: List<ExtCount>
+)
+
 class HomeHubClient {
     private val statusHttp = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -331,6 +358,57 @@ class HomeHubClient {
                     )
                 }
                 out
+            }
+        }
+    }
+
+    suspend fun fetchPathStats(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String
+    ): Result<PathStatsResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pEnc = URLEncoder.encode(relPath.ifBlank { "/" }, "UTF-8")
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/stats?path=$pEnc")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "HTTP ${resp.code}"))
+                }
+                val cats = j.optJSONObject("categories") ?: JSONObject()
+                fun cat(key: String): CategoryStat {
+                    val o = cats.optJSONObject(key)
+                    return CategoryStat(
+                        count = o?.optInt("count", 0) ?: 0,
+                        size = o?.optLong("size", 0L) ?: 0L
+                    )
+                }
+                val extArr = j.optJSONArray("top_exts") ?: JSONArray()
+                val exts = mutableListOf<ExtCount>()
+                for (i in 0 until extArr.length()) {
+                    val o = extArr.getJSONObject(i)
+                    exts += ExtCount(o.optString("ext"), o.optInt("count", 0))
+                }
+                PathStatsResult(
+                    path = j.optString("path", relPath),
+                    name = j.optString("name", ""),
+                    isDir = j.optBoolean("is_dir", true),
+                    totalSize = j.optLong("total_size", 0L),
+                    fileCount = j.optInt("file_count", 0),
+                    dirCount = j.optInt("dir_count", 0),
+                    modified = j.optString("modified", ""),
+                    image = cat("image"),
+                    video = cat("video"),
+                    audio = cat("audio"),
+                    doc = cat("doc"),
+                    archive = cat("archive"),
+                    other = cat("other"),
+                    topExts = exts
+                )
             }
         }
     }

@@ -6,13 +6,18 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Cancel
@@ -24,6 +29,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -43,12 +50,14 @@ import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * 手机相册自动增量备份面板（按 年/月 自动归档至 NAS，去重不重复传）
+ * 手机相册自动增量备份面板（支持图片/视频分类筛选、按中文子目录「图片」「视频」归档、增量去重）
  */
 @Composable
 fun PhotoBackupDialog(onDismiss: () -> Unit) {
@@ -59,6 +68,10 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
     var autoEnabled by remember { mutableStateOf(store.photoAutoBackupEnabled) }
     var wifiOnly by remember { mutableStateOf(store.photoWifiOnly) }
     var backupDir by remember { mutableStateOf(store.photoBackupDir) }
+    var backupFilter by remember { mutableStateOf(store.photoBackupFilter) }
+    var splitByType by remember { mutableStateOf(store.photoSplitByType) }
+    var localCounts by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
     val backedCount = remember(liveState.running, liveState.doneCount) { store.getBackedUpCount() }
     val lastTimeLabel = remember(liveState.running) {
         val ts = store.lastBackupTimeMs
@@ -78,6 +91,12 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
+    LaunchedEffect(Unit) {
+        if (hasMediaPerm()) {
+            localCounts = withContext(Dispatchers.IO) { PhotoBackupService.countLocalMedia(context) }
+        }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.any { it }) {
             store.photoBackupDir = backupDir.trim().ifBlank { "/Backups/Photos" }
@@ -95,14 +114,77 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
         title = {
             Column {
                 Text("手机相册自动备份", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text("按 年/月 自动归档至 NAS，增量去重不重复上传", color = LiquidPalette.FireflyTeal, fontSize = 11.sp)
+                Text("支持图片/视频分类归档，增量去重不重复上传", color = LiquidPalette.FireflyTeal, fontSize = 11.sp)
             }
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 LiquidGlassCard(cornerRadius = 14.dp, contentPadding = 12.dp) {
                     Text("已安全备份：$backedCount 个照片/视频", color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text("上次同步：$lastTimeLabel", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    localCounts?.let { (imgs, vids) ->
+                        Text("本机相册统计：图片 $imgs 张 · 视频 $vids 个", color = LiquidPalette.FireflyTeal, fontSize = 12.sp)
+                    }
+                    Text("上次同步：$lastTimeLabel", color = LiquidPalette.TextSecondary, fontSize = 11.sp)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("备份内容分类", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val options = listOf("all" to "全部", "image" to "仅图片", "video" to "仅视频")
+                        options.forEach { (key, label) ->
+                            val selected = backupFilter == key
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) LiquidPalette.FireflyTeal.copy(alpha = 0.28f) else Color(0x18FFFFFF))
+                                    .border(
+                                        1.dp,
+                                        if (selected) LiquidPalette.FireflyTeal else Color(0x28FFFFFF),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        backupFilter = key
+                                        store.photoBackupFilter = key
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color.White else LiquidPalette.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("按「图片 / 视频」分目录归档", color = LiquidPalette.TextPrimary, fontSize = 14.sp)
+                        val cleanRoot = backupDir.trimEnd('/').ifBlank { "/Backups/Photos" }
+                        Text(
+                            if (splitByType) "归档至 $cleanRoot/图片/年/月 与 视频/年/月"
+                            else "统一归档至 $cleanRoot/年/月",
+                            color = LiquidPalette.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = splitByType,
+                        onCheckedChange = {
+                            splitByType = it
+                            store.photoSplitByType = it
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LiquidPalette.FireflyTeal)
+                    )
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -154,6 +236,11 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                     val ratio = if (liveState.totalPending > 0) {
                         (liveState.doneCount.toFloat() / liveState.totalPending.toFloat()).coerceIn(0f, 1f)
                     } else 0f
+                    Text(
+                        "待同步：图片 ${liveState.pendingImages} 张 · 视频 ${liveState.pendingVideos} 个",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 11.sp
+                    )
                     Text(liveState.summary, color = LiquidPalette.FireflyTeal, fontSize = 12.sp)
                     LiquidProgressBar(progress = ratio)
                     LiquidGlassButton(

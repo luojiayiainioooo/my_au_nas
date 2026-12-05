@@ -207,6 +207,121 @@ def search_files(query: str, base_dir: str = "/", limit: int = 120) -> list:
     return results
 
 
+_STAT_IMAGE_EXTS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif",
+    ".raw", ".dng", ".svg", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2",
+}
+_STAT_VIDEO_EXTS = {
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".flv", ".wmv", ".ts", ".3gp", ".rmvb",
+}
+_STAT_AUDIO_EXTS = {
+    ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".opus", ".wma", ".ape",
+}
+_STAT_DOC_EXTS = {
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".csv", ".json", ".xml", ".epub",
+}
+_STAT_ARCHIVE_EXTS = {
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".apk", ".iso",
+}
+
+
+def _classify_ext(filename: str) -> str:
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in _STAT_IMAGE_EXTS:
+        return "image"
+    if ext in _STAT_VIDEO_EXTS:
+        return "video"
+    if ext in _STAT_AUDIO_EXTS:
+        return "audio"
+    if ext in _STAT_DOC_EXTS:
+        return "doc"
+    if ext in _STAT_ARCHIVE_EXTS:
+        return "archive"
+    return "other"
+
+
+def get_path_stats(rel_path: str) -> dict:
+    """快速统计文件夹或单文件的总大小、子目录数、文件数及图片/视频/音频/文档/压缩包分类统计。"""
+    target_abs = resolve_nas_path(rel_path or "/")
+    if not os.path.exists(target_abs):
+        raise FileNotFoundError("路径不存在")
+
+    norm_rel = to_nas_rel(target_abs)
+    name = os.path.basename(target_abs.rstrip("/")) or "NAS 根目录"
+    st = os.stat(target_abs)
+    modified = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))
+
+    categories = {
+        "image": {"count": 0, "size": 0},
+        "video": {"count": 0, "size": 0},
+        "audio": {"count": 0, "size": 0},
+        "doc": {"count": 0, "size": 0},
+        "archive": {"count": 0, "size": 0},
+        "other": {"count": 0, "size": 0},
+    }
+    ext_counts = {}
+
+    if os.path.isfile(target_abs):
+        cat = _classify_ext(name)
+        sz = st.st_size
+        categories[cat]["count"] = 1
+        categories[cat]["size"] = sz
+        ext = os.path.splitext(name)[1].lower().lstrip(".") or "无扩展名"
+        return {
+            "ok": True,
+            "path": norm_rel,
+            "name": name,
+            "is_dir": False,
+            "total_size": sz,
+            "file_count": 1,
+            "dir_count": 0,
+            "modified": modified,
+            "categories": categories,
+            "top_exts": [{"ext": ext, "count": 1}],
+        }
+
+    total_size = 0
+    file_count = 0
+    dir_count = 0
+    for root, dirs, files in os.walk(target_abs):
+        if norm_rel != "/.Trash":
+            dirs[:] = [d for d in dirs if d not in (".Trash", ".thumbnails")]
+        dir_count += len(dirs)
+        for fn in files:
+            if fn == ".nomedia":
+                continue
+            fp = os.path.join(root, fn)
+            try:
+                fst = os.stat(fp)
+                sz = fst.st_size
+            except OSError:
+                continue
+            file_count += 1
+            total_size += sz
+            cat = _classify_ext(fn)
+            categories[cat]["count"] += 1
+            categories[cat]["size"] += sz
+            ext = os.path.splitext(fn)[1].lower().lstrip(".") or "其他"
+            ext_counts[ext] = ext_counts.get(ext, 0) + 1
+
+    top_exts = [
+        {"ext": k, "count": v}
+        for k, v in sorted(ext_counts.items(), key=lambda kv: kv[1], reverse=True)[:8]
+    ]
+    return {
+        "ok": True,
+        "path": norm_rel,
+        "name": name,
+        "is_dir": True,
+        "total_size": total_size,
+        "file_count": file_count,
+        "dir_count": dir_count,
+        "modified": modified,
+        "categories": categories,
+        "top_exts": top_exts,
+    }
+
+
 class OfflineDownloadManager:
     def __init__(self):
         self._lock = threading.Lock()

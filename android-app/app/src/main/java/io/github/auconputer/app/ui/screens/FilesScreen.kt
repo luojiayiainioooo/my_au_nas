@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
@@ -179,7 +181,7 @@ private fun isArchiveFile(name: String): Boolean {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun FilesScreen(config: ServerConfig) {
+fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val client = remember { OpenListClient() }
@@ -217,6 +219,7 @@ fun FilesScreen(config: ServerConfig) {
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
 
     var selectedItem by remember { mutableStateOf<NasFileItem?>(null) }
+    var propertiesTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var showMkdirDialog by remember { mutableStateOf(false) }
     var mkdirName by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<NasFileItem?>(null) }
@@ -262,6 +265,24 @@ fun FilesScreen(config: ServerConfig) {
             }
             .onFailure { errorMsg = it.message ?: "读取目录失败" }
         loading = false
+    }
+
+    // 拦截网盘页面的系统返回手势（右滑）：优先退出多选/搜索/回收站/返回上级目录，根目录再返回主控页，避免误退 App
+    BackHandler(enabled = true) {
+        when {
+            multiSelectMode -> exitMultiSelect()
+            showSearchBar || globalSearchResults != null -> {
+                showSearchBar = false
+                searchQuery = ""
+                globalSearchResults = null
+            }
+            isTrashMode -> scope.launch { loadDir("/", false) }
+            currentPath != "/" -> {
+                val parent = currentPath.trimEnd('/').substringBeforeLast('/').ifBlank { "/" }
+                scope.launch { loadDir(parent, false) }
+            }
+            else -> onBackToHome()
+        }
     }
 
     /** 回收站软删除（若已在回收站中则永久彻底删除） */
@@ -446,6 +467,19 @@ fun FilesScreen(config: ServerConfig) {
 
     if (showPhotoBackupDialog) {
         PhotoBackupDialog(onDismiss = { showPhotoBackupDialog = false })
+    }
+
+    propertiesTarget?.let { (tPath, tName, tIsDir) ->
+        FolderPropertiesDialog(
+            targetPath = tPath,
+            targetName = tName,
+            isDir = tIsDir,
+            activeHost = activeHost,
+            config = config,
+            hubClient = hubClient,
+            openListClient = client,
+            onDismiss = { propertiesTarget = null }
+        )
     }
 
     if (showMkdirDialog) {
@@ -844,6 +878,19 @@ fun FilesScreen(config: ServerConfig) {
                         )
                     }
 
+                    // 属性统计（查看大小与图片/视频等分类数量）
+                    LiquidGlassButton(
+                        text = if (item.isDir) "查看文件夹属性（大小 · 图片/视频数）" else "查看文件属性",
+                        icon = Icons.Rounded.Info,
+                        accentStart = Color(0x3338BDF8),
+                        accentEnd = Color(0x332DD4BF),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            selectedItem = null
+                            propertiesTarget = Triple(fullPath, item.name, item.isDir)
+                        }
+                    )
+
                     // 复制 / 剪切 / 移动
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LiquidGlassButton(
@@ -982,6 +1029,12 @@ fun FilesScreen(config: ServerConfig) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = LiquidPalette.TextSecondary)
                     }
                 } else {
+                    IconButton(onClick = {
+                        val dirName = currentPath.trimEnd('/').substringAfterLast('/').ifBlank { "NAS 根目录" }
+                        propertiesTarget = Triple(currentPath, dirName, true)
+                    }) {
+                        Icon(Icons.Rounded.Info, contentDescription = "当前目录属性", tint = LiquidPalette.FireflyTeal)
+                    }
                     IconButton(onClick = { multiSelectMode = true }) {
                         Icon(Icons.Rounded.Checklist, contentDescription = "多选", tint = LiquidPalette.TextPrimary)
                     }
