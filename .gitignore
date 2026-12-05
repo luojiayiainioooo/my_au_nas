@@ -1,0 +1,29 @@
+# Sensitive local configs & credentials (NEVER COMMIT)
+.local/
+.cache/
+*.env
+!*.env.example
+!config.example.env
+credentials.txt
+preconfig.json
+id_ed25519*
+id_rsa*
+*.jks
+*.keystore
+
+# Android / Gradle build outputs
+local.properties
+**/build/
+**/.gradle/
+.idea/
+*.iml
+*.apk
+*.aab
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+**/.kotlin/
