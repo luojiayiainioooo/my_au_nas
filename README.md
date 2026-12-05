@@ -5,8 +5,8 @@
 <h1 align="center">my_au_nas</h1>
 
 <p align="center">
-  <b>把闲置安卓手机变成 24×7 家庭轻 NAS + 电脑远程电源闭环中枢</b><br/>
-  原生 Android 17 (API 37) 液态玻璃客户端 · 服务端全套脚本 · Windows 自动挂载 Z 盘
+  <b>无需 Root · 一行命令把闲置安卓手机变成 24×7 家庭轻 NAS + 电脑远程电源闭环中枢</b><br/>
+  原生 Android 17 (API 37) 液态玻璃客户端 · 免 Root 服务端一键部署 · Windows 自动挂载 Z 盘
 </p>
 
 ---
@@ -14,8 +14,8 @@
 ## 核心特性
 
 ### 1. 手机原生客户端（`android-app/` · Android 12–17）
-- **iOS 液态玻璃质感界面**：极光网格背景、半透明毛玻璃卡片与悬浮 Dock，零硬编码私人凭据，安装后直接在「设置」页填写自己的服务器信息即可使用。
-- **双网自动择优 & 隐私保护**：同时配置家庭局域网 IP 与 Tailscale 远程 IP，自动测速优选直连或加密穿透；主界面与测速结果全程**隐藏具体 IP 地址**，设置页默认掩码保护。
+- **iOS 液态玻璃质感界面**：极光网格背景、半透明毛玻璃卡片与悬浮 Dock，零硬编码私人凭据，支持手动配置或**一键粘贴 JSON 导入**。
+- **双网自动择优 & 隐私保护**：同时配置家庭局域网 IP 与 Tailscale 远程 IP，自动测速优选直连或加密穿透；主界面与测速结果全程**隐藏具体 IP 地址**，设置页默认掩码保护；内置 **Android 17 局域网权限自检与一键引导**。
 - **电脑远程电源闭环控制**：
   - 一键唤醒（WoL）/ 一键睡眠（S3 Standby）并实时监测网卡上线/下线；
   - 支持主界面**自定义电脑显示名称**；
@@ -37,10 +37,11 @@
   - 接入 Media3 `MediaStyle`，支持**小米 HyperOS 超级岛 / 锁屏媒体大卡片**（可任意拖动进度条、切上一集/下一集、暂停/播放/停止），长时间息屏后台播放不闪退。
 - **云端 24h 离线下载**：在 App 内提交 HTTP/HTTPS 直链或 `magnet:?` 磁力链接，由闲置手机服务端（Aria2）后台 24 小时代下。
 
-### 2. 闲置手机服务端（`server/` · Termux + OpenList + Home Hub）
-- **OpenList (`:5244`)**：轻量高速网盘与 WebDAV 服务。
-- **Home Hub (`:5245`)**：Python 轻量中枢，提供 Token 鉴权、SSE 实时电源事件流、Aria2 离线下载调度、FFmpeg 图片/视频缩略图磁盘缓存、服务端在线解压缩与全盘秒搜。
-- **电池防鼓包守护（`server/root/battery-guard.sh`，Root 可选）**：24×7 插电运行时自动将电量维持在 45%–60% 区间，高温自动停充。
+### 2. 闲置手机服务端（`server/` · **无需 Root**，一行命令全自动部署）
+- **全功能免 Root**：OpenList 网盘（`:5244`）、Home Hub 控制中枢（`:5245`，含 Token 鉴权、SSE 电源事件流、Aria2 离线下载、FFmpeg 视频/图片缩略图磁盘缓存、服务端在线解压缩、全盘秒搜）、`Termux:Boot` 开机自启与 `termux-wake-lock` 保活**均无需 Root**。
+- **电池防鼓包保护（可选）**：
+  - 免 Root 手机：推荐开启系统自带「80% 充电保护」或配合智能定时插座；
+  - 已 Root 手机：可选用 `server/root/battery-guard.sh` 实现硬件级 45%–60% 自动停充保护。
 
 ### 3. Windows PC 挂载工具（`pc-tools/`）
 - 基于 `rclone` + `WinFsp` 通过 SFTP 将手机 NAS 挂载为 Windows 本地 `Z:` 盘，支持开机无感自动挂载。
@@ -51,41 +52,46 @@
 
 ```text
 my_au_nas/
-├── android-app/          # Android 17 原生客户端源码 (Kotlin + Jetpack Compose + Media3)
+├── android-app/                  # Android 17 原生客户端源码 (Kotlin + Jetpack Compose + Media3)
 ├── server/
-│   ├── termux/           # 手机端控制中枢 (home-hub.py, nas_ops.py, pc-power-ctl.py, watchdog)
-│   └── root/             # 电池 45%-60% 停充与保活守护脚本 (可选)
-├── pc-tools/             # Windows 自动挂载 Z 盘脚本 (rclone SFTP)
-├── assets/               # 应用图标资源
-├── LICENSE               # GNU GPL v3.0 License
+│   ├── install-noroot.sh         # 【推荐】旧手机免 Root 一行命令全自动部署脚本
+│   ├── termux/
+│   │   ├── home-hub.py           # 控制中枢 HTTP/SSE 服务 (:5245)
+│   │   ├── nas_ops.py            # 离线下载 (Aria2) + FFmpeg 缩略图 + 在线解压缩 + 全盘秒搜
+│   │   ├── pc-power-ctl.py       # 电脑 WoL 唤醒 / SSH 睡眠闭环控制器
+│   │   ├── nas-watchdog.sh       # 服务看门狗脚本
+│   │   └── nas.env.example       # 服务端环境变量模板
+│   └── root/
+│       └── battery-guard.sh      # 【可选·需Root】24×7 硬件级 45%–60% 停充守护脚本
+├── pc-tools/
+│   ├── mount-nas.ps1             # Windows 挂载 NAS 为 Z 盘脚本
+│   ├── unmount-nas.ps1           # Windows 卸载 Z 盘脚本
+│   └── config.example.env        # PC 挂载配置模板
+├── assets/
+│   └── my_au_nas_icon.png        # 原创应用图标
+├── LICENSE                       # GNU GPL v3.0 License
 └── README.md
 ```
 
 ---
 
-## 快速开始
+## 快速开始（全程免 Root）
 
-### 一、安装手机客户端
-1. 前往本仓库右侧 **Releases** 下载最新 `my_au_nas-v1.0.0.apk` 并安装到你的 Android 12–17 手机或平板。
-2. 打开 App → 切换到 **「设置」** 页，填写：
-   - 终端显示名称 & 电脑显示名称
-   - 局域网 IP（以及可选的 Tailscale 远程 IP）
-   - 控制中枢端口（默认 `5245`）与 `HUB_API_TOKEN`
-   - OpenList 端口（默认 `5244`）、用户名与密码
-   - 点击 **「选择本机 App」** 选定你的远控软件
-3. 点击 **「测试连通」**，看到控制中枢与网盘均显示正常即可使用！
-
-### 二、部署闲置手机服务端（Termux）
-1. 在闲置安卓手机安装 Termux、Tailscale 与 OpenList，创建 `/storage/emulated/0/NAS` 作为网盘根目录。
-2. 安装依赖：
+### 第一步：旧手机端一行命令全自动部署（约 1–2 分钟）
+1. 在闲置安卓手机上安装 **Termux**（建议从 F-Droid 或 GitHub Release 安装；如需异地访问再装一个 **Tailscale**）。
+2. 打开 Termux，粘贴以下一行命令并回车：
    ```bash
-   pkg update && pkg install -y python openssh aria2 ffmpeg
+   curl -fsSL https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/install-noroot.sh | bash
    ```
-3. 将 `server/termux/` 下的脚本放入 `~/nas-service/`，复制 `nas.env.example` 为 `nas.env` 并填入你自己的随机 `HUB_API_TOKEN`、电脑局域网 IP 与 MAC 地址。
-4. 启动 OpenList（`:5244`）与 `python ~/nas-service/home-hub.py`（`:5245`），配合 `nas-watchdog.sh` 实现开机自启与断线拉起。
+3. 脚本会自动申请存储权限、安装依赖（Python / Aria2 / FFmpeg）、下载并挂载 OpenList、生成随机强密码与 Token、启动全部服务，并**在最后直接输出一段 JSON 配置**。
+4. *(保活建议)* 在旧手机系统设置中将 Termux 电池策略设为「无限制」并锁定后台；如安装了 `Termux:Boot`，手机重启后会自动拉起所有服务。
 
-### 三、从源码编译 Android 客户端
-要求：JDK 21、Android SDK `platforms;android-37.0`、Gradle 9.5.0+。
+### 第二步：主力手机 / 平板安装客户端
+1. 前往本仓库右侧 **[Releases](https://github.com/luojiayiainioooo/my_au_nas/releases)** 下载最新 `my_au_nas-v1.0.0.apk` 并安装（支持 Android 12–17）。
+2. 打开 App → 进入 **「设置」** 页 → 点击 **「粘贴导入」**（粘贴第一步脚本输出的 JSON），再点 **「测试连通」** 即可立即开始使用！
+
+### 第三步：从源码自行编译（可选）
+环境要求：JDK 21、Android SDK `platforms;android-37.0`、Gradle 9.5.0+。
 ```bash
 cd android-app
 gradle assembleRelease
@@ -95,5 +101,5 @@ gradle assembleRelease
 
 ## 安全与开源说明
 - 本仓库**不包含任何硬编码 IP、MAC 地址、密码、Token 或私钥**。
-- 所有个人凭据仅加密保存在用户设备本地（Android `DataStore` / 服务端 `nas.env`）。
+- 所有个人凭据仅加密保存在用户设备本地（Android `DataStore` / 服务端 `~/nas-service/nas.env`）。
 - 基于 **GNU GPL v3.0 License** 开源，欢迎 Star、Fork 与 PR！

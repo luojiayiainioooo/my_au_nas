@@ -19,6 +19,7 @@ NAS_DIR = "/storage/emulated/0/NAS"
 def load_env():
     cfg = {
         "PC_LAN_IP": "192.168.1.10",
+        "PC_MAC": "",
         "PC_SSH_PORT": "22",
         "PC_SLEEP_USER": "pc-sleep",
         "UU_BUFFER_SEC": "3",
@@ -83,7 +84,25 @@ def get_battery_info():
                 return json.load(f)
         except Exception:
             pass
-    return {"capacity": None, "temp_c": None, "status": "Unknown", "guard_action": "unknown"}
+    # 免 Root 兜底：尝试 termux-battery-status 或 sysfs
+    try:
+        out = subprocess.check_output(["termux-battery-status"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+        d = json.loads(out)
+        return {
+            "capacity": int(d.get("percentage", 0)),
+            "temp_c": round(float(d.get("temperature", 0.0)), 1),
+            "status": str(d.get("status", "Normal")),
+            "guard_action": "noroot",
+        }
+    except Exception:
+        pass
+    try:
+        with open("/sys/class/power_supply/battery/capacity", "r", encoding="utf-8") as f:
+            cap = int(f.read().strip())
+        return {"capacity": cap, "temp_c": 0.0, "status": "免 Root 模式", "guard_action": "noroot"}
+    except Exception:
+        pass
+    return {"capacity": 0, "temp_c": 0.0, "status": "免 Root 运行中", "guard_action": "noroot"}
 
 
 def get_storage_info():
@@ -131,17 +150,37 @@ def get_status(cfg):
     }
 
 
+def _send_native_wol(mac_str):
+    clean = (mac_str or "").replace(":", "").replace("-", "").strip()
+    if len(clean) != 12:
+        return False
+    payload = b"\xff" * 6 + bytes.fromhex(clean) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.sendto(payload, ("255.255.255.255", 9))
+    return True
+
+
 def send_wol_burst(times=3):
+    cfg = load_env()
+    mac = cfg.get("PC_MAC", "")
     ok = False
     for i in range(times):
-        res = subprocess.run(
-            ["/data/data/com.termux/files/usr/bin/python", WOL_SCRIPT],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if res.returncode == 0:
-            ok = True
+        if os.path.exists(WOL_SCRIPT):
+            res = subprocess.run(
+                ["/data/data/com.termux/files/usr/bin/python", WOL_SCRIPT],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if res.returncode == 0:
+                ok = True
+        elif mac:
+            try:
+                if _send_native_wol(mac):
+                    ok = True
+            except Exception:
+                pass
         if i + 1 < times:
             time.sleep(0.3)
     return ok
