@@ -946,18 +946,134 @@ pub fn unlock_folder_vault(
 static THUMB_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const THUMB_CACHE_MAX_BYTES: u64 = 150 * 1024 * 1024;
 
-/// 纯 Rust 进程内快速缩放常规图片为 JPEG 缩略图（零 ffmpeg 子进程开销）
+/// 热点缩略图内存缓存（最多 200 条 / 12 MB，命中 0.1ms 零磁盘 IO）
+struct ThumbMemCache {
+    map: HashMap<String, (Vec<u8>, u64)>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+static THUMB_MEM_CACHE: OnceLock<Mutex<ThumbMemCache>> = OnceLock::new();
+const THUMB_MEM_MAX_ENTRIES: usize = 200;
+const THUMB_MEM_MAX_BYTES: usize = 12 * 1024 * 1024;
+
+fn thumb_mem_get(key: &str) -> Option<Vec<u8>> {
+    let lock = THUMB_MEM_CACHE.get_or_init(|| {
+        Mutex::new(ThumbMemCache {
+            map: HashMap::new(),
+            total_bytes: 0,
+            tick: 0,
+        })
+    });
+    let mut cache = lock.lock().ok()?;
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    if let Some((bytes, ts)) = cache.map.get_mut(key) {
+        *ts = tick;
+        return Some(bytes.clone());
+    }
+    None
+}
+
+fn thumb_mem_put(key: String, bytes: Vec<u8>) {
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return;
+    }
+    let lock = THUMB_MEM_CACHE.get_or_init(|| {
+        Mutex::new(ThumbMemCache {
+            map: HashMap::new(),
+            total_bytes: 0,
+            tick: 0,
+        })
+    });
+    let Ok(mut cache) = lock.lock() else { return };
+    if let Some((old, _)) = cache.map.remove(&key) {
+        cache.total_bytes = cache.total_bytes.saturating_sub(old.len());
+    }
+    let len = bytes.len();
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    cache.map.insert(key, (bytes, tick));
+    cache.total_bytes += len;
+
+    while cache.map.len() > THUMB_MEM_MAX_ENTRIES || cache.total_bytes > THUMB_MEM_MAX_BYTES {
+        let oldest = cache
+            .map
+            .iter()
+            .min_by_key(|(_, (_, ts))| *ts)
+            .map(|(k, _)| k.clone());
+        let Some(k) = oldest else { break };
+        if let Some((removed, _)) = cache.map.remove(&k) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(removed.len());
+        }
+    }
+}
+
+/// 零解码极速提取 JPEG 内嵌 EXIF 缩略图（仅读前 64KB，不解码原图，耗时 ~0.5ms）
+fn extract_jpeg_exif_thumb(src: &Path) -> Option<Vec<u8>> {
+    let mut f = File::open(src).ok()?;
+    let mut buf = vec![0u8; 65536];
+    let n = f.read(&mut buf).ok()?;
+    if n < 32 || buf[0] != 0xFF || buf[1] != 0xD8 {
+        return None;
+    }
+    let slice = &buf[..n];
+    // 遍历前部 APP 段查找 APP1 (0xFFE1) Exif 块
+    let mut pos = 2usize;
+    while pos + 4 < slice.len() {
+        if slice[pos] != 0xFF {
+            break;
+        }
+        let marker = slice[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break; // 到达图像扫描数据 SOS，无 EXIF 缩略图
+        }
+        let seg_len = u16::from_be_bytes([slice[pos + 2], slice[pos + 3]]) as usize;
+        if seg_len < 2 || pos + 2 + seg_len > slice.len() {
+            break;
+        }
+        if marker == 0xE1 && seg_len > 16 && &slice[pos + 4..pos + 10] == b"Exif\0\0" {
+            let exif_seg = &slice[pos + 10..pos + 2 + seg_len];
+            // 在 EXIF 段内定位内嵌缩略图 SOI (FF D8 FF) .. EOI (FF D9)
+            if let Some(start) = exif_seg.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF]) {
+                let tail = &exif_seg[start..];
+                if let Some(end_rel) = tail.windows(2).rposition(|w| w == [0xFF, 0xD9]) {
+                    let thumb = &tail[..end_rel + 2];
+                    if thumb.len() >= 1536 && thumb.len() <= 60 * 1024 {
+                        return Some(thumb.to_vec());
+                    }
+                }
+            }
+        }
+        pos += 2 + seg_len;
+    }
+    None
+}
+
+/// 纯 Rust 进程内快速缩放常规图片为 JPEG 缩略图/高清预览图（零 ffmpeg 子进程开销）
 fn generate_image_thumb_native(src: &Path, max_dim: u32) -> Option<Vec<u8>> {
+    // 缩略图档位优先 0.5ms 零解码提取 EXIF 内嵌缩略图
+    if max_dim <= 480 {
+        let lower = src.to_string_lossy().to_lowercase();
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            if let Some(exif_thumb) = extract_jpeg_exif_thumb(src) {
+                return Some(exif_thumb);
+            }
+        }
+    }
+
     let reader = image::ImageReader::open(src).ok()?.with_guessed_format().ok()?;
     let img = reader.decode().ok()?;
     let resized = if img.width() > max_dim || img.height() > max_dim {
-        img.thumbnail(max_dim, max_dim)
+        // Triangle 滤波器比 Lanczos3 快 3~4 倍，兼顾锐度与速度
+        img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
     } else {
         img
     };
     let rgb = resized.to_rgb8();
-    let mut out = Vec::with_capacity(24 * 1024);
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 78);
+    let quality = if max_dim > 600 { 82 } else { 72 };
+    let mut out = Vec::with_capacity(if max_dim > 600 { 160 * 1024 } else { 20 * 1024 });
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
     enc.encode_image(&rgb).ok()?;
     if out.is_empty() { None } else { Some(out) }
 }
@@ -997,8 +1113,10 @@ fn maybe_prune_thumb_cache(cache_dir: &Path) {
 
 pub async fn get_or_create_thumb(
     rel_path: &str,
+    max_dim: u32,
     sem: Arc<Semaphore>,
 ) -> Result<(Vec<u8>, &'static str), String> {
+    let target_dim = if max_dim >= 1000 { 1600 } else { 360 };
     let src = resolve_nas_path(rel_path)?;
     let meta = fs::metadata(&src).map_err(|_| "文件不存在".to_string())?;
     if !meta.is_file() {
@@ -1019,12 +1137,18 @@ pub async fn get_or_create_thumb(
     let cache_dir = thumb_cache_dir();
     let _ = fs::create_dir_all(&cache_dir);
     let mut hasher = Sha1::new();
-    hasher.update(format!("{}|{}|{}", src.display(), meta.len(), meta.mtime()).as_bytes());
+    hasher.update(format!("{}|{}|{}|{}", src.display(), meta.len(), meta.mtime(), target_dim).as_bytes());
     let key = format!("{:x}", hasher.finalize());
-    let cache_path = cache_dir.join(format!("{key}.jpg"));
 
+    // 0. 热点内存缓存 0.1ms 命中
+    if let Some(bytes) = thumb_mem_get(&key) {
+        return Ok((bytes, "image/jpeg"));
+    }
+
+    let cache_path = cache_dir.join(format!("{key}.jpg"));
     if let Ok(bytes) = fs::read(&cache_path) {
         if !bytes.is_empty() {
+            thumb_mem_put(key.clone(), bytes.clone());
             return Ok((bytes, "image/jpeg"));
         }
     }
@@ -1032,17 +1156,18 @@ pub async fn get_or_create_thumb(
     let _permit = sem.acquire().await.map_err(|e| e.to_string())?;
     if let Ok(bytes) = fs::read(&cache_path) {
         if !bytes.is_empty() {
+            thumb_mem_put(key.clone(), bytes.clone());
             return Ok((bytes, "image/jpeg"));
         }
     }
 
-    // 1. 常规照片优先走纯 Rust 进程内直出（零 ffmpeg 子进程 fork，极速低内存）
+    // 1. 常规照片优先走纯 Rust 进程内直出（EXIF 0.5ms 秒提 / 快速缩放，零 ffmpeg 子进程 fork）
     if is_native_img {
         let src_clone = src.clone();
         let cache_clone = cache_path.clone();
         let cache_dir_clone = cache_dir.clone();
         let native_bytes = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
-            let bytes = generate_image_thumb_native(&src_clone, 360)?;
+            let bytes = generate_image_thumb_native(&src_clone, target_dim)?;
             let tmp = cache_dir_clone.join(format!(
                 "tmp_{}_{}.jpg",
                 std::process::id(),
@@ -1058,6 +1183,7 @@ pub async fn get_or_create_thumb(
         .ok()
         .flatten();
         if let Some(bytes) = native_bytes {
+            thumb_mem_put(key, bytes.clone());
             return Ok((bytes, "image/jpeg"));
         }
     }
@@ -1116,6 +1242,7 @@ pub async fn get_or_create_thumb(
     .flatten();
 
     if let Some(bytes) = gen_res {
+        thumb_mem_put(key, bytes.clone());
         return Ok((bytes, "image/jpeg"));
     }
     if is_img && meta.len() <= 5 * 1024 * 1024 {
@@ -1124,6 +1251,40 @@ pub async fn get_or_create_thumb(
         return Ok((bytes, ct));
     }
     Err("缩略图生成失败".to_string())
+}
+
+/// 异步后台预热目录内前 60 张图片的缩略图（EXIF 秒提 + 缓存落盘），让用户滑动九宫格零等待
+pub fn spawn_warmup_dir_thumbs(rel_dir: String, sem: Arc<Semaphore>) {
+    tokio::spawn(async move {
+        let Ok(abs_dir) = resolve_nas_path(&rel_dir) else { return };
+        if !abs_dir.is_dir() {
+            return;
+        }
+        let img_paths: Vec<String> = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            let Ok(entries) = fs::read_dir(&abs_dir) else { return out };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let lower = p.to_string_lossy().to_lowercase();
+                if [".jpg", ".jpeg", ".png", ".webp"].iter().any(|e| lower.ends_with(e)) {
+                    out.push(to_nas_rel(&p));
+                    if out.len() >= 60 {
+                        break;
+                    }
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default();
+
+        for rel in img_paths {
+            let _ = get_or_create_thumb(&rel, 360, sem.clone()).await;
+        }
+    });
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

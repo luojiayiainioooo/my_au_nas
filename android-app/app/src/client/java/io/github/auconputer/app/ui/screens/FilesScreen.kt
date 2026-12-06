@@ -167,22 +167,112 @@ private enum class FileViewMode(val label: String) {
     TIMELINE("时间轴")
 }
 
-private fun buildThumbUrl(host: String, hubPort: Int, token: String, fullPath: String): String {
+private fun buildThumbUrl(host: String, hubPort: Int, token: String, fullPath: String, maxWidth: Int = 360): String {
     if (host.isBlank()) return ""
     val pEnc = URLEncoder.encode(fullPath, "UTF-8")
     val tEnc = URLEncoder.encode(token, "UTF-8")
     return buildString {
         append("http://$host:$hubPort/api/nas/thumb?path=$pEnc")
+        if (maxWidth != 360) append("&w=$maxWidth")
         if (token.isNotBlank()) append("&token=$tEnc")
     }
 }
 
-private fun extractDateHeader(modified: String): String {
+private data class PhotoDateInfo(
+    val dayKey: String,          // yyyy-MM-dd，用于精确按天分组与排序
+    val sortMillis: Long,        // 毫秒时间戳，用于同一天内精确按时间倒序
+    val displayDateTime: String  // 如 "2026年9月18日 14:23"
+)
+
+private val FILENAME_EPOCH_MS_REGEX = Regex("""(?<!\d)(1[5-9]\d{11})(?!\d)""")
+private val FILENAME_YMD_HMS_REGEX = Regex("""(?<!\d)(20\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[-_ T]?([01]\d|2[0-3])[-_:.]?([0-5]\d))?""")
+private val ISO_MODIFIED_REGEX = Regex("""(20\d{2})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})""")
+
+private fun extractPhotoDateInfo(name: String, modified: String): PhotoDateInfo {
+    val cal = java.util.Calendar.getInstance()
+    // 1. 优先识别文件名中的 13 位毫秒时间戳（如 IMG_0486_1790335069495.jpg / mmexport1726640590123.jpg）
+    FILENAME_EPOCH_MS_REGEX.find(name)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { ms ->
+        if (ms in 1_400_000_000_000L..2_100_000_000_000L) {
+            cal.timeInMillis = ms
+            val y = cal.get(java.util.Calendar.YEAR)
+            val m = cal.get(java.util.Calendar.MONTH) + 1
+            val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
+            val hh = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            val mm = cal.get(java.util.Calendar.MINUTE)
+            return PhotoDateInfo(
+                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, m, d),
+                sortMillis = ms,
+                displayDateTime = String.format(Locale.US, "%d年%d月%d日 %02d:%02d", y, m, d, hh, mm)
+            )
+        }
+    }
+    // 2. 识别文件名中的拍摄日期（如 IMG_20260918_142310.jpg / Screenshot_2026-09-18-14-23.png）
+    FILENAME_YMD_HMS_REGEX.find(name)?.let { m ->
+        val y = m.groupValues[1].toIntOrNull() ?: 0
+        val mo = m.groupValues[2].toIntOrNull() ?: 0
+        val d = m.groupValues[3].toIntOrNull() ?: 0
+        val hh = m.groupValues.getOrNull(4)?.toIntOrNull()
+        val mi = m.groupValues.getOrNull(5)?.toIntOrNull()
+        if (y in 2005..2035 && mo in 1..12 && d in 1..31) {
+            cal.set(y, mo - 1, d, hh ?: 12, mi ?: 0, 0)
+            val label = if (hh != null && mi != null) {
+                String.format(Locale.US, "%d年%d月%d日 %02d:%02d", y, mo, d, hh, mi)
+            } else {
+                String.format(Locale.US, "%d年%d月%d日", y, mo, d)
+            }
+            return PhotoDateInfo(
+                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, mo, d),
+                sortMillis = cal.timeInMillis,
+                displayDateTime = label
+            )
+        }
+    }
+    // 3. 解析服务端 modified ISO 时间
     val clean = modified.trim()
-    return if (clean.length >= 10 && clean[4] == '-' && clean[7] == '-') {
-        clean.substring(0, 10)
-    } else {
-        "未知日期"
+    ISO_MODIFIED_REGEX.find(clean)?.let { m ->
+        val y = m.groupValues[1].toIntOrNull() ?: 0
+        val mo = m.groupValues[2].toIntOrNull() ?: 0
+        val d = m.groupValues[3].toIntOrNull() ?: 0
+        val hh = m.groupValues[4].toIntOrNull() ?: 0
+        val mi = m.groupValues[5].toIntOrNull() ?: 0
+        if (y in 2000..2099 && mo in 1..12 && d in 1..31) {
+            cal.set(y, mo - 1, d, hh, mi, 0)
+            return PhotoDateInfo(
+                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, mo, d),
+                sortMillis = cal.timeInMillis,
+                displayDateTime = String.format(Locale.US, "%d年%d月%d日 %02d:%02d", y, mo, d, hh, mi)
+            )
+        }
+    }
+    if (clean.length >= 10 && clean[4] == '-' && clean[7] == '-') {
+        val day = clean.substring(0, 10)
+        return PhotoDateInfo(dayKey = day, sortMillis = 0L, displayDateTime = day)
+    }
+    return PhotoDateInfo(dayKey = "未知日期", sortMillis = 0L, displayDateTime = "")
+}
+
+private fun formatAlbumDayHeader(dayKey: String): String {
+    if (dayKey.length != 10 || dayKey[4] != '-' || dayKey[7] != '-') return dayKey
+    val y = dayKey.substring(0, 4).toIntOrNull() ?: return dayKey
+    val m = dayKey.substring(5, 7).toIntOrNull() ?: return dayKey
+    val d = dayKey.substring(8, 10).toIntOrNull() ?: return dayKey
+
+    val now = java.util.Calendar.getInstance()
+    val nowY = now.get(java.util.Calendar.YEAR)
+    val nowDoy = now.get(java.util.Calendar.DAY_OF_YEAR)
+
+    val target = java.util.Calendar.getInstance().apply {
+        set(y, m - 1, d, 0, 0, 0)
+    }
+    val targetDoy = target.get(java.util.Calendar.DAY_OF_YEAR)
+    val weekNames = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
+    val week = weekNames[(target.get(java.util.Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)]
+
+    return when {
+        y == nowY && targetDoy == nowDoy -> "今天 · ${m}月${d}日 $week"
+        y == nowY && targetDoy == nowDoy - 1 -> "昨天 · ${m}月${d}日 $week"
+        y == nowY -> "${m}月${d}日 $week"
+        else -> "${y}年${m}月${d}日 $week"
     }
 }
 
@@ -264,7 +354,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     var privateRemovePwd by remember { mutableStateOf("") }
     var archiveProgress by remember { mutableStateOf<ArchiveProgressResult?>(null) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
-    var previewImage by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var previewGallery by remember { mutableStateOf<Pair<List<GalleryPhotoItem>, Int>?>(null) }
     var previewText by remember { mutableStateOf<Pair<String, String>?>(null) }
     var previewPdf by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var previewOffice by remember { mutableStateOf<Triple<String, String, String>?>(null) }
@@ -325,6 +415,18 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 errorMsg = null
                 selectedNames = emptySet()
                 globalSearchResults = null
+                // 异步通知服务端预热本目录缩略图（EXIF 0.5ms 秒提，不阻塞 UI）
+                val fileOnly = list.filter { !it.isDir }
+                val imgCount = fileOnly.count { detectPreviewKind(it.name) == PreviewKind.IMAGE }
+                if (imgCount > 0) {
+                    // 进入纯照片相册目录时，自动优先切到「时间轴」按天分组浏览
+                    if (viewMode == FileViewMode.LIST && fileOnly.size >= 3 && imgCount * 10 >= fileOnly.size * 7) {
+                        viewMode = FileViewMode.TIMELINE
+                    }
+                    scope.launch {
+                        hubClient.warmupDirThumbs(ep.host, config.hubPort, config.hubToken, path)
+                    }
+                }
             }
             .onFailure { errorMsg = it.message ?: "读取目录失败" }
         loading = false
@@ -978,17 +1080,41 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         )
     }
 
-    previewImage?.let { (name, url) ->
+    fun openGalleryAt(clickedName: String) {
+        val rawImgs = displayedFiles.filter { !it.isDir && detectPreviewKind(it.name) == PreviewKind.IMAGE }
+        val imgs = if (viewMode == FileViewMode.TIMELINE) {
+            rawImgs.sortedByDescending { extractPhotoDateInfo(it.name, it.modified).sortMillis }
+        } else {
+            rawImgs
+        }
+        if (imgs.isEmpty()) return
+        val items = imgs.map { img ->
+            val fp = if (currentPath == "/") "/${img.name}" else "${currentPath.trimEnd('/')}/${img.name}"
+            val dateInfo = extractPhotoDateInfo(img.name, img.modified)
+            GalleryPhotoItem(
+                name = img.name,
+                fullPath = fp,
+                thumbUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, 360),
+                previewUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, 1600),
+                dateTimeLabel = dateInfo.displayDateTime
+            )
+        }
+        val idx = items.indexOfFirst { it.name == clickedName }.coerceAtLeast(0)
+        previewGallery = items to idx
+    }
+
+    previewGallery?.let { (galleryItems, startIdx) ->
         ImagePreviewDialog(
-            fileName = name,
-            imageUrl = url,
-            onDownload = {
-                previewImage = null
-                val full = if (currentPath == "/") "/$name" else "${currentPath.trimEnd('/')}/$name"
-                TransferService.startDownload(context, full, name)
-                Toast.makeText(context, "⬇️ 已转入后台下载: $name", Toast.LENGTH_SHORT).show()
+            photos = galleryItems,
+            initialIndex = startIdx,
+            onResolveOriginalUrl = { fullPath ->
+                client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath).getOrNull()
             },
-            onDismiss = { previewImage = null }
+            onDownload = { photo ->
+                TransferService.startDownload(context, photo.fullPath, photo.name)
+                Toast.makeText(context, "⬇️ 已转入后台下载: ${photo.name}", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { previewGallery = null }
         )
     }
 
@@ -1306,14 +1432,15 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     selectedItem = null
-                                    if (kind == PreviewKind.VIDEO || kind == PreviewKind.AUDIO) {
+                                    if (kind == PreviewKind.IMAGE) {
+                                        openGalleryAt(item.name)
+                                    } else if (kind == PreviewKind.VIDEO || kind == PreviewKind.AUDIO) {
                                         playMediaWithDirQueue(item, kind == PreviewKind.VIDEO, displayedFiles)
                                     } else {
                                         scope.launch {
                                             client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
                                                 .onSuccess { url ->
                                                     when (kind) {
-                                                        PreviewKind.IMAGE -> previewImage = item.name to url
                                                         PreviewKind.TEXT -> previewText = item.name to url
                                                         PreviewKind.PDF -> previewPdf = Triple(item.name, url, fullPath)
                                                         PreviewKind.OFFICE -> previewOffice = Triple(item.name, url, fullPath)
@@ -2031,7 +2158,10 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             val fileItems = displayedFiles.filter { !it.isDir }
             val timelineGroups = remember(fileItems, viewMode) {
                 if (viewMode == FileViewMode.TIMELINE) {
-                    fileItems.sortedByDescending { it.modified }.groupBy { extractDateHeader(it.modified) }
+                    val withDate = fileItems.map { it to extractPhotoDateInfo(it.name, it.modified) }
+                    withDate
+                        .sortedWith(compareByDescending<Pair<NasFileItem, PhotoDateInfo>> { it.second.dayKey }.thenByDescending { it.second.sortMillis })
+                        .groupBy({ it.second.dayKey }, { it.first })
                 } else emptyMap()
             }
 
@@ -2082,15 +2212,55 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 }
 
                 if (viewMode == FileViewMode.TIMELINE) {
-                    timelineGroups.forEach { (dateLabel, groupItems) ->
-                        item(span = { GridItemSpan(3) }, key = "hdr_$dateLabel") {
-                            Text(
-                                text = "📅 $dateLabel (${groupItems.size})",
-                                color = LiquidPalette.FireflyTeal,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                            )
+                    timelineGroups.forEach { (dayKey, groupItems) ->
+                        val friendlyTitle = formatAlbumDayHeader(dayKey)
+                        val dayNames = groupItems.map { it.name }
+                        val allDayChecked = dayNames.isNotEmpty() && dayNames.all { it in selectedNames }
+                        item(span = { GridItemSpan(3) }, key = "hdr_$dayKey") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = friendlyTitle,
+                                        color = LiquidPalette.TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${groupItems.size} 项",
+                                        color = LiquidPalette.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (!isTrashMode) {
+                                    Text(
+                                        text = if (allDayChecked) "取消全选" else "全选当天",
+                                        color = LiquidPalette.FireflyTeal,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(LiquidPalette.FireflyTeal.copy(alpha = 0.14f))
+                                            .clickable {
+                                                if (!multiSelectMode) multiSelectMode = true
+                                                selectedNames = if (allDayChecked) {
+                                                    selectedNames - dayNames.toSet()
+                                                } else {
+                                                    selectedNames + dayNames
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                         }
                         items(groupItems, key = { "tl_${it.name}" }) { item ->
                             val isChecked = item.name in selectedNames
@@ -2108,6 +2278,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                 onClick = {
                                     if (multiSelectMode) {
                                         selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
+                                    } else if (!isTrashMode && kind == PreviewKind.IMAGE) {
+                                        openGalleryAt(item.name)
                                     } else {
                                         selectedItem = item
                                     }
@@ -2138,6 +2310,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                             onClick = {
                                 if (multiSelectMode) {
                                     selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
+                                } else if (!isTrashMode && kind == PreviewKind.IMAGE) {
+                                    openGalleryAt(item.name)
                                 } else {
                                     selectedItem = item
                                 }
@@ -2186,6 +2360,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                 } else if (item.isDir && !isTrashMode) {
                                     val next = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
                                     scope.launch { loadDir(next, false) }
+                                } else if (!item.isDir && !isTrashMode && kind == PreviewKind.IMAGE) {
+                                    openGalleryAt(item.name)
                                 } else {
                                     selectedItem = item
                                 }

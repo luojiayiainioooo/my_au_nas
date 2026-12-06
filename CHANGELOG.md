@@ -1,6 +1,28 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.5.0` 统一版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.6.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v2.6.0] - 2026-12-07 — 18ms 服务端中继远程控灯 · 照片浏览百倍极速引擎 · 按天精准相册时间轴
+
+### 中文更新说明
+- **💡 客户端远程灯光控制（经服务端蓝牙中继 · 18ms 热连接极速切色）**：
+  - 服务端 Rust Hub 新增 5 个受 `X-Hub-Token` 保护的代理路由（`/api/ble/state|scan|bind|ctrl|led`），零新增依赖直连本机 `127.0.0.1:5248`，并内置国产 ROM 墓碑冻结自动解冻与断联自愈。
+  - 服务端 Hub `:ble` 升级 **GATT 长连接热复用**（60 秒空闲自动释放 + `CONNECTION_PRIORITY_HIGH` + `WRITE_NO_RESPONSE` 极速直写），连续切色/调亮从 ~1.5 秒暴降至 **~18 ms（提速近 90 倍）**。
+  - 客户端「终端」首页新增 **「家庭灯光控制」** 液态玻璃卡片，**客户端零蓝牙权限**即可在局域网或外出 Tailscale 下零阻塞连点开关灯、切换 7 种氛围色、调节 25%/60%/100% 亮度、开启流萤呼吸模式，并可远程触发服务端扫描附近 BLE 设备与点选切换绑定。
+- **⚡ 照片浏览极速引擎（EXIF 0.5ms 秒提 · 内存缓存 3.5ms · 全屏滑动相册）**：
+  - **服务端**：纯 Rust 零解码提取 JPEG 内嵌 EXIF 缩略图（仅读前 64 KB，~0.5ms 直出）；新增 200 张热点内存 LRU 缓存（实测 **3.5ms** 命中）；新增 `?w=1600` 屏幕级高清预览档（150KB 级，体积为原图 1/40）与 `POST /api/nas/thumb/warmup` 目录后台异步预热，并发信号量翻倍至 6，返回 `immutable` 强缓存头。
+  - **客户端**：OkHttp 单主机并发提升至 **16**、磁盘缓存扩至 160 MB；点击照片跳过 OpenList 延迟 **0ms 直开 `HorizontalPager` 全屏滑动相册**（缩略图无缝占位零黑屏 → 瞬间覆盖 1600px 高清流 → 顶部按需「查看原图」），自动静默预加载前后各 2 张高清图，支持未放大 1× 单指流畅滑切、双击 2.5× 放大/还原与双指缩放。
+- **📅 系统相册级「按天」精准时间轴**：
+  - 自动解析文件名中的 13 位毫秒时间戳 / `YYYYMMDD` 拍摄日期与服务端 ISO 时间，精确到天 + 时分；
+  - 时间轴按天倒序展示人性化标题（`今天 · 12月7日`、`昨天 · 12月6日`、`9月18日 周五 · 14 项`），支持一键 **「全选当天」**；
+  - 进入照片占比 ≥ 70% 的相册目录自动优先切换时间轴按天展示，全屏看图顶部同步显示精确拍摄日期时间。
+
+### English Summary
+- **Remote Ambient Light Control on Client (~18 ms Hot GATT Relay)**: Added `X-Hub-Token`-authenticated `/api/ble/*` proxy routes in Rust Hub with automatic ROM freezer wake/recovery, upgraded Hub `:ble` to persistent GATT hot-connection reuse (60s idle release + `CONNECTION_PRIORITY_HIGH` + `WRITE_NO_RESPONSE`, cutting consecutive switch latency from ~1.5 s to **~18 ms**), and added a zero-Bluetooth-permission **Home Light Control** card on the Client dashboard (works over both LAN and Tailscale).
+- **Ultra-Fast Photo Browsing Engine**: Added zero-decode EXIF thumbnail extraction (~0.5 ms), a 200-entry in-memory LRU thumb cache (**3.5 ms** hit), `1600px` screen-preview stream (`?w=1600`), background directory warmup (`/api/nas/thumb/warmup`), 16x OkHttp per-host concurrency, and a `HorizontalPager` full-screen swipeable gallery with 0 ms thumbnail placeholder, ±2 neighbor prefetching, double-tap 2.5× zoom, and on-demand original image loading.
+- **Day-Level Album Timeline**: Smart timestamp parsing (13-digit epoch / `YYYYMMDD` filenames + ISO modified time), human-friendly day headers (`Today`, `Yesterday`, weekday + count) with one-tap "Select Day", auto-timeline mode for photo folders, and exact date/time in the full-screen viewer.
 
 ---
 

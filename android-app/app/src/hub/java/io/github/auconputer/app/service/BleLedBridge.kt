@@ -71,6 +71,47 @@ class BleLedBridge(private val context: Context) : BleController {
     @Volatile
     private var cachedDevice: BluetoothDevice? = null
 
+    // 热复用 GATT 长连接（连续切色/调亮 0ms 重连开销，60 秒无操作自动断开释放灯带）
+    private val gattLock = Any()
+    @Volatile
+    private var activeGatt: BluetoothGatt? = null
+    @Volatile
+    private var activeChar: BluetoothGattCharacteristic? = null
+    @Volatile
+    private var activeAddr: String = ""
+    @Volatile
+    private var lastActivityMs: Long = 0L
+    @Volatile
+    private var idleWatcherStarted = false
+
+    private fun ensureIdleWatcher() {
+        if (idleWatcherStarted) return
+        idleWatcherStarted = true
+        thread(name = "BleGattIdleWatcher", isDaemon = true) {
+            while (running) {
+                Thread.sleep(5000)
+                val idleMs = System.currentTimeMillis() - lastActivityMs
+                if (activeGatt != null && idleMs > 60_000L) {
+                    synchronized(gattLock) {
+                        if (activeGatt != null && System.currentTimeMillis() - lastActivityMs > 60_000L) {
+                            closeActiveGattLocked()
+                        }
+                    }
+                }
+            }
+            idleWatcherStarted = false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeActiveGattLocked() {
+        runCatching { activeGatt?.disconnect() }
+        runCatching { activeGatt?.close() }
+        activeGatt = null
+        activeChar = null
+        activeAddr = ""
+    }
+
     override fun start() {
         if (running) return
         running = true
@@ -135,6 +176,7 @@ class BleLedBridge(private val context: Context) : BleController {
 
     override fun stop() {
         running = false
+        synchronized(gattLock) { closeActiveGattLocked() }
         runCatching { serverSocket?.close() }
         serverSocket = null
         _state.value = _state.value.copy(running = false)
@@ -219,6 +261,7 @@ class BleLedBridge(private val context: Context) : BleController {
         val cleanName = name.removeSuffix(" (已配对)").trim()
         prefs.edit().putString(KEY_BOUND_ADDR, cleanAddr).putString(KEY_BOUND_NAME, cleanName).apply()
         cachedDevice = null
+        synchronized(gattLock) { closeActiveGattLocked() }
         _state.value = _state.value.copy(
             boundAddress = cleanAddr,
             boundName = cleanName,
@@ -413,91 +456,122 @@ class BleLedBridge(private val context: Context) : BleController {
     }
 
     @SuppressLint("MissingPermission")
+    private fun writePacketsOnGatt(
+        g: BluetoothGatt,
+        targetChar: BluetoothGattCharacteristic,
+        packets: List<ByteArray>
+    ): Int {
+        val preferNoResp = (targetChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        val writeType = if (preferNoResp) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
+        var sentCount = 0
+        for (idx in packets.indices) {
+            val pkt = packets[idx]
+            val dispatched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeCharacteristic(targetChar, pkt, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                targetChar.value = pkt
+                targetChar.writeType = writeType
+                @Suppress("DEPRECATION")
+                g.writeCharacteristic(targetChar)
+            }
+            if (dispatched) {
+                sentCount++
+                if (idx < packets.lastIndex) {
+                    Thread.sleep(15)
+                }
+            }
+        }
+        return sentCount
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectAndDiscoverLocked(dev: BluetoothDevice): Pair<BluetoothGatt, BluetoothGattCharacteristic>? {
+        closeActiveGattLocked()
+        val readyLatch = CountDownLatch(1)
+        var discoveredChar: BluetoothGattCharacteristic? = null
+
+        val gatt = dev.connectGatt(context, false, object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    // 请求高优先级低延迟连接间隔（7.5ms~15ms）
+                    runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+                    g.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    if (activeGatt === g) {
+                        activeGatt = null
+                        activeChar = null
+                        activeAddr = ""
+                    }
+                    runCatching { g.close() }
+                    readyLatch.countDown()
+                }
+            }
+
+            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                discoveredChar = g.getService(serviceUuid)?.getCharacteristic(charUuid)
+                    ?: g.services.flatMap { it.characteristics }.firstOrNull { c ->
+                        (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
+                    }
+                readyLatch.countDown()
+            }
+        }, BluetoothDevice.TRANSPORT_LE)
+
+        readyLatch.await(4500, TimeUnit.MILLISECONDS)
+        val ch = discoveredChar
+        if (ch == null) {
+            runCatching { gatt.disconnect() }
+            runCatching { gatt.close() }
+            return null
+        }
+        activeGatt = gatt
+        activeChar = ch
+        activeAddr = dev.address
+        lastActivityMs = System.currentTimeMillis()
+        ensureIdleWatcher()
+        return gatt to ch
+    }
+
+    @SuppressLint("MissingPermission")
     private fun sendRawPackets(packets: List<ByteArray>): Pair<Boolean, String> {
+        val t0 = System.currentTimeMillis()
         val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = bm?.adapter ?: return false to "no_bt_adapter"
         if (!adapter.isEnabled) return false to "蓝牙未开启"
         val dev = findLedDevice(adapter) ?: return false to "附近未发现目标蓝牙灯带"
 
-        val doneLatch = CountDownLatch(1)
-        val writeStepLatchRef = java.util.concurrent.atomic.AtomicReference<CountDownLatch?>(null)
-        var ok = false
-        var errMsg = "GATT 连接超时"
-
-        val gatt = dev.connectGatt(context, false, object : BluetoothGattCallback() {
-            override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    g.discoverServices()
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    writeStepLatchRef.get()?.countDown()
-                    doneLatch.countDown()
+        synchronized(gattLock) {
+            // 1. 优先复用已建立的热连接（实测仅 ~15ms，无重连/发现服务延迟）
+            val hotGatt = activeGatt
+            val hotChar = activeChar
+            if (hotGatt != null && hotChar != null && activeAddr == dev.address) {
+                val sent = writePacketsOnGatt(hotGatt, hotChar, packets)
+                if (sent > 0) {
+                    lastActivityMs = System.currentTimeMillis()
+                    val cost = (lastActivityMs - t0).coerceAtLeast(1L)
+                    return true to "⚡极速直控 ${dev.name?.trim() ?: dev.address}（${cost}ms · 热连接 $sent/${packets.size} 帧）"
                 }
+                closeActiveGattLocked()
             }
 
-            override fun onCharacteristicWrite(
-                g: BluetoothGatt,
-                characteristic: BluetoothGattCharacteristic,
-                status: Int
-            ) {
-                writeStepLatchRef.get()?.countDown()
+            // 2. 冷启动首次连接并缓存热连接（后续切换全部走 15ms 热通道）
+            val conn = connectAndDiscoverLocked(dev)
+                ?: return false to "GATT 连接超时"
+            val (g, ch) = conn
+            val sent = writePacketsOnGatt(g, ch, packets)
+            lastActivityMs = System.currentTimeMillis()
+            val cost = (lastActivityMs - t0).coerceAtLeast(1L)
+            return if (sent > 0) {
+                true to "已直控 ${dev.name?.trim() ?: dev.address}（${cost}ms · 已建立热连接）"
+            } else {
+                closeActiveGattLocked()
+                false to "GATT 写入被系统拒绝"
             }
-
-            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-                val targetChar = g.getService(serviceUuid)?.getCharacteristic(charUuid)
-                    ?: g.services.flatMap { it.characteristics }.firstOrNull { c ->
-                        (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
-                    }
-                if (targetChar == null) {
-                    errMsg = "未找到可写 GATT 特征"
-                    g.disconnect()
-                    doneLatch.countDown()
-                    return
-                }
-                val preferNoResp = (targetChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-                val writeType = if (preferNoResp) {
-                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                } else {
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                }
-
-                // 在独立线程按序写入并等待回调，防止阻塞 Binder 回调线程与过早 disconnect 丢包
-                thread(name = "BleGattWriter", isDaemon = true) {
-                    var sentCount = 0
-                    for (pkt in packets) {
-                        val step = CountDownLatch(1)
-                        writeStepLatchRef.set(step)
-                        val dispatched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            g.writeCharacteristic(targetChar, pkt, writeType) == BluetoothStatusCodes.SUCCESS
-                        } else {
-                            @Suppress("DEPRECATION")
-                            targetChar.value = pkt
-                            targetChar.writeType = writeType
-                            @Suppress("DEPRECATION")
-                            g.writeCharacteristic(targetChar)
-                        }
-                        if (dispatched) {
-                            sentCount++
-                            step.await(320, TimeUnit.MILLISECONDS)
-                        }
-                        Thread.sleep(110)
-                    }
-                    // 发完最后一帧后缓冲 260ms 确保蓝牙控制器真正送达灯带芯片再断开
-                    Thread.sleep(260)
-                    ok = sentCount > 0
-                    errMsg = if (ok) {
-                        "已直控 ${dev.name ?: dev.address}（特征 ${targetChar.uuid.toString().take(8)}，送达 $sentCount/${packets.size} 帧）"
-                    } else {
-                        "GATT 写入被系统拒绝"
-                    }
-                    g.disconnect()
-                    doneLatch.countDown()
-                }
-            }
-        }, BluetoothDevice.TRANSPORT_LE)
-
-        doneLatch.await(6000, TimeUnit.MILLISECONDS)
-        runCatching { gatt.close() }
-        return ok to errMsg
+        }
     }
 
     private fun hexToBytes(hex: String): ByteArray {

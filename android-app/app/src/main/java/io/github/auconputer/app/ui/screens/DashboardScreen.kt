@@ -25,10 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.auconputer.app.R
 import io.github.auconputer.app.data.HomeHubClient
+import io.github.auconputer.app.data.RemoteBleState
 import io.github.auconputer.app.data.ResolvedEndpoint
 import io.github.auconputer.app.data.RouteType
 import io.github.auconputer.app.data.ServerConfig
@@ -75,6 +80,22 @@ import io.github.auconputer.app.ui.glass.LiquidProgressBar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private data class ClientLedPreset(
+    val label: String,
+    val swatch: Color,
+    val rgb: Triple<Int, Int, Int>
+)
+
+private val CLIENT_LED_PRESETS = listOf(
+    ClientLedPreset("暖白", Color(0xFFFFE4B5), Triple(255, 196, 118)),
+    ClientLedPreset("冷白", Color(0xFFE2F1FF), Triple(225, 242, 255)),
+    ClientLedPreset("流萤青", Color(0xFF2DD4BF), Triple(45, 212, 191)),
+    ClientLedPreset("琥珀金", Color(0xFFFBBF24), Triple(255, 168, 24)),
+    ClientLedPreset("冰湖蓝", Color(0xFF38BDF8), Triple(56, 189, 248)),
+    ClientLedPreset("柔紫", Color(0xFFA78BFA), Triple(167, 108, 255)),
+    ClientLedPreset("绯红", Color(0xFFFB7185), Triple(255, 64, 96))
+)
+
 @Composable
 fun DashboardScreen(
     config: ServerConfig,
@@ -90,6 +111,9 @@ fun DashboardScreen(
     var endpoint by remember { mutableStateOf(ResolvedEndpoint("", RouteType.NONE, -1)) }
     var status by remember { mutableStateOf<TerminalStatus?>(null) }
     var suiteStatus by remember { mutableStateOf<SuiteStatusResult?>(null) }
+    var bleState by remember { mutableStateOf<RemoteBleState?>(null) }
+    var bleBusy by remember { mutableStateOf(false) }
+    var bleNotice by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var showSleepConfirm by remember { mutableStateOf(false) }
@@ -119,7 +143,39 @@ fun DashboardScreen(
         hubClient.fetchSuiteStatus(ep.host, config.hubPort, config.hubToken).onSuccess {
             suiteStatus = it
         }
+        hubClient.fetchBleState(ep.host, config.hubPort, config.hubToken).onSuccess {
+            bleState = it
+        }
         loading = false
+    }
+
+    fun sendRemoteLight(
+        power: Boolean? = null,
+        rgb: Triple<Int, Int, Int>? = null,
+        brightness: Int? = null,
+        modeCode: Int? = null
+    ) {
+        if (endpoint.host.isBlank()) {
+            Toast.makeText(context, "尚未连接到服务端", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val res = hubClient.controlBleLight(
+                host = endpoint.host,
+                port = config.hubPort,
+                token = config.hubToken,
+                power = power,
+                rgb = rgb,
+                brightness = brightness,
+                modeCode = modeCode
+            )
+            res.onSuccess { detail ->
+                bleNotice = detail
+            }.onFailure { err ->
+                bleNotice = err.message ?: "控灯失败"
+                Toast.makeText(context, bleNotice, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     LaunchedEffect(config) {
@@ -422,6 +478,225 @@ fun DashboardScreen(
                     color = LiquidPalette.TextMuted,
                     fontSize = 11.sp
                 )
+            }
+        }
+
+        // 家庭灯光控制卡（通过服务端 OPPO 蓝牙桥接中继，客户端零蓝牙权限，外网 Tailscale 亦可控）
+        val ble = bleState
+        LiquidGlassCard(contentPadding = 15.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(19.dp))
+                    Text("家庭灯光控制", color = LiquidPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    LiquidPillBadge(
+                        tint = if (ble?.running == true) Color(0x2210B981) else Color(0x22FB7185),
+                        borderTint = if (ble?.running == true) Color(0x552DD4BF) else Color(0x55FB7185)
+                    ) {
+                        Text(
+                            text = if (ble?.running == true) "服务端中继在线" else "桥接未启动",
+                            color = if (ble?.running == true) Color(0xFF86EFAC) else Color(0xFFFDA4AF),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LiquidPalette.SkyCyan.copy(alpha = 0.2f))
+                        .clickable(enabled = !bleBusy && endpoint.host.isNotBlank()) {
+                            scope.launch {
+                                bleBusy = true
+                                bleNotice = "正在让服务端扫描附近蓝牙设备..."
+                                val r = hubClient.scanBleDevices(endpoint.host, config.hubPort, config.hubToken, 3500L)
+                                r.onSuccess {
+                                    delay(2200)
+                                    hubClient.fetchBleState(endpoint.host, config.hubPort, config.hubToken).onSuccess { bleState = it }
+                                    delay(2200)
+                                    hubClient.fetchBleState(endpoint.host, config.hubPort, config.hubToken).onSuccess {
+                                        bleState = it
+                                        bleNotice = it.lastResult
+                                    }
+                                }.onFailure { err ->
+                                    bleNotice = err.message ?: "扫描失败"
+                                    Toast.makeText(context, bleNotice, Toast.LENGTH_SHORT).show()
+                                }
+                                bleBusy = false
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = if (ble?.scanning == true) "扫描中..." else "扫设备",
+                            color = LiquidPalette.TextPrimary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = when {
+                    ble == null -> "正在探测服务端蓝牙中继..."
+                    !ble.running -> ble.error.ifBlank { "服务端 :5248 蓝牙桥接未启动，请先在服务端 Hub App 开启" }
+                    ble.boundName.isNotBlank() -> "服务端已绑定：${ble.boundName} (${ble.boundAddress})"
+                    else -> "服务端将自动匹配附近 ELK / BLEDOM / 宝莲灯"
+                },
+                color = if (ble?.running == false) LiquidPalette.DangerCoral else LiquidPalette.TextSecondary,
+                fontSize = 12.sp
+            )
+            val feedbackText = bleNotice.ifBlank { ble?.lastResult.orEmpty() }
+            if (feedbackText.isNotBlank() && ble?.running == true) {
+                Text(
+                    text = feedbackText,
+                    color = LiquidPalette.FireflyTeal,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LiquidGlassButton(
+                    text = "开灯",
+                    icon = Icons.Rounded.Lightbulb,
+                    accentStart = LiquidPalette.FireflyGold,
+                    accentEnd = LiquidPalette.FireflyTeal,
+                    enabled = !bleBusy && ble?.running == true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { sendRemoteLight(power = true) }
+                )
+                LiquidGlassButton(
+                    text = "关灯",
+                    icon = Icons.Rounded.PowerSettingsNew,
+                    accentStart = Color(0xFF475569),
+                    accentEnd = Color(0xFF1E293B),
+                    enabled = !bleBusy && ble?.running == true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { sendRemoteLight(power = false) }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                CLIENT_LED_PRESETS.forEach { preset ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !bleBusy && ble?.running == true) {
+                                sendRemoteLight(power = true, rgb = preset.rgb)
+                            }
+                            .padding(horizontal = 3.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(preset.swatch)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.72f), CircleShape)
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 10.sp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(25 to "25%", 60 to "60%", 100 to "100%").forEach { (bri, label) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color.White.copy(alpha = 0.09f))
+                            .clickable(enabled = !bleBusy && ble?.running == true) {
+                                sendRemoteLight(power = true, brightness = bri)
+                            }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("亮度 $label", color = LiquidPalette.TextPrimary, fontSize = 11.sp)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(LiquidPalette.SoftViolet.copy(alpha = 0.24f))
+                        .clickable(enabled = !bleBusy && ble?.running == true) {
+                            sendRemoteLight(power = true, modeCode = 0x8B)
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("流萤呼吸", color = LiquidPalette.TextPrimary, fontSize = 11.sp)
+                }
+            }
+
+            val discovered = ble?.discovered.orEmpty()
+            if (discovered.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("服务端附近蓝牙设备（点击远程切换绑定）", color = LiquidPalette.TextMuted, fontSize = 11.sp)
+                Spacer(Modifier.height(5.dp))
+                discovered.take(5).forEach { dev ->
+                    val selected = dev.address == ble?.boundAddress
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) LiquidPalette.FireflyTeal.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
+                            .clickable(enabled = !bleBusy && endpoint.host.isNotBlank()) {
+                                scope.launch {
+                                    bleBusy = true
+                                    hubClient.bindBleDevice(endpoint.host, config.hubPort, config.hubToken, dev.address, dev.name)
+                                        .onSuccess {
+                                            bleNotice = "已远程绑定：${dev.name}"
+                                            hubClient.fetchBleState(endpoint.host, config.hubPort, config.hubToken).onSuccess { bleState = it }
+                                        }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "绑定失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    bleBusy = false
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (dev.isLedLikely) "★ ${dev.name}" else dev.name,
+                                color = LiquidPalette.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                            Text(dev.address, color = LiquidPalette.TextMuted, fontSize = 10.sp)
+                        }
+                        Text(
+                            text = if (selected) "已绑定" else "${dev.rssi} dBm",
+                            color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
             }
         }
 

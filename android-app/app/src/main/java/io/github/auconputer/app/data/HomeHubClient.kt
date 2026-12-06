@@ -95,6 +95,24 @@ data class SuiteStatusResult(
     val items: List<SuiteServiceItem> = emptyList()
 )
 
+data class RemoteBleDevice(
+    val address: String,
+    val name: String,
+    val rssi: Int = -60,
+    val isLedLikely: Boolean = false
+)
+
+data class RemoteBleState(
+    val ok: Boolean = false,
+    val running: Boolean = false,
+    val boundAddress: String = "",
+    val boundName: String = "",
+    val lastResult: String = "",
+    val scanning: Boolean = false,
+    val discovered: List<RemoteBleDevice> = emptyList(),
+    val error: String = ""
+)
+
 data class GlobalSearchItem(
     val name: String,
     val dir: String,
@@ -1306,6 +1324,153 @@ class HomeHubClient {
                 }
                 j.optBoolean("running", enabled)
             }
+        }
+    }
+
+    suspend fun fetchBleState(
+        host: String,
+        port: Int,
+        token: String
+    ): Result<RemoteBleState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$host:$port/api/ble/state")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .get()
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful) error(j.optString("error", "HTTP ${resp.code}"))
+                val arr = j.optJSONArray("discovered")
+                val list = ArrayList<RemoteBleDevice>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        list.add(
+                            RemoteBleDevice(
+                                address = item.optString("address", ""),
+                                name = item.optString("name", ""),
+                                rssi = item.optInt("rssi", -60),
+                                isLedLikely = item.optBoolean("is_led_likely", false)
+                            )
+                        )
+                    }
+                }
+                RemoteBleState(
+                    ok = j.optBoolean("ok", false),
+                    running = j.optBoolean("running", false),
+                    boundAddress = j.optString("bound_address", ""),
+                    boundName = j.optString("bound_name", ""),
+                    lastResult = j.optString("last_result", ""),
+                    scanning = j.optBoolean("scanning", false),
+                    discovered = list,
+                    error = j.optString("error", "")
+                )
+            }
+        }
+    }
+
+    suspend fun scanBleDevices(
+        host: String,
+        port: Int,
+        token: String,
+        timeoutMs: Long = 3500L
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("timeout_ms", timeoutMs)
+                .toString()
+                .toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/ble/scan")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "触发服务端蓝牙扫描失败"))
+                }
+                true
+            }
+        }
+    }
+
+    suspend fun bindBleDevice(
+        host: String,
+        port: Int,
+        token: String,
+        address: String,
+        name: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("address", address)
+                .put("name", name)
+                .toString()
+                .toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/ble/bind")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "绑定蓝牙设备失败"))
+                }
+                true
+            }
+        }
+    }
+
+    suspend fun controlBleLight(
+        host: String,
+        port: Int,
+        token: String,
+        power: Boolean? = null,
+        rgb: Triple<Int, Int, Int>? = null,
+        brightness: Int? = null,
+        modeCode: Int? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                if (power != null) put("power", power)
+                if (brightness != null) put("brightness", brightness)
+                if (modeCode != null) put("mode_code", modeCode)
+                if (rgb != null) {
+                    put("rgb", JSONArray().put(rgb.first).put(rgb.second).put(rgb.third))
+                }
+            }
+            val req = Request.Builder()
+                .url("http://$host:$port/api/ble/ctrl")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "服务端控灯失败"))
+                }
+                j.optString("detail", "已下发灯光指令")
+            }
+        }
+    }
+
+    suspend fun warmupDirThumbs(
+        host: String,
+        port: Int,
+        token: String,
+        relDir: String
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("path", relDir).toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/thumb/warmup")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            statusHttp.newCall(req).execute().close()
         }
     }
 

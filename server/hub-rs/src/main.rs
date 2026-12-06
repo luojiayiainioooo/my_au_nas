@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -656,15 +657,43 @@ async fn get_thumb(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let path_s = q.get("path").cloned().unwrap_or_default();
-    match nas_ops::get_or_create_thumb(&path_s, st.thumb_sem.clone()).await {
+    let max_dim = q
+        .get("w")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(360);
+    match nas_ops::get_or_create_thumb(&path_s, max_dim, st.thumb_sem.clone()).await {
         Ok((bytes, ctype)) => {
             let mut h = HeaderMap::new();
             h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
             (StatusCode::OK, h, bytes).into_response()
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct WarmupReq {
+    #[serde(default)]
+    path: String,
+}
+
+async fn post_thumb_warmup(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<WarmupReq>,
+) -> Response {
+    if !check_auth(&headers, &HashMap::new()) {
+        return unauthorized();
+    }
+    let dir = body.path.trim().to_string();
+    if !dir.is_empty() {
+        nas_ops::spawn_warmup_dir_thumbs(dir, st.thumb_sem.clone());
+    }
+    (StatusCode::OK, Json(json!({"ok": true}))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -949,6 +978,162 @@ async fn post_suite_toggle(
     (code, Json(res)).into_response()
 }
 
+// ---------- 服务端 BLE 蓝牙灯光桥接代理 (127.0.0.1:5248) ----------
+
+fn wake_or_unfreeze_ble_hub(need_start: bool) -> bool {
+    // 仅在存在 Root 时执行毫秒级 cgroup 解冻与按需拉起；无 Root 环境自动跳过不报错
+    if !suite::has_root_su() {
+        return false;
+    }
+    let script = if need_start {
+        "UID=$(stat -c %u /data/data/io.github.auconputer.hub 2>/dev/null); \
+         [ -n \"$UID\" ] && [ -w \"/sys/fs/cgroup/uid_$UID/cgroup.freeze\" ] && echo 0 > \"/sys/fs/cgroup/uid_$UID/cgroup.freeze\" 2>/dev/null; \
+         am start-foreground-service -n io.github.auconputer.hub/io.github.auconputer.app.service.BleBridgeService -a io.github.auconputer.hub.BLE_START >/dev/null 2>&1; \
+         [ -n \"$UID\" ] && [ -w \"/sys/fs/cgroup/uid_$UID/cgroup.freeze\" ] && echo 0 > \"/sys/fs/cgroup/uid_$UID/cgroup.freeze\" 2>/dev/null; true"
+    } else {
+        "UID=$(stat -c %u /data/data/io.github.auconputer.hub 2>/dev/null); \
+         [ -n \"$UID\" ] && [ -w \"/sys/fs/cgroup/uid_$UID/cgroup.freeze\" ] && echo 0 > \"/sys/fs/cgroup/uid_$UID/cgroup.freeze\" 2>/dev/null; true"
+    };
+    Command::new("su")
+        .args(["-c", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+async fn send_ble_bridge_once(
+    method: &str,
+    path: &str,
+    body_bytes: &[u8],
+    read_timeout_secs: u64,
+) -> Result<Value, &'static str> {
+    use tokio::net::TcpStream as AsyncTcpStream;
+    let connect_res = tokio::time::timeout(
+        Duration::from_secs(2),
+        AsyncTcpStream::connect("127.0.0.1:5248"),
+    )
+    .await;
+
+    let mut stream = match connect_res {
+        Ok(Ok(s)) => s,
+        _ => return Err("connect_failed"),
+    };
+
+    let req_head = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:5248\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        method,
+        path,
+        body_bytes.len()
+    );
+    let io_res = tokio::time::timeout(Duration::from_secs(read_timeout_secs), async {
+        stream.write_all(req_head.as_bytes()).await?;
+        if !body_bytes.is_empty() {
+            stream.write_all(body_bytes).await?;
+        }
+        stream.flush().await?;
+        let mut buf = Vec::with_capacity(4096);
+        stream.read_to_end(&mut buf).await?;
+        Ok::<Vec<u8>, std::io::Error>(buf)
+    })
+    .await;
+
+    let raw = match io_res {
+        Ok(Ok(bytes)) if !bytes.is_empty() => bytes,
+        _ => return Err("timeout"),
+    };
+
+    let body_slice = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|pos| &raw[pos + 4..])
+        .unwrap_or(&raw[..]);
+
+    serde_json::from_slice::<Value>(body_slice).map_err(|_| "bad_json")
+}
+
+async fn forward_to_ble_bridge(method: &str, path: &str, body_bytes: &[u8]) -> Response {
+    // 优先 0.3ms 直连本机 :5248（不提前 fork su，保证热连接切色 15ms 级极速响应）
+    let is_action = path != "/ble/state";
+    let first_timeout = if is_action { 6 } else { 2 };
+    match send_ble_bridge_once(method, path, body_bytes, first_timeout).await {
+        Ok(val) => return (StatusCode::OK, Json(val)).into_response(),
+        Err(reason) => {
+            // 若被墓碑冻结（timeout）或服务未启（connect_failed），自动解冻/拉起并立即重试一次
+            let need_start = reason == "connect_failed";
+            let healed = tokio::task::spawn_blocking(move || wake_or_unfreeze_ble_hub(need_start))
+                .await
+                .unwrap_or(false);
+            if healed {
+                if need_start {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                }
+                let retry_timeout = if is_action { 8 } else { 3 };
+                if let Ok(val) = send_ble_bridge_once(method, path, body_bytes, retry_timeout).await {
+                    return (StatusCode::OK, Json(val)).into_response();
+                }
+            }
+            let (running, msg) = match reason {
+                "connect_failed" => (
+                    false,
+                    "服务端 BLE 桥接 (:5248) 未运行，请确认服务端 Hub App 蓝牙桥接已开启",
+                ),
+                "timeout" => (
+                    false,
+                    "服务端 BLE 桥接无响应（可能被系统省电/墓碑冻结，请在服务端应用管理开启「允许完全后台行为」）",
+                ),
+                _ => (true, "服务端 BLE 桥接返回了非 JSON 数据"),
+            };
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": false,
+                    "running": running,
+                    "error": msg
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn get_ble_state(headers: HeaderMap) -> Response {
+    if !check_auth(&headers, &HashMap::new()) {
+        return unauthorized();
+    }
+    forward_to_ble_bridge("GET", "/ble/state", b"").await
+}
+
+async fn post_ble_scan(headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !check_auth(&headers, &HashMap::new()) {
+        return unauthorized();
+    }
+    forward_to_ble_bridge("POST", "/ble/scan", &body).await
+}
+
+async fn post_ble_bind(headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !check_auth(&headers, &HashMap::new()) {
+        return unauthorized();
+    }
+    forward_to_ble_bridge("POST", "/ble/bind", &body).await
+}
+
+async fn post_ble_ctrl(headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !check_auth(&headers, &HashMap::new()) {
+        return unauthorized();
+    }
+    forward_to_ble_bridge("POST", "/ble/ctrl", &body).await
+}
+
+async fn post_ble_led(headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !check_auth(&headers, &HashMap::new()) {
+        return unauthorized();
+    }
+    forward_to_ble_bridge("POST", "/ble/led", &body).await
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -969,7 +1154,7 @@ async fn main() {
 
     let state = AppState {
         offline: OfflineManager::new(),
-        thumb_sem: Arc::new(Semaphore::new(3)),
+        thumb_sem: Arc::new(Semaphore::new(6)),
     };
 
     let app = Router::new()
@@ -982,6 +1167,7 @@ async fn main() {
         .route("/api/nas/search", get(get_search))
         .route("/api/nas/stats", get(get_stats))
         .route("/api/nas/thumb", get(get_thumb))
+        .route("/api/nas/thumb/warmup", post(post_thumb_warmup))
         .route("/api/nas/archive/extract", post(post_extract))
         .route("/api/nas/archive/compress", post(post_compress))
         .route("/api/nas/archive/progress", get(get_archive_progress))
@@ -994,6 +1180,11 @@ async fn main() {
         .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
         .route("/api/suite/status", get(get_suite_status))
         .route("/api/suite/toggle", post(post_suite_toggle))
+        .route("/api/ble/state", get(get_ble_state))
+        .route("/api/ble/scan", post(post_ble_scan))
+        .route("/api/ble/bind", post(post_ble_bind))
+        .route("/api/ble/ctrl", post(post_ble_ctrl))
+        .route("/api/ble/led", post(post_ble_led))
         .with_state(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], PORT));

@@ -182,7 +182,7 @@ fn proc_rss_mb(match_key: &str, may_be_root: bool) -> f64 {
     ((total_kb as f64) / 1024.0 * 10.0).round() / 10.0
 }
 
-fn has_root_su() -> bool {
+pub fn has_root_su() -> bool {
     Command::new("su")
         .args(["-c", "id"])
         .output()
