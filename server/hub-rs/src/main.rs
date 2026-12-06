@@ -797,6 +797,82 @@ async fn post_vault_unlock(
     }
 }
 
+#[derive(Deserialize)]
+struct PrivateFolderReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    password: String,
+}
+
+async fn get_archive_progress(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    Json(nas_ops::get_archive_progress()).into_response()
+}
+
+async fn get_private_list(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let res = tokio::task::spawn_blocking(nas_ops::list_private_folders)
+        .await
+        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+    Json(res).into_response()
+}
+
+async fn post_private_lock(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<PrivateFolderReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || nas_ops::set_private_folder(&body.path, &body.password)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_private_verify(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<PrivateFolderReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || nas_ops::verify_private_folder(&body.path, &body.password)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_private_unlock(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<PrivateFolderReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || nas_ops::remove_private_folder(&body.path, &body.password)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
 async fn get_battery_policy(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
@@ -908,8 +984,13 @@ async fn main() {
         .route("/api/nas/thumb", get(get_thumb))
         .route("/api/nas/archive/extract", post(post_extract))
         .route("/api/nas/archive/compress", post(post_compress))
+        .route("/api/nas/archive/progress", get(get_archive_progress))
         .route("/api/nas/vault/lock", post(post_vault_lock))
         .route("/api/nas/vault/unlock", post(post_vault_unlock))
+        .route("/api/nas/private/list", get(get_private_list))
+        .route("/api/nas/private/lock", post(post_private_lock))
+        .route("/api/nas/private/verify", post(post_private_verify))
+        .route("/api/nas/private/unlock", post(post_private_unlock))
         .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
         .route("/api/suite/status", get(get_suite_status))
         .route("/api/suite/toggle", post(post_suite_toggle))

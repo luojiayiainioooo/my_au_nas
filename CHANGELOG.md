@@ -16,12 +16,12 @@
   - `server/hub-rs/src/suite.rs` 启动 AdGuard Home 时自动检测 `su` 权限：有 Root 监听标准 `:53` 端口；**无 Root 自动降级监听非特权 `:5353` 端口**并以普通 Termux 进程运行，绝不报错卡死。
   - 在 `README.md` / `README_EN.md` 中新增「免 Root vs 可选 Root 权限对照表」，明确 90% 核心功能零 Root 开箱即用。
 - **🧩 统一代码真源**：彻底合并私人与开源版本，源码零硬编码私人信息，个人化完全通过运行期配置与皮肤自定义实现。
-- **🔒 网盘文件夹 AES-256 加密保险箱 & 压缩包体加密**：
-  - Rust 后端 `zip` 启用纯 Rust `aes-crypto` 特性，新增 `POST /api/nas/vault/lock` 与 `POST /api/nas/vault/unlock`，支持将任意网盘文件夹一键加密为标准 WinZip AES-256 `.vault.zip` 保险箱（写入校验通过后再移除原明文目录，跨平台兼容 7-Zip/WinRAR，点击金色锁图标输入密码秒还原）。
-  - 压缩接口支持可选 AES-256 加密密码；解压接口遇到加密压缩包自动返回 `need_password: true` 并唤起客户端密码输入框。
+- **🔒 0 秒隐私文件夹锁 & 压缩包 AES-256 加密（带实时速率进度条）**：
+  - **隐私文件夹（无需压缩、输密直进）**：新增 `private/list|lock|verify|unlock` 纯 Rust 接口（随机盐哈希存盘），任意目录 0 秒设为隐私文件夹，点击直接输密码即可进入浏览原图原视频，支持一键重新锁定与凭密解除。
+  - **压缩包体 AES-256 加密 + 实时速率进度条**：启用纯 Rust `zip` `aes-crypto` + `-O3` 加速 + 媒体文件智能 `Stored` + 512 KB FUSE 大缓冲，新增 `GET /api/nas/archive/progress` 在客户端实时显示百分比进度条、吞吐速率（`MB/s`）与当前处理文件，解压加密包自动弹出密码输入框。
 
 ### English Summary
-- **Folder Vault & Archive AES-256 Encryption**: Enabled pure-Rust `zip` `aes-crypto` for password-protected AES-256 compression, automatic password prompts on encrypted archive extraction, and one-tap NAS folder vault locking/unlocking (`.vault.zip`, 7-Zip/WinRAR compatible).
+- **0ms Private Folder Lock & AES-256 Archives with Live Speed Progress Bar**: Added instant salted-hash password protection for NAS folders (no compression; enter password to browse directly), AES-256 password-protected ZIP compression/extraction with `-O3` + smart `Stored` + 512 KB buffers, and a real-time progress bar showing percentage and `MB/s` throughput.
 - **First-Launch Skin Wizard & Full Appearance Studio**: Added 5 built-in presets (*Aurora Teal*, *AMOLED Obsidian*, *Sakura Dawn*, *Cyber Violet*, *Frosted Daylight*), zero-Coil local photo import for **custom wallpaper** (with scrim slider) and **custom home icon**, plus free customization of **accent/primary/secondary font colors** (`#RRGGBB`) and glass card opacity.
 - **Complete No-Root Compatibility**: Auto-detects `su` in `suite.rs` (falls back to non-privileged DNS port `:5353` without root) and documents the full No-Root vs. optional Root matrix in `README`.
 - **Single Unified Codebase**: Merged personal and public tracks into one zero-secret repository.

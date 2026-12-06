@@ -10,8 +10,8 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 use tokio::sync::Semaphore;
@@ -35,6 +35,120 @@ fn thumb_cache_dir() -> PathBuf {
     PathBuf::from(HOME_DIR)
         .join("nas-service")
         .join("thumb_cache")
+}
+
+fn private_folders_file() -> PathBuf {
+    PathBuf::from(HOME_DIR)
+        .join("nas-service")
+        .join("private_folders.json")
+}
+
+fn normalize_nas_rel(rel_path: &str) -> Result<String, String> {
+    let abs = resolve_nas_path(rel_path)?;
+    Ok(to_nas_rel(&abs))
+}
+
+fn load_private_map() -> HashMap<String, String> {
+    let p = private_folders_file();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+            return map;
+        }
+    }
+    HashMap::new()
+}
+
+fn save_private_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let p = private_folders_file();
+    if let Some(par) = p.parent() {
+        let _ = fs::create_dir_all(par);
+    }
+    let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    fs::write(&p, text).map_err(|e| e.to_string())
+}
+
+fn hash_private_password(salt: &str, password: &str) -> String {
+    let mut cur = format!("{salt}:{password}").into_bytes();
+    for _ in 0..4096 {
+        let mut h = Sha1::new();
+        h.update(&cur);
+        h.update(salt.as_bytes());
+        cur = h.finalize().to_vec();
+    }
+    cur.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn list_private_folders() -> Value {
+    let map = load_private_map();
+    let mut paths: Vec<String> = map.keys().cloned().collect();
+    paths.sort();
+    json!({
+        "ok": true,
+        "paths": paths
+    })
+}
+
+pub fn set_private_folder(rel_path: &str, password: &str) -> Result<Value, String> {
+    if password.trim().len() < 4 {
+        return Err("隐私密码至少需要 4 位字符".to_string());
+    }
+    let abs = resolve_nas_path(rel_path)?;
+    let root = fs::canonicalize(NAS_ROOT).unwrap_or_else(|_| PathBuf::from(NAS_ROOT));
+    if abs == root {
+        return Err("不能将根目录设为隐私文件夹".to_string());
+    }
+    if !abs.is_dir() {
+        return Err("目标文件夹不存在".to_string());
+    }
+    let norm = normalize_nas_rel(rel_path)?;
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let salt = format!("{:x}{:x}", now_ns, std::process::id());
+    let digest = hash_private_password(&salt, password);
+    let mut map = load_private_map();
+    map.insert(norm.clone(), format!("{salt}:{digest}"));
+    save_private_map(&map)?;
+    Ok(json!({
+        "ok": true,
+        "path": norm
+    }))
+}
+
+pub fn verify_private_folder(rel_path: &str, password: &str) -> Result<Value, String> {
+    if password.is_empty() {
+        return Err("请输入隐私密码".to_string());
+    }
+    let norm = normalize_nas_rel(rel_path)?;
+    let map = load_private_map();
+    let Some(stored) = map.get(&norm) else {
+        return Ok(json!({"ok": true, "path": norm, "protected": false}));
+    };
+    let Some((salt, expected_hex)) = stored.split_once(':') else {
+        return Err("隐私锁数据损坏".to_string());
+    };
+    let actual_hex = hash_private_password(salt, password);
+    if actual_hex.len() == expected_hex.len()
+        && actual_hex.bytes().zip(expected_hex.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+    {
+        Ok(json!({"ok": true, "path": norm, "protected": true}))
+    } else {
+        Err("隐私密码错误，请重新输入".to_string())
+    }
+}
+
+pub fn remove_private_folder(rel_path: &str, password: &str) -> Result<Value, String> {
+    verify_private_folder(rel_path, password)?;
+    let norm = normalize_nas_rel(rel_path)?;
+    let mut map = load_private_map();
+    map.remove(&norm);
+    save_private_map(&map)?;
+    Ok(json!({
+        "ok": true,
+        "path": norm,
+        "removed": true
+    }))
 }
 
 fn aria2_bin() -> Option<PathBuf> {
@@ -312,7 +426,79 @@ fn is_precompressed_ext(path: &Path) -> bool {
     )
 }
 
-/// 256 KB 大块拷贝，大幅降低 Android FUSE 文件系统跨态开销
+static ARCHIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ARCHIVE_TOTAL_BYTES: AtomicU64 = AtomicU64::new(0);
+static ARCHIVE_DONE_BYTES: AtomicU64 = AtomicU64::new(0);
+static ARCHIVE_START_MS: AtomicU64 = AtomicU64::new(0);
+static ARCHIVE_META: OnceLock<Mutex<(String, String)>> = OnceLock::new();
+
+fn archive_meta_lock() -> &'static Mutex<(String, String)> {
+    ARCHIVE_META.get_or_init(|| Mutex::new((String::new(), String::new())))
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn begin_archive_progress(op: &str, total_bytes: u64) {
+    ARCHIVE_TOTAL_BYTES.store(total_bytes, Ordering::Relaxed);
+    ARCHIVE_DONE_BYTES.store(0, Ordering::Relaxed);
+    ARCHIVE_START_MS.store(now_epoch_ms(), Ordering::Relaxed);
+    if let Ok(mut g) = archive_meta_lock().lock() {
+        g.0 = op.to_string();
+        g.1.clear();
+    }
+    ARCHIVE_ACTIVE.store(true, Ordering::Relaxed);
+}
+
+fn set_archive_current_file(name: &str) {
+    if let Ok(mut g) = archive_meta_lock().lock() {
+        g.1 = name.to_string();
+    }
+}
+
+fn end_archive_progress() {
+    ARCHIVE_ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn get_archive_progress() -> Value {
+    let active = ARCHIVE_ACTIVE.load(Ordering::Relaxed);
+    let total = ARCHIVE_TOTAL_BYTES.load(Ordering::Relaxed);
+    let done = ARCHIVE_DONE_BYTES.load(Ordering::Relaxed);
+    let start = ARCHIVE_START_MS.load(Ordering::Relaxed);
+    let elapsed_ms = now_epoch_ms().saturating_sub(start).max(1);
+    let speed_mbps = if done > 0 {
+        ((done as f64) / (1024.0 * 1024.0)) / ((elapsed_ms as f64) / 1000.0)
+    } else {
+        0.0
+    };
+    let percent = if total > 0 {
+        ((done as f64 * 100.0) / (total as f64)).clamp(0.0, 100.0)
+    } else if active {
+        0.0
+    } else {
+        100.0
+    };
+    let (op, current_file) = archive_meta_lock()
+        .lock()
+        .map(|g| (g.0.clone(), g.1.clone()))
+        .unwrap_or_default();
+    json!({
+        "ok": true,
+        "active": active,
+        "op": op,
+        "current_file": current_file,
+        "done_bytes": done,
+        "total_bytes": total,
+        "percent": (percent * 10.0).round() / 10.0,
+        "speed_mbps": (speed_mbps * 10.0).round() / 10.0
+    })
+}
+
+/// 256 KB 大块拷贝，大幅降低 Android FUSE 文件系统跨态开销并实时更新压缩/解压进度
 fn copy_large_buf<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<u64> {
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
@@ -323,6 +509,7 @@ fn copy_large_buf<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Resu
         }
         writer.write_all(&buf[..n])?;
         total += n as u64;
+        ARCHIVE_DONE_BYTES.fetch_add(n as u64, Ordering::Relaxed);
     }
     Ok(total)
 }
@@ -361,6 +548,10 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
     if lower.ends_with(".zip") {
         let f = File::open(&src).map_err(|e| e.to_string())?;
         let mut archive = ZipArchive::new(f).map_err(|e| e.to_string())?;
+        let total_uncompressed: u64 = (0..archive.len())
+            .filter_map(|i| archive.by_index_raw(i).ok().map(|zf| zf.size()))
+            .sum();
+        begin_archive_progress("extract", total_uncompressed);
         let pwd = password;
         for i in 0..archive.len() {
             let file_res = if pwd.is_empty() {
@@ -371,18 +562,21 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
             let mut file = match file_res {
                 Ok(zf) => zf,
                 Err(ZipError::UnsupportedArchive(msg)) if msg.to_lowercase().contains("password") => {
+                    end_archive_progress();
                     if created_fresh && count == 0 {
                         let _ = fs::remove_dir_all(&out_root);
                     }
                     return Err("NEED_PASSWORD:该压缩包已加密，请输入解压密码".to_string());
                 }
                 Err(ZipError::InvalidPassword) => {
+                    end_archive_progress();
                     if created_fresh && count == 0 {
                         let _ = fs::remove_dir_all(&out_root);
                     }
                     return Err("NEED_PASSWORD:密码错误，请重新输入".to_string());
                 }
                 Err(e) => {
+                    end_archive_progress();
                     if created_fresh && count == 0 {
                         let _ = fs::remove_dir_all(&out_root);
                     }
@@ -398,6 +592,7 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
             if name_s.starts_with("__MACOSX/") {
                 continue;
             }
+            set_archive_current_file(&name_s);
             let out_p = out_root.join(enclosed);
             if file.is_dir() {
                 let _ = fs::create_dir_all(&out_p);
@@ -407,6 +602,7 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
                 }
                 let mut out_f = BufWriter::with_capacity(512 * 1024, File::create(&out_p).map_err(|e| e.to_string())?);
                 if let Err(e) = copy_large_buf(&mut file, &mut out_f).and_then(|_| out_f.flush()) {
+                    end_archive_progress();
                     let _ = fs::remove_file(&out_p);
                     if created_fresh && count == 0 {
                         let _ = fs::remove_dir_all(&out_root);
@@ -420,6 +616,7 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
                 count += 1;
             }
         }
+        end_archive_progress();
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         let f = File::open(&src).map_err(|e| e.to_string())?;
         let dec = GzDecoder::new(f);
@@ -496,6 +693,24 @@ pub fn compress_items(
         .collect();
     let out_path = base.join(&safe_out);
 
+    let mut total_bytes: u64 = 0;
+    for name in names {
+        let item = base.join(name);
+        if !item.starts_with(&base) {
+            continue;
+        }
+        if item.is_file() {
+            total_bytes = total_bytes.saturating_add(fs::metadata(&item).map(|m| m.len()).unwrap_or(0));
+        } else if item.is_dir() {
+            for entry in WalkDir::new(&item).into_iter().flatten() {
+                if entry.file_type().is_file() {
+                    total_bytes = total_bytes.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+                }
+            }
+        }
+    }
+    begin_archive_progress("compress", total_bytes);
+
     let tmp_path = base.join(format!(".tmp_zip_{}_{}.zip", std::process::id(), Local::now().timestamp_millis()));
     let write_res = (|| -> Result<u64, String> {
         let out_f = BufWriter::with_capacity(512 * 1024, File::create(&tmp_path).map_err(|e| e.to_string())?);
@@ -522,6 +737,7 @@ pub fn compress_items(
                 continue;
             }
             if item.is_file() {
+                set_archive_current_file(name);
                 let opts = if is_precompressed_ext(&item) { opts_stored } else { opts_deflate };
                 zip.start_file(name, opts).map_err(|e| e.to_string())?;
                 let mut f = File::open(&item).map_err(|e| e.to_string())?;
@@ -540,6 +756,7 @@ pub fn compress_items(
                         let _ = zip.add_directory(format!("{rel_s}/"), opts_stored);
                         any_child = true;
                     } else if entry.file_type().is_file() {
+                        set_archive_current_file(&rel_s);
                         let opts = if is_precompressed_ext(p) { opts_stored } else { opts_deflate };
                         zip.start_file(&rel_s, opts).map_err(|e| e.to_string())?;
                         let mut f = File::open(p).map_err(|e| e.to_string())?;
@@ -557,6 +774,7 @@ pub fn compress_items(
         bw.flush().map_err(|e| e.to_string())?;
         Ok(file_count)
     })();
+    end_archive_progress();
 
     let file_count = match write_res {
         Ok(c) => {

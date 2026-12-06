@@ -221,6 +221,16 @@ data class AiBenchItem(
     val error: String = ""
 )
 
+data class ArchiveProgressResult(
+    val active: Boolean = false,
+    val op: String = "",
+    val currentFile: String = "",
+    val doneBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val percent: Double = 0.0,
+    val speedMbps: Double = 0.0
+)
+
 class HomeHubClient {
     private val statusHttp = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -443,6 +453,141 @@ class HomeHubClient {
                     error(j.optString("error", "在线压缩失败"))
                 }
                 j.optString("output_path", "")
+            }
+        }
+    }
+
+    suspend fun fetchArchiveProgress(
+        host: String,
+        port: Int,
+        token: String
+    ): Result<ArchiveProgressResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/archive/progress")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .get()
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) error("查询进度失败")
+                ArchiveProgressResult(
+                    active = j.optBoolean("active", false),
+                    op = j.optString("op", ""),
+                    currentFile = j.optString("current_file", ""),
+                    doneBytes = j.optLong("done_bytes", 0L),
+                    totalBytes = j.optLong("total_bytes", 0L),
+                    percent = j.optDouble("percent", 0.0),
+                    speedMbps = j.optDouble("speed_mbps", 0.0)
+                )
+            }
+        }
+    }
+
+    suspend fun fetchPrivateFolders(
+        host: String,
+        port: Int,
+        token: String
+    ): Result<Set<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/private/list")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .get()
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) error("读取隐私目录失败")
+                val arr = j.optJSONArray("paths")
+                val set = LinkedHashSet<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i).trim()
+                        if (p.isNotEmpty()) set.add(p)
+                    }
+                }
+                set
+            }
+        }
+    }
+
+    suspend fun setPrivateFolder(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        password: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("path", relPath)
+                put("password", password)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/private/lock")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "设置隐私文件夹失败"))
+                }
+                j.optString("path", relPath)
+            }
+        }
+    }
+
+    suspend fun verifyPrivateFolder(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        password: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("path", relPath)
+                put("password", password)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/private/verify")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "隐私密码错误"))
+                }
+                true
+            }
+        }
+    }
+
+    suspend fun removePrivateFolder(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        password: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("path", relPath)
+                put("password", password)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/private/unlock")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "取消隐私保护失败"))
+                }
+                true
             }
         }
     }

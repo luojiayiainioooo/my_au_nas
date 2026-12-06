@@ -117,6 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import io.github.auconputer.app.data.ArchiveProgressResult
 import io.github.auconputer.app.data.GlobalSearchItem
 import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.NasExtrasStore
@@ -132,6 +133,8 @@ import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidPillBadge
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -249,6 +252,17 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     var vaultUnlockTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var vaultUnlockPwd by remember { mutableStateOf("") }
     var vaultUnlockRemoveVault by remember { mutableStateOf(false) }
+    // 0ms 瞬时隐私文件夹锁（不压缩，点文件夹输密码直接进入）
+    var privatePaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var unlockedPrivatePaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var privateEnterTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // lockRoot to targetPath
+    var privateEnterPwd by remember { mutableStateOf("") }
+    var privateSetupTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // fullPath to dirName
+    var privateSetupPwd1 by remember { mutableStateOf("") }
+    var privateSetupPwd2 by remember { mutableStateOf("") }
+    var privateRemoveTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // fullPath to dirName
+    var privateRemovePwd by remember { mutableStateOf("") }
+    var archiveProgress by remember { mutableStateOf<ArchiveProgressResult?>(null) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var previewImage by remember { mutableStateOf<Pair<String, String>?>(null) }
     var previewText by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -262,9 +276,22 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         selectedNames = emptySet()
     }
 
+    fun findLockedPrivateRoot(path: String): String? {
+        val norm = if (path == "/") "/" else path.trimEnd('/')
+        return privatePaths.firstOrNull { locked ->
+            (norm == locked || norm.startsWith("$locked/")) && locked !in unlockedPrivatePaths
+        }
+    }
+
     suspend fun loadDir(path: String = currentPath, forceRefresh: Boolean = false) {
         if (!config.isConfigured) {
             errorMsg = "请先在「设置」页填写服务器 IP 与网盘密码"
+            return
+        }
+        val lockedRoot = findLockedPrivateRoot(path)
+        if (lockedRoot != null) {
+            privateEnterPwd = ""
+            privateEnterTarget = lockedRoot to path
             return
         }
         loading = true
@@ -273,6 +300,18 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         if (ep.host.isBlank()) {
             errorMsg = "无法连接服务器"
             loading = false
+            return
+        }
+        // 同步服务端隐私文件夹列表（极轻量 <2ms）
+        hubClient.fetchPrivateFolders(ep.host, config.hubPort, config.hubToken)
+            .onSuccess { latest ->
+                privatePaths = latest
+            }
+        val lockedAfterSync = findLockedPrivateRoot(path)
+        if (lockedAfterSync != null) {
+            loading = false
+            privateEnterPwd = ""
+            privateEnterTarget = lockedAfterSync to path
             return
         }
         if (path == TRASH_DIR) {
@@ -415,41 +454,57 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         } else {
             "正在服务端在线压缩 (${names.size} 项)..."
         }
+        archiveProgress = ArchiveProgressResult(active = true, op = "compress")
         scope.launch {
-            hubClient.compressItems(activeHost, config.hubPort, config.hubToken, currentPath, names, password = password)
-                .onSuccess { outPath ->
-                    busyLabel = null
-                    val tag = if (password.isNotEmpty()) "🔒 AES-256 加密压缩完成" else "✅ 压缩完成"
-                    Toast.makeText(context, "$tag：$outPath", Toast.LENGTH_LONG).show()
-                    loadDir(currentPath, true)
+            val pollJob = launch {
+                while (isActive) {
+                    delay(350L)
+                    hubClient.fetchArchiveProgress(activeHost, config.hubPort, config.hubToken)
+                        .onSuccess { p -> archiveProgress = p }
                 }
-                .onFailure {
-                    busyLabel = null
-                    Toast.makeText(context, "压缩失败: ${it.message}", Toast.LENGTH_LONG).show()
-                }
+            }
+            val res = hubClient.compressItems(activeHost, config.hubPort, config.hubToken, currentPath, names, password = password)
+            pollJob.cancel()
+            archiveProgress = null
+            busyLabel = null
+            res.onSuccess { outPath ->
+                val tag = if (password.isNotEmpty()) "🔒 AES-256 加密压缩完成" else "✅ 压缩完成"
+                Toast.makeText(context, "$tag：$outPath", Toast.LENGTH_LONG).show()
+                loadDir(currentPath, true)
+            }.onFailure {
+                Toast.makeText(context, "压缩失败: ${it.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
     fun startExtract(fullPath: String, fileName: String, password: String = "") {
         busyLabel = "正在服务端在线解压「$fileName」..."
+        archiveProgress = ArchiveProgressResult(active = true, op = "extract")
         scope.launch {
-            hubClient.extractArchive(activeHost, config.hubPort, config.hubToken, fullPath, password = password)
-                .onSuccess { (cnt, dst) ->
-                    busyLabel = null
-                    Toast.makeText(context, "✅ 解压完成 ($cnt 个文件) -> $dst", Toast.LENGTH_LONG).show()
-                    loadDir(currentPath, true)
+            val pollJob = launch {
+                while (isActive) {
+                    delay(350L)
+                    hubClient.fetchArchiveProgress(activeHost, config.hubPort, config.hubToken)
+                        .onSuccess { p -> archiveProgress = p }
                 }
-                .onFailure { err ->
-                    busyLabel = null
-                    val msg = err.message ?: "解压失败"
-                    if (msg.startsWith("NEED_PASSWORD:")) {
-                        extractPasswordTarget = fullPath to fileName
-                        extractPasswordInput = ""
-                        Toast.makeText(context, msg.removePrefix("NEED_PASSWORD:"), Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "解压失败: $msg", Toast.LENGTH_LONG).show()
-                    }
+            }
+            val res = hubClient.extractArchive(activeHost, config.hubPort, config.hubToken, fullPath, password = password)
+            pollJob.cancel()
+            archiveProgress = null
+            busyLabel = null
+            res.onSuccess { (cnt, dst) ->
+                Toast.makeText(context, "✅ 解压完成 ($cnt 个文件) -> $dst", Toast.LENGTH_LONG).show()
+                loadDir(currentPath, true)
+            }.onFailure { err ->
+                val msg = err.message ?: "解压失败"
+                if (msg.startsWith("NEED_PASSWORD:")) {
+                    extractPasswordTarget = fullPath to fileName
+                    extractPasswordInput = ""
+                    Toast.makeText(context, msg.removePrefix("NEED_PASSWORD:"), Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "解压失败: $msg", Toast.LENGTH_LONG).show()
                 }
+            }
         }
     }
 
@@ -715,13 +770,211 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     }
 
     busyLabel?.let { label ->
+        val prog = archiveProgress
         AlertDialog(
             onDismissRequest = {},
             containerColor = Color(0xEE0F1B33),
             titleContentColor = LiquidPalette.TextPrimary,
             title = { Text("正在处理", fontWeight = FontWeight.Bold) },
-            text = { Text(label, color = LiquidPalette.TextSecondary, fontSize = 13.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(label, color = LiquidPalette.TextSecondary, fontSize = 13.sp)
+                    if (prog != null) {
+                        val frac = (prog.percent / 100.0).toFloat().coerceIn(0f, 1f)
+                        LiquidProgressBar(progress = frac)
+                        val speedStr = if (prog.speedMbps > 0.0) String.format(Locale.US, "%.1f MB/s", prog.speedMbps) else "计算中..."
+                        val sizeStr = if (prog.totalBytes > 0L) {
+                            "${formatSize(prog.doneBytes)} / ${formatSize(prog.totalBytes)}"
+                        } else {
+                            formatSize(prog.doneBytes)
+                        }
+                        Text(
+                            text = "${prog.percent.toInt()}% · $speedStr · $sizeStr",
+                            color = LiquidPalette.FireflyTeal,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (prog.currentFile.isNotBlank()) {
+                            Text(
+                                text = "当前：${prog.currentFile}",
+                                color = LiquidPalette.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {}
+        )
+    }
+
+    // 0ms 隐私文件夹进入验证弹窗（不压缩，输对密码直接进目录看原图/原视频）
+    privateEnterTarget?.let { (lockedRoot, targetPath) ->
+        AlertDialog(
+            onDismissRequest = { privateEnterTarget = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("🔒 隐私文件夹验证", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("「$lockedRoot」已开启隐私保护，请输入密码直接进入：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = privateEnterPwd,
+                        onValueChange = { privateEnterPwd = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("隐私密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val pwd = privateEnterPwd
+                    if (pwd.isEmpty()) return@TextButton
+                    scope.launch {
+                        hubClient.verifyPrivateFolder(activeHost, config.hubPort, config.hubToken, lockedRoot, pwd)
+                            .onSuccess {
+                                unlockedPrivatePaths = unlockedPrivatePaths + lockedRoot
+                                privateEnterTarget = null
+                                privateEnterPwd = ""
+                                loadDir(targetPath, false)
+                            }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: "密码错误", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }) { Text("验证进入", color = LiquidPalette.FireflyTeal) }
+            },
+            dismissButton = {
+                TextButton(onClick = { privateEnterTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
+        )
+    }
+
+    // 设置隐私文件夹密码弹窗（0 秒生效，不压缩文件）
+    privateSetupTarget?.let { (fullPath, dirName) ->
+        AlertDialog(
+            onDismissRequest = { privateSetupTarget = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("🔒 设为隐私文件夹「$dirName」", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "无需压缩、0 秒生效！设置后点击该文件夹需输入密码才能直接进入浏览。",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = privateSetupPwd1,
+                        onValueChange = { privateSetupPwd1 = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("设置隐私密码（至少 4 位）") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                    OutlinedTextField(
+                        value = privateSetupPwd2,
+                        onValueChange = { privateSetupPwd2 = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("再次确认密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (privateSetupPwd1.length < 4) {
+                        Toast.makeText(context, "密码至少需要 4 位字符", Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
+                    if (privateSetupPwd1 != privateSetupPwd2) {
+                        Toast.makeText(context, "两次输入的密码不一致", Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
+                    val pwd = privateSetupPwd1
+                    privateSetupTarget = null
+                    privateSetupPwd1 = ""
+                    privateSetupPwd2 = ""
+                    scope.launch {
+                        hubClient.setPrivateFolder(activeHost, config.hubPort, config.hubToken, fullPath, pwd)
+                            .onSuccess { normPath ->
+                                privatePaths = privatePaths + normPath
+                                unlockedPrivatePaths = unlockedPrivatePaths - normPath
+                                Toast.makeText(context, "🔒 已将「$dirName」设为隐私文件夹", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure {
+                                Toast.makeText(context, "设置失败: ${it.message}", Toast.LENGTH_LONG).show()
+                            }
+                    }
+                }) { Text("立即上锁", color = LiquidPalette.FireflyGold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { privateSetupTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
+        )
+    }
+
+    // 取消隐私文件夹保护弹窗（需验证原密码）
+    privateRemoveTarget?.let { (fullPath, dirName) ->
+        AlertDialog(
+            onDismissRequest = { privateRemoveTarget = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("🔓 取消隐私保护「$dirName」", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("请输入原隐私密码以解除该文件夹的密码锁：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = privateRemovePwd,
+                        onValueChange = { privateRemovePwd = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("原隐私密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val pwd = privateRemovePwd
+                    if (pwd.isEmpty()) return@TextButton
+                    scope.launch {
+                        hubClient.removePrivateFolder(activeHost, config.hubPort, config.hubToken, fullPath, pwd)
+                            .onSuccess {
+                                val norm = if (fullPath == "/") "/" else fullPath.trimEnd('/')
+                                privatePaths = privatePaths - norm
+                                unlockedPrivatePaths = unlockedPrivatePaths - norm
+                                privateRemoveTarget = null
+                                privateRemovePwd = ""
+                                Toast.makeText(context, "🔓 已取消「$dirName」隐私保护", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: "密码错误", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }) { Text("解除保护", color = LiquidPalette.FireflyTeal) }
+            },
+            dismissButton = {
+                TextButton(onClick = { privateRemoveTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
         )
     }
 
@@ -1157,22 +1410,52 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         )
                     }
 
-                    // 文件夹专属：AES-256 保险箱加密
+                    // 文件夹专属：0 秒瞬时隐私密码锁（不压缩，点文件夹输密码直接进）
                     if (item.isDir) {
-                        LiquidGlassButton(
-                            text = "🔒 加密该文件夹（AES-256 保险箱）",
-                            icon = Icons.Rounded.Lock,
-                            accentStart = Color(0xFFD97706),
-                            accentEnd = Color(0xFFB45309),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                selectedItem = null
-                                vaultLockPwd1 = ""
-                                vaultLockPwd2 = ""
-                                vaultLockRemoveSrc = true
-                                vaultLockTarget = fullPath to item.name
+                        val normDir = if (fullPath == "/") "/" else fullPath.trimEnd('/')
+                        val isPrivate = normDir in privatePaths
+                        if (!isPrivate) {
+                            LiquidGlassButton(
+                                text = "🔒 设为隐私文件夹（0秒上锁 · 输密直进）",
+                                icon = Icons.Rounded.Lock,
+                                accentStart = Color(0xFFD97706),
+                                accentEnd = Color(0xFFB45309),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    selectedItem = null
+                                    privateSetupPwd1 = ""
+                                    privateSetupPwd2 = ""
+                                    privateSetupTarget = normDir to item.name
+                                }
+                            )
+                        } else {
+                            if (normDir in unlockedPrivatePaths) {
+                                LiquidGlassButton(
+                                    text = "🔒 立即重新锁定该隐私文件夹",
+                                    icon = Icons.Rounded.Lock,
+                                    accentStart = Color(0xFFD97706),
+                                    accentEnd = Color(0xFFB45309),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        selectedItem = null
+                                        unlockedPrivatePaths = unlockedPrivatePaths - normDir
+                                        Toast.makeText(context, "🔒 已重新锁定「${item.name}」", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
                             }
-                        )
+                            LiquidGlassButton(
+                                text = "🔓 取消隐私文件夹保护（需原密码）",
+                                icon = Icons.Rounded.LockOpen,
+                                accentStart = Color(0xFF0284C7),
+                                accentEnd = Color(0xFF0D9488),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    selectedItem = null
+                                    privateRemovePwd = ""
+                                    privateRemoveTarget = normDir to item.name
+                                }
+                            )
+                        }
                     }
 
                     // 属性统计（查看大小与图片/视频等分类数量）
@@ -1972,7 +2255,17 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                     }
                                 }
                             } else {
-                                val (icon, tint) = pickFileIcon(item)
+                                val normItemPath = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                                val isPrivDir = item.isDir && normItemPath in privatePaths
+                                val (icon, tint) = if (isPrivDir) {
+                                    if (normItemPath in unlockedPrivatePaths) {
+                                        Icons.Rounded.LockOpen to LiquidPalette.FireflyTeal
+                                    } else {
+                                        Icons.Rounded.Lock to LiquidPalette.FireflyGold
+                                    }
+                                } else {
+                                    pickFileIcon(item)
+                                }
                                 Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -1984,8 +2277,11 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val normItemPath = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
                                 val sub = if (isTrashMode) {
                                     "原位置：${extrasStore.getTrashOrigin(item.name)?.originalDir ?: "/Inbox"}"
+                                } else if (item.isDir && normItemPath in privatePaths) {
+                                    if (normItemPath in unlockedPrivatePaths) "🔓 隐私文件夹（本次已解锁）" else "🔒 隐私文件夹 · 点击输密码进入"
                                 } else if (item.isDir) {
                                     "文件夹"
                                 } else {

@@ -11,7 +11,7 @@ android {
         applicationId = "io.github.auconputer.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 30
+        versionCode = 31
         versionName = "2.5.0"
     }
 
