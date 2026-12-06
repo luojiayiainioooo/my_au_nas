@@ -76,6 +76,7 @@ Starting with `v2.4.0`, `my_au_nas` refocused on being an **ultra-lean, zero-blo
 ## Full Theme & Appearance Customization (`v2.5.0`)
 - **First-Launch Skin Wizard**: Choose from **5 built-in presets** on first launch (*Aurora Teal*, *AMOLED Obsidian*, *Sakura Dawn*, *Cyber Violet*, *Frosted Daylight*) or customize anytime in Settings.
 - **Maximum User Freedom (Zero Heavy Dependencies)**: Import any local photo as your **custom wallpaper** (with adjustable scrim darkness) or **custom home avatar/icon**, freely override **accent color, primary font color, secondary font color** via swatches or `#RRGGBB` hex codes, and tune glass card opacity—works identically on both Hub and Client editions.
+- **Folder Vault & Archive AES-256 Encryption (`v2.5.0`)**: Lock any NAS folder into a standard WinZip **AES-256 `.vault.zip` vault** directly in Rust (verifies write before removing plaintext, unlocks in-app with one tap, and stays 7-Zip/WinRAR compatible), plus optional AES-256 password encryption when compressing archives and automatic password prompts when extracting encrypted `.zip` files.
 
 ## Generic BLE LED Support (Works With Your Own BLE Light Strip)
 

@@ -16,8 +16,12 @@
   - `server/hub-rs/src/suite.rs` 启动 AdGuard Home 时自动检测 `su` 权限：有 Root 监听标准 `:53` 端口；**无 Root 自动降级监听非特权 `:5353` 端口**并以普通 Termux 进程运行，绝不报错卡死。
   - 在 `README.md` / `README_EN.md` 中新增「免 Root vs 可选 Root 权限对照表」，明确 90% 核心功能零 Root 开箱即用。
 - **🧩 统一代码真源**：彻底合并私人与开源版本，源码零硬编码私人信息，个人化完全通过运行期配置与皮肤自定义实现。
+- **🔒 网盘文件夹 AES-256 加密保险箱 & 压缩包体加密**：
+  - Rust 后端 `zip` 启用纯 Rust `aes-crypto` 特性，新增 `POST /api/nas/vault/lock` 与 `POST /api/nas/vault/unlock`，支持将任意网盘文件夹一键加密为标准 WinZip AES-256 `.vault.zip` 保险箱（写入校验通过后再移除原明文目录，跨平台兼容 7-Zip/WinRAR，点击金色锁图标输入密码秒还原）。
+  - 压缩接口支持可选 AES-256 加密密码；解压接口遇到加密压缩包自动返回 `need_password: true` 并唤起客户端密码输入框。
 
 ### English Summary
+- **Folder Vault & Archive AES-256 Encryption**: Enabled pure-Rust `zip` `aes-crypto` for password-protected AES-256 compression, automatic password prompts on encrypted archive extraction, and one-tap NAS folder vault locking/unlocking (`.vault.zip`, 7-Zip/WinRAR compatible).
 - **First-Launch Skin Wizard & Full Appearance Studio**: Added 5 built-in presets (*Aurora Teal*, *AMOLED Obsidian*, *Sakura Dawn*, *Cyber Violet*, *Frosted Daylight*), zero-Coil local photo import for **custom wallpaper** (with scrim slider) and **custom home icon**, plus free customization of **accent/primary/secondary font colors** (`#RRGGBB`) and glass card opacity.
 - **Complete No-Root Compatibility**: Auto-detects `su` in `suite.rs` (falls back to non-privileged DNS port `:5353` without root) and documents the full No-Root vs. optional Root matrix in `README`.
 - **Single Unified Codebase**: Merged personal and public tracks into one zero-secret repository.

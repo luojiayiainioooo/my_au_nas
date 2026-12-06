@@ -386,12 +386,14 @@ class HomeHubClient {
         port: Int,
         token: String,
         relPath: String,
-        targetDir: String = ""
+        targetDir: String = "",
+        password: String = ""
     ): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject().apply {
                 put("path", relPath)
                 put("target_dir", targetDir)
+                if (password.isNotEmpty()) put("password", password)
             }.toString().toRequestBody(jsonType)
             val req = Request.Builder()
                 .url("http://$host:$port/api/nas/archive/extract")
@@ -401,7 +403,11 @@ class HomeHubClient {
             opsHttp.newCall(req).execute().use { resp ->
                 val j = JSONObject(resp.body?.string() ?: "{}")
                 if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
-                    error(j.optString("error", "在线解压失败"))
+                    val err = j.optString("error", "在线解压失败")
+                    if (j.optBoolean("need_password", false)) {
+                        error("NEED_PASSWORD:$err")
+                    }
+                    error(err)
                 }
                 j.optInt("extracted_count", 0) to j.optString("target_dir", "")
             }
@@ -414,7 +420,8 @@ class HomeHubClient {
         token: String,
         srcDir: String,
         names: List<String>,
-        outputName: String = ""
+        outputName: String = "",
+        password: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val arr = JSONArray()
@@ -423,6 +430,7 @@ class HomeHubClient {
                 put("dir", srcDir)
                 put("names", arr)
                 put("output_name", outputName)
+                if (password.isNotEmpty()) put("password", password)
             }.toString().toRequestBody(jsonType)
             val req = Request.Builder()
                 .url("http://$host:$port/api/nas/archive/compress")
@@ -435,6 +443,64 @@ class HomeHubClient {
                     error(j.optString("error", "在线压缩失败"))
                 }
                 j.optString("output_path", "")
+            }
+        }
+    }
+
+    suspend fun lockFolderVault(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        password: String,
+        removeSource: Boolean = true
+    ): Result<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("path", relPath)
+                put("password", password)
+                put("remove_source", removeSource)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/vault/lock")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "文件夹加密失败"))
+                }
+                j.optString("vault_path", "") to j.optInt("file_count", 0)
+            }
+        }
+    }
+
+    suspend fun unlockFolderVault(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        password: String,
+        removeVault: Boolean = false
+    ): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("path", relPath)
+                put("password", password)
+                put("remove_vault", removeVault)
+            }.toString().toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("http://$host:$port/api/nas/vault/unlock")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .post(body)
+                .build()
+            opsHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "保险箱解锁失败"))
+                }
+                j.optInt("extracted_count", 0) to j.optString("target_dir", "")
             }
         }
     }

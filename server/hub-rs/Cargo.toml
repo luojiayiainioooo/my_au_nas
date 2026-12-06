@@ -18,7 +18,7 @@ tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "time", "sync", "fs", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 walkdir = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
 
 [profile.release]
 opt-level = "z"

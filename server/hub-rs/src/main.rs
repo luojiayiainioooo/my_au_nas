@@ -673,6 +673,8 @@ struct ExtractReq {
     path: String,
     #[serde(default)]
     target_dir: String,
+    #[serde(default)]
+    password: String,
 }
 
 async fn post_extract(
@@ -683,9 +685,19 @@ async fn post_extract(
     if !check_auth(&headers, &q) {
         return unauthorized();
     }
-    match tokio::task::spawn_blocking(move || nas_ops::extract_archive(&body.path, &body.target_dir)).await {
+    match tokio::task::spawn_blocking(move || {
+        nas_ops::extract_archive(&body.path, &body.target_dir, &body.password)
+    })
+    .await
+    {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Ok(Err(e)) => {
+            if let Some(msg) = e.strip_prefix("NEED_PASSWORD:") {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": msg, "need_password": true}))).into_response()
+            } else {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response()
+            }
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
     }
 }
@@ -698,6 +710,8 @@ struct CompressReq {
     names: Vec<String>,
     #[serde(default)]
     output_name: String,
+    #[serde(default)]
+    password: String,
 }
 
 async fn post_compress(
@@ -709,12 +723,76 @@ async fn post_compress(
         return unauthorized();
     }
     match tokio::task::spawn_blocking(move || {
-        nas_ops::compress_items(&body.dir, &body.names, &body.output_name)
+        nas_ops::compress_items(&body.dir, &body.names, &body.output_name, &body.password)
     })
     .await
     {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct VaultLockReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default = "default_true")]
+    remove_source: bool,
+}
+
+async fn post_vault_lock(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<VaultLockReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || {
+        nas_ops::lock_folder_vault(&body.path, &body.password, body.remove_source)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct VaultUnlockReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    remove_vault: bool,
+}
+
+async fn post_vault_unlock(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<VaultUnlockReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || {
+        nas_ops::unlock_folder_vault(&body.path, &body.password, body.remove_vault)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => {
+            if let Some(msg) = e.strip_prefix("NEED_PASSWORD:") {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": msg, "need_password": true}))).into_response()
+            } else {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response()
+            }
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
     }
 }
@@ -830,6 +908,8 @@ async fn main() {
         .route("/api/nas/thumb", get(get_thumb))
         .route("/api/nas/archive/extract", post(post_extract))
         .route("/api/nas/archive/compress", post(post_compress))
+        .route("/api/nas/vault/lock", post(post_vault_lock))
+        .route("/api/nas/vault/unlock", post(post_vault_unlock))
         .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
         .route("/api/suite/status", get(get_suite_status))
         .route("/api/suite/toggle", post(post_suite_toggle))

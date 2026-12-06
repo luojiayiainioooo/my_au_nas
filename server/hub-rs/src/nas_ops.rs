@@ -16,8 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
+use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::suite::{has_ytdlp, BIN_DIR, HOME_DIR};
 
@@ -294,7 +295,7 @@ fn cats_to_json(cats: &HashMap<&'static str, (u64, u64)>) -> Value {
     Value::Object(obj)
 }
 
-pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String> {
+pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Result<Value, String> {
     let src = resolve_nas_path(rel_path)?;
     if !src.is_file() {
         return Err("压缩包不存在".to_string());
@@ -310,7 +311,7 @@ pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String
         resolve_nas_path(target_dir)?
     } else {
         let mut stem = base_name.clone();
-        for suf in [".tar.gz", ".tgz", ".zip", ".tar"] {
+        for suf in [".vault.zip", ".tar.gz", ".tgz", ".zip", ".tar"] {
             if lower.ends_with(suf) {
                 stem = base_name[..base_name.len() - suf.len()].to_string();
                 break;
@@ -321,14 +322,45 @@ pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String
         }
         src.parent().unwrap_or(Path::new(NAS_ROOT)).join(stem)
     };
+    let created_fresh = !out_root.exists();
     fs::create_dir_all(&out_root).map_err(|e| e.to_string())?;
 
     let mut count: u64 = 0;
     if lower.ends_with(".zip") {
         let f = File::open(&src).map_err(|e| e.to_string())?;
         let mut archive = ZipArchive::new(f).map_err(|e| e.to_string())?;
+        let pwd = password;
         for i in 0..archive.len() {
-            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            let file_res = if pwd.is_empty() {
+                archive.by_index(i)
+            } else {
+                archive.by_index_decrypt(i, pwd.as_bytes())
+            };
+            let mut file = match file_res {
+                Ok(zf) => zf,
+                Err(ZipError::UnsupportedArchive(msg)) if msg.to_lowercase().contains("password") => {
+                    if created_fresh && count == 0 {
+                        let _ = fs::remove_dir_all(&out_root);
+                    }
+                    return Err("NEED_PASSWORD:该压缩包已加密，请输入解压密码".to_string());
+                }
+                Err(ZipError::InvalidPassword) => {
+                    if created_fresh && count == 0 {
+                        let _ = fs::remove_dir_all(&out_root);
+                    }
+                    return Err("NEED_PASSWORD:密码错误，请重新输入".to_string());
+                }
+                Err(e) => {
+                    if created_fresh && count == 0 {
+                        let _ = fs::remove_dir_all(&out_root);
+                    }
+                    let msg = e.to_string();
+                    if msg.to_lowercase().contains("password") {
+                        return Err("NEED_PASSWORD:该压缩包已加密或密码错误".to_string());
+                    }
+                    return Err(msg);
+                }
+            };
             let Some(enclosed) = file.enclosed_name() else { continue };
             let name_s = enclosed.to_string_lossy();
             if name_s.starts_with("__MACOSX/") {
@@ -342,7 +374,17 @@ pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String
                     let _ = fs::create_dir_all(par);
                 }
                 let mut out_f = File::create(&out_p).map_err(|e| e.to_string())?;
-                io::copy(&mut file, &mut out_f).map_err(|e| e.to_string())?;
+                if let Err(e) = io::copy(&mut file, &mut out_f) {
+                    let _ = fs::remove_file(&out_p);
+                    if created_fresh && count == 0 {
+                        let _ = fs::remove_dir_all(&out_root);
+                    }
+                    let msg = e.to_string();
+                    if msg.to_lowercase().contains("password") || msg.to_lowercase().contains("crc") || msg.to_lowercase().contains("mac") {
+                        return Err("NEED_PASSWORD:解密校验失败，密码可能错误".to_string());
+                    }
+                    return Err(msg);
+                }
                 count += 1;
             }
         }
@@ -382,7 +424,7 @@ pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String
             }
         }
     } else {
-        return Err("当前在线解压支持 .zip / .tar / .tar.gz / .tgz 格式".to_string());
+        return Err("当前在线解压支持 .zip / .vault.zip / .tar / .tar.gz / .tgz 格式".to_string());
     }
 
     Ok(json!({
@@ -392,7 +434,12 @@ pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String
     }))
 }
 
-pub fn compress_items(src_dir: &str, names: &[String], output_name: &str) -> Result<Value, String> {
+pub fn compress_items(
+    src_dir: &str,
+    names: &[String],
+    output_name: &str,
+    password: &str,
+) -> Result<Value, String> {
     if names.is_empty() {
         return Err("未指定要压缩的文件".to_string());
     }
@@ -417,44 +464,221 @@ pub fn compress_items(src_dir: &str, names: &[String], output_name: &str) -> Res
         .collect();
     let out_path = base.join(&safe_out);
 
-    let out_f = File::create(&out_path).map_err(|e| e.to_string())?;
-    let mut zip = ZipWriter::new(out_f);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut file_count: u64 = 0;
+    let tmp_path = base.join(format!(".tmp_zip_{}_{}.zip", std::process::id(), Local::now().timestamp_millis()));
+    let write_res = (|| -> Result<u64, String> {
+        let out_f = File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut zip = ZipWriter::new(out_f);
+        let opts = if !password.is_empty() {
+            SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .with_aes_encryption(AesMode::Aes256, password)
+        } else {
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
+        };
+        let mut file_count: u64 = 0;
 
-    for name in names {
-        let item = base.join(name);
-        if !item.starts_with(&base) {
-            continue;
-        }
-        if item.is_file() {
-            zip.start_file(name, opts).map_err(|e| e.to_string())?;
-            let mut f = File::open(&item).map_err(|e| e.to_string())?;
-            io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
-            file_count += 1;
-        } else if item.is_dir() {
-            for entry in WalkDir::new(&item).into_iter().flatten() {
-                if !entry.file_type().is_file() {
-                    continue;
+        for name in names {
+            let item = base.join(name);
+            if !item.starts_with(&base) {
+                continue;
+            }
+            if item.is_file() {
+                zip.start_file(name, opts).map_err(|e| e.to_string())?;
+                let mut f = File::open(&item).map_err(|e| e.to_string())?;
+                io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+                file_count += 1;
+            } else if item.is_dir() {
+                let mut any_child = false;
+                for entry in WalkDir::new(&item).into_iter().flatten() {
+                    if entry.depth() == 0 {
+                        continue;
+                    }
+                    let p = entry.path();
+                    let rel = p.strip_prefix(&base).unwrap_or(p);
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    if entry.file_type().is_dir() {
+                        let _ = zip.add_directory(format!("{rel_s}/"), opts);
+                        any_child = true;
+                    } else if entry.file_type().is_file() {
+                        zip.start_file(&rel_s, opts).map_err(|e| e.to_string())?;
+                        let mut f = File::open(p).map_err(|e| e.to_string())?;
+                        io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+                        file_count += 1;
+                        any_child = true;
+                    }
                 }
-                let p = entry.path();
-                let rel = p.strip_prefix(&base).unwrap_or(p);
-                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if !any_child {
+                    let _ = zip.add_directory(format!("{name}/"), opts);
+                }
+            }
+        }
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(file_count)
+    })();
+
+    let file_count = match write_res {
+        Ok(c) => {
+            fs::rename(&tmp_path, &out_path).map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                e.to_string()
+            })?;
+            c
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    };
+
+    let sz = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    Ok(json!({
+        "ok": true,
+        "output_path": to_nas_rel(&out_path),
+        "file_count": file_count,
+        "encrypted": !password.is_empty(),
+        "size": sz
+    }))
+}
+
+/// 将网盘文件夹加密锁定为 AES-256 保险箱 (.vault.zip)，校验落盘成功后再安全移除原明文目录
+pub fn lock_folder_vault(
+    rel_path: &str,
+    password: &str,
+    remove_source: bool,
+) -> Result<Value, String> {
+    if password.is_empty() {
+        return Err("请设置加密密码".to_string());
+    }
+    let src = resolve_nas_path(rel_path)?;
+    let root = fs::canonicalize(NAS_ROOT).unwrap_or_else(|_| PathBuf::from(NAS_ROOT));
+    if src == root {
+        return Err("不能加密 NAS 根目录".to_string());
+    }
+    if !src.is_dir() {
+        return Err("目标文件夹不存在".to_string());
+    }
+    let dir_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "非法文件夹名称".to_string())?
+        .to_string();
+    let parent = src.parent().unwrap_or(&root);
+    let vault_name = format!("{dir_name}.vault.zip");
+    let vault_path = parent.join(&vault_name);
+    if vault_path.exists() {
+        return Err(format!("同名加密保险箱「{vault_name}」已存在，请先重命名或删除"));
+    }
+
+    let tmp_path = parent.join(format!(".tmp_vault_{}_{}.zip", std::process::id(), Local::now().timestamp_millis()));
+    let write_res = (|| -> Result<u64, String> {
+        let out_f = File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut zip = ZipWriter::new(out_f);
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .with_aes_encryption(AesMode::Aes256, password);
+        let mut file_count: u64 = 0;
+
+        for entry in WalkDir::new(&src).into_iter().flatten() {
+            if entry.depth() == 0 {
+                continue;
+            }
+            let p = entry.path();
+            let rel = p.strip_prefix(&src).unwrap_or(p);
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            if rel_s.is_empty() {
+                continue;
+            }
+            if entry.file_type().is_dir() {
+                let _ = zip.add_directory(format!("{rel_s}/"), opts);
+            } else if entry.file_type().is_file() {
                 zip.start_file(&rel_s, opts).map_err(|e| e.to_string())?;
                 let mut f = File::open(p).map_err(|e| e.to_string())?;
                 io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
                 file_count += 1;
             }
         }
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(file_count)
+    })();
+
+    let file_count = match write_res {
+        Ok(c) => {
+            let sz = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+            if sz == 0 {
+                let _ = fs::remove_file(&tmp_path);
+                return Err("加密保险箱写入异常，已保留原文件夹".to_string());
+            }
+            fs::rename(&tmp_path, &vault_path).map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                e.to_string()
+            })?;
+            c
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    };
+
+    let mut source_removed = false;
+    if remove_source {
+        if fs::remove_dir_all(&src).is_ok() {
+            source_removed = true;
+        }
     }
-    zip.finish().map_err(|e| e.to_string())?;
-    let sz = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    let vault_size = fs::metadata(&vault_path).map(|m| m.len()).unwrap_or(0);
     Ok(json!({
         "ok": true,
-        "output_path": to_nas_rel(&out_path),
+        "vault_path": to_nas_rel(&vault_path),
         "file_count": file_count,
-        "size": sz
+        "size": vault_size,
+        "source_removed": source_removed
     }))
+}
+
+/// 解锁 AES-256 加密文件夹保险箱 (.vault.zip) 还原为明文目录
+pub fn unlock_folder_vault(
+    rel_path: &str,
+    password: &str,
+    remove_vault: bool,
+) -> Result<Value, String> {
+    if password.is_empty() {
+        return Err("NEED_PASSWORD:请输入保险箱解密密码".to_string());
+    }
+    let src = resolve_nas_path(rel_path)?;
+    if !src.is_file() {
+        return Err("加密保险箱文件不存在".to_string());
+    }
+    let base_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("vault")
+        .to_string();
+    let lower = base_name.to_lowercase();
+    let stem = if lower.ends_with(".vault.zip") {
+        base_name[..base_name.len() - ".vault.zip".len()].to_string()
+    } else if lower.ends_with(".zip") {
+        base_name[..base_name.len() - ".zip".len()].to_string()
+    } else {
+        format!("{base_name}_unlocked")
+    };
+    let parent = src.parent().unwrap_or(Path::new(NAS_ROOT));
+    let mut target = parent.join(&stem);
+    if target.exists() {
+        target = parent.join(format!("{stem}_unlocked_{}", Local::now().format("%H%M%S")));
+    }
+    let target_rel = to_nas_rel(&target);
+    let mut res = extract_archive(rel_path, &target_rel, password)?;
+    let mut vault_removed = false;
+    if remove_vault {
+        if fs::remove_file(&src).is_ok() {
+            vault_removed = true;
+        }
+    }
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("vault_removed".into(), json!(vault_removed));
+    }
+    Ok(res)
 }
 
 static THUMB_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);

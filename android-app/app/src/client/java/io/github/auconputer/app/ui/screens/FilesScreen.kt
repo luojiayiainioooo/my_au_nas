@@ -71,6 +71,8 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -87,6 +89,8 @@ import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -108,6 +112,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -178,6 +183,10 @@ private fun extractDateHeader(modified: String): String {
     }
 }
 
+private fun isVaultFile(name: String): Boolean {
+    return name.lowercase(Locale.US).endsWith(".vault.zip")
+}
+
 private fun isArchiveFile(name: String): Boolean {
     val l = name.lowercase(Locale.US)
     return l.endsWith(".zip") || l.endsWith(".tar") || l.endsWith(".tar.gz") || l.endsWith(".tgz")
@@ -229,6 +238,17 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     var renameTarget by remember { mutableStateOf<NasFileItem?>(null) }
     var renameText by remember { mutableStateOf("") }
     var moveTargets by remember { mutableStateOf<List<String>?>(null) }
+    var compressPromptTargets by remember { mutableStateOf<List<String>?>(null) }
+    var compressPasswordInput by remember { mutableStateOf("") }
+    var extractPasswordTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var extractPasswordInput by remember { mutableStateOf("") }
+    var vaultLockTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var vaultLockPwd1 by remember { mutableStateOf("") }
+    var vaultLockPwd2 by remember { mutableStateOf("") }
+    var vaultLockRemoveSrc by remember { mutableStateOf(true) }
+    var vaultUnlockTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var vaultUnlockPwd by remember { mutableStateOf("") }
+    var vaultUnlockRemoveVault by remember { mutableStateOf(false) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var previewImage by remember { mutableStateOf<Pair<String, String>?>(null) }
     var previewText by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -388,14 +408,19 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         }
     }
 
-    fun startCompress(names: List<String>) {
+    fun startCompress(names: List<String>, password: String = "") {
         if (names.isEmpty()) return
-        busyLabel = "正在 OPPO 端在线压缩 (${names.size} 项)..."
+        busyLabel = if (password.isNotEmpty()) {
+            "正在服务端 AES-256 加密压缩 (${names.size} 项)..."
+        } else {
+            "正在服务端在线压缩 (${names.size} 项)..."
+        }
         scope.launch {
-            hubClient.compressItems(activeHost, config.hubPort, config.hubToken, currentPath, names)
+            hubClient.compressItems(activeHost, config.hubPort, config.hubToken, currentPath, names, password = password)
                 .onSuccess { outPath ->
                     busyLabel = null
-                    Toast.makeText(context, "✅ 压缩完成：$outPath", Toast.LENGTH_LONG).show()
+                    val tag = if (password.isNotEmpty()) "🔒 AES-256 加密压缩完成" else "✅ 压缩完成"
+                    Toast.makeText(context, "$tag：$outPath", Toast.LENGTH_LONG).show()
                     loadDir(currentPath, true)
                 }
                 .onFailure {
@@ -405,18 +430,57 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         }
     }
 
-    fun startExtract(fullPath: String, fileName: String) {
-        busyLabel = "正在 OPPO 端在线解压「$fileName」..."
+    fun startExtract(fullPath: String, fileName: String, password: String = "") {
+        busyLabel = "正在服务端在线解压「$fileName」..."
         scope.launch {
-            hubClient.extractArchive(activeHost, config.hubPort, config.hubToken, fullPath)
+            hubClient.extractArchive(activeHost, config.hubPort, config.hubToken, fullPath, password = password)
                 .onSuccess { (cnt, dst) ->
                     busyLabel = null
                     Toast.makeText(context, "✅ 解压完成 ($cnt 个文件) -> $dst", Toast.LENGTH_LONG).show()
                     loadDir(currentPath, true)
                 }
+                .onFailure { err ->
+                    busyLabel = null
+                    val msg = err.message ?: "解压失败"
+                    if (msg.startsWith("NEED_PASSWORD:")) {
+                        extractPasswordTarget = fullPath to fileName
+                        extractPasswordInput = ""
+                        Toast.makeText(context, msg.removePrefix("NEED_PASSWORD:"), Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "解压失败: $msg", Toast.LENGTH_LONG).show()
+                    }
+                }
+        }
+    }
+
+    fun startVaultLock(fullPath: String, dirName: String, password: String, removeSource: Boolean) {
+        busyLabel = "正在 AES-256 加密文件夹「$dirName」..."
+        scope.launch {
+            hubClient.lockFolderVault(activeHost, config.hubPort, config.hubToken, fullPath, password, removeSource)
+                .onSuccess { (vaultPath, cnt) ->
+                    busyLabel = null
+                    Toast.makeText(context, "🔒 已加密保险箱 ($cnt 个文件)：$vaultPath", Toast.LENGTH_LONG).show()
+                    loadDir(currentPath, true)
+                }
                 .onFailure {
                     busyLabel = null
-                    Toast.makeText(context, "解压失败: ${it.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "加密失败: ${it.message}", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    fun startVaultUnlock(fullPath: String, fileName: String, password: String, removeVault: Boolean) {
+        busyLabel = "正在解锁保险箱「$fileName」..."
+        scope.launch {
+            hubClient.unlockFolderVault(activeHost, config.hubPort, config.hubToken, fullPath, password, removeVault)
+                .onSuccess { (cnt, dst) ->
+                    busyLabel = null
+                    Toast.makeText(context, "🔓 已解锁还原 ($cnt 个文件) -> $dst", Toast.LENGTH_LONG).show()
+                    loadDir(currentPath, true)
+                }
+                .onFailure {
+                    busyLabel = null
+                    Toast.makeText(context, "解锁失败: ${it.message}", Toast.LENGTH_LONG).show()
                 }
         }
     }
@@ -728,6 +792,203 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         )
     }
 
+    // 打包压缩弹窗（可选 AES-256 加密密码）
+    compressPromptTargets?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { compressPromptTargets = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("打包压缩（${targets.size} 项）", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "输入密码将生成 AES-256 加密 ZIP（兼容 7-Zip / WinRAR）；留空则普通压缩。",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = compressPasswordInput,
+                        onValueChange = { compressPasswordInput = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("可选压缩密码（留空不加密）") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val pwd = compressPasswordInput
+                    compressPromptTargets = null
+                    compressPasswordInput = ""
+                    startCompress(targets, pwd)
+                }) { Text(if (compressPasswordInput.isNotEmpty()) "加密压缩" else "开始压缩", color = LiquidPalette.FireflyTeal) }
+            },
+            dismissButton = {
+                TextButton(onClick = { compressPromptTargets = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
+        )
+    }
+
+    // 加密压缩包解压密码弹窗
+    extractPasswordTarget?.let { (fullPath, fileName) ->
+        AlertDialog(
+            onDismissRequest = { extractPasswordTarget = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("输入解压密码", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("「$fileName」受密码保护，请输入密码在线解密解压：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = extractPasswordInput,
+                        onValueChange = { extractPasswordInput = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("解压密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val pwd = extractPasswordInput
+                    if (pwd.isEmpty()) return@TextButton
+                    extractPasswordTarget = null
+                    extractPasswordInput = ""
+                    startExtract(fullPath, fileName, pwd)
+                }) { Text("解密解压", color = LiquidPalette.FireflyTeal) }
+            },
+            dismissButton = {
+                TextButton(onClick = { extractPasswordTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
+        )
+    }
+
+    // 文件夹 AES-256 保险箱加密弹窗
+    vaultLockTarget?.let { (fullPath, dirName) ->
+        AlertDialog(
+            onDismissRequest = { vaultLockTarget = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("🔒 加密文件夹「$dirName」", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "使用 AES-256 将整个目录打包为「$dirName.vault.zip」保险箱，密码请务必牢记（服务器不存明文密码）。",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = vaultLockPwd1,
+                        onValueChange = { vaultLockPwd1 = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("设置加密密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                    OutlinedTextField(
+                        value = vaultLockPwd2,
+                        onValueChange = { vaultLockPwd2 = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("再次确认密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = vaultLockRemoveSrc,
+                            onCheckedChange = { vaultLockRemoveSrc = it },
+                            colors = CheckboxDefaults.colors(checkedColor = LiquidPalette.FireflyTeal)
+                        )
+                        Text("加密落盘校验后删除原明文文件夹", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (vaultLockPwd1.length < 4) {
+                        Toast.makeText(context, "密码至少需要 4 位字符", Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
+                    if (vaultLockPwd1 != vaultLockPwd2) {
+                        Toast.makeText(context, "两次输入的密码不一致", Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
+                    val pwd = vaultLockPwd1
+                    val rm = vaultLockRemoveSrc
+                    vaultLockTarget = null
+                    vaultLockPwd1 = ""
+                    vaultLockPwd2 = ""
+                    startVaultLock(fullPath, dirName, pwd, rm)
+                }) { Text("立即加密", color = LiquidPalette.FireflyGold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { vaultLockTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
+        )
+    }
+
+    // 保险箱解密解锁弹窗
+    vaultUnlockTarget?.let { (fullPath, fileName) ->
+        AlertDialog(
+            onDismissRequest = { vaultUnlockTarget = null },
+            containerColor = LiquidPalette.MidnightNavy,
+            title = { Text("🔓 解锁加密保险箱", color = LiquidPalette.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("输入密码将「$fileName」解密还原为正常文件夹：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = vaultUnlockPwd,
+                        onValueChange = { vaultUnlockPwd = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("保险箱密码") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal
+                        )
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = vaultUnlockRemoveVault,
+                            onCheckedChange = { vaultUnlockRemoveVault = it },
+                            colors = CheckboxDefaults.colors(checkedColor = LiquidPalette.FireflyTeal)
+                        )
+                        Text("解锁还原成功后删除原 .vault.zip 保险箱", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val pwd = vaultUnlockPwd
+                    if (pwd.isEmpty()) return@TextButton
+                    val rm = vaultUnlockRemoveVault
+                    vaultUnlockTarget = null
+                    vaultUnlockPwd = ""
+                    startVaultUnlock(fullPath, fileName, pwd, rm)
+                }) { Text("解锁还原", color = LiquidPalette.FireflyTeal) }
+            },
+            dismissButton = {
+                TextButton(onClick = { vaultUnlockTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+            }
+        )
+    }
+
     selectedItem?.let { item ->
         ModalBottomSheet(
             onDismissRequest = { selectedItem = null },
@@ -812,9 +1073,23 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                 }
                             )
                         }
-                        if (isArchiveFile(item.name)) {
+                        if (isVaultFile(item.name)) {
                             LiquidGlassButton(
-                                text = "📦 服务端在线解压（秒解不耗流量）",
+                                text = "🔓 解锁 AES-256 加密保险箱（输入密码还原）",
+                                icon = Icons.Rounded.LockOpen,
+                                accentStart = Color(0xFFD97706),
+                                accentEnd = Color(0xFFF59E0B),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    selectedItem = null
+                                    vaultUnlockPwd = ""
+                                    vaultUnlockRemoveVault = false
+                                    vaultUnlockTarget = fullPath to item.name
+                                }
+                            )
+                        } else if (isArchiveFile(item.name)) {
+                            LiquidGlassButton(
+                                text = "📦 服务端在线解压（自动支持加密包）",
                                 icon = Icons.Rounded.Unarchive,
                                 accentStart = Color(0xFF7C3AED),
                                 accentEnd = Color(0xFF2563EB),
@@ -882,6 +1157,24 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         )
                     }
 
+                    // 文件夹专属：AES-256 保险箱加密
+                    if (item.isDir) {
+                        LiquidGlassButton(
+                            text = "🔒 加密该文件夹（AES-256 保险箱）",
+                            icon = Icons.Rounded.Lock,
+                            accentStart = Color(0xFFD97706),
+                            accentEnd = Color(0xFFB45309),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                selectedItem = null
+                                vaultLockPwd1 = ""
+                                vaultLockPwd2 = ""
+                                vaultLockRemoveSrc = true
+                                vaultLockTarget = fullPath to item.name
+                            }
+                        )
+                    }
+
                     // 属性统计（查看大小与图片/视频等分类数量）
                     LiquidGlassButton(
                         text = if (item.isDir) "查看文件夹属性（大小 · 图片/视频数）" else "查看文件属性",
@@ -944,7 +1237,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 selectedItem = null
-                                startCompress(listOf(item.name))
+                                compressPasswordInput = ""
+                                compressPromptTargets = listOf(item.name)
                             }
                         )
                         LiquidGlassButton(
@@ -1245,7 +1539,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         modifier = Modifier.weight(0.95f),
                         onClick = {
                             exitMultiSelect()
-                            startCompress(chosenNames)
+                            compressPasswordInput = ""
+                            compressPromptTargets = chosenNames
                         }
                     )
                     LiquidGlassButton(
@@ -1852,6 +2147,7 @@ private fun ActionChip(
 
 private fun pickFileIcon(item: NasFileItem) = when {
     item.isDir -> Icons.Rounded.Folder to LiquidPalette.FireflyGold
+    isVaultFile(item.name) -> Icons.Rounded.Lock to LiquidPalette.FireflyGold
     isArchiveFile(item.name) -> Icons.Rounded.FolderZip to Color(0xFFA78BFA)
     item.name.endsWith(".png", true) || item.name.endsWith(".jpg", true) || item.name.endsWith(".jpeg", true) || item.name.endsWith(".webp", true) ->
         Icons.Rounded.Image to LiquidPalette.FireflyTeal
