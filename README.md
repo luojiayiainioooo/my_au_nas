@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./CHANGELOG.md">更新日志 (CHANGELOG)</a>
+  <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent 协助部署</a> | <a href="./CHANGELOG.md">更新日志 (CHANGELOG)</a>
 </p>
 
 <p align="center">
@@ -105,7 +105,11 @@ my_au_nas/
 
 ## 快速开始
 
-### 第一步：闲置安卓手机服务端一键部署（免 Root，约 1–2 分钟）
+### 推荐方式：直接让你自己的 AI Agent 协助全自动部署
+本项目完全开放并鼓励你使用自己的本地 AI Agent（**Antigravity / Claude Code / Cursor / Codex / Cline** 等），通过 ADB / SSH / Termux 像搭档一样一键替你完成部署、双端预配、去广告验收与排障。  
+👉 完整提示词模板与 Agent 执行避坑规范请直接查看：**[AGENT_DEPLOY.md](./AGENT_DEPLOY.md)**
+
+### 手动方式一：闲置安卓手机服务端一键部署（免 Root，约 1–2 分钟）
 1. 在闲置手机安装 **Termux**（建议从 F-Droid / GitHub Release 获取；需异地访问再装 **Tailscale**）。
 2. 打开 Termux 运行：
    ```bash

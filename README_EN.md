@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./CHANGELOG.md">Changelog</a>
+  <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent Deploy Guide</a> | <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -64,7 +64,11 @@ Starting with `v2.4.0`, `my_au_nas` refocused on being an **ultra-lean, zero-blo
 
 ## Quick Start
 
-### 1. Deploy the Pure-Rust Server on a Spare Android Phone (No Root Required)
+### Recommended: Deploy With Your Own AI Agent
+You are welcome and encouraged to let your own local AI coding/terminal agent (**Antigravity, Claude Code, Cursor, Codex, Cline**, etc.) handle the entire ADB / SSH / Termux setup, dual-APK installation, zero-typing preconfig, and ad-blocking verification for you.  
+👉 Copy-paste prompt & full agent runbook: **[AGENT_DEPLOY.md](./AGENT_DEPLOY.md)**
+
+### 1. Manual Setup: Deploy the Pure-Rust Server on a Spare Android Phone (No Root Required)
 Install **Termux** (from F-Droid / GitHub Releases) and run:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/install-noroot.sh | bash

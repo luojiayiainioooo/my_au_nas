@@ -1,5 +1,15 @@
 # Changelog
 
+## [v2.4.1] - 2026-12-06
+
+### Fixed & Added
+- **Client `TailscaleAutoManager` Coexistence With Clash / Third-Party VPNs**:
+  - Strictly detects Tailscale by verifying the `100.64.0.0/10` (CGNAT) VPN tunnel address instead of any generic `TRANSPORT_VPN`.
+  - When a third-party VPN (e.g. Clash / Mihomo / v2rayNG) is active, **never sends `CONNECT_VPN` or `DISCONNECT_VPN` broadcasts** so it will never hijack Android's single VPN slot.
+  - Fixed `onWifi` / `onCellular` detection while any VPN is active by inspecting underlying non-VPN `allNetworks` capabilities instead of `activeNetwork` alone.
+- **AI Agent-Assisted Deployment Guide (`AGENT_DEPLOY.md`)**:
+  - Added an official copy-paste prompt and full agent runbook enabling users to deploy and verify `my_au_nas` directly with their own AI agents (Antigravity, Claude Code, Cursor, Codex, etc.).
+
 ## [v2.4.0] - 2026-12-06
 
 ### Breaking / Major Simplifications (Why Voice & Resident Python Were Removed)
