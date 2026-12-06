@@ -5,8 +5,8 @@
 <h1 align="center">my_au_nas</h1>
 
 <p align="center">
-  <b>无需 Root · 一行命令把闲置安卓手机变成 24×7 家庭轻 NAS + 电脑远程电源闭环中枢</b><br/>
-  原生 Android 17 (API 37) 液态玻璃客户端 · 免 Root 服务端一键部署 · Windows 自动挂载 Z 盘
+  <b>无需 Root · 一行命令把闲置安卓手机变成 24×7 家庭轻 NAS + 端侧离线 AI 语音中枢 + 电脑远程电源闭环</b><br/>
+  Android 12–17 双端独立架构（中枢服务端 `Hub` / 随身客户端 `Client`）· 端侧 Sherpa-ONNX 语音识别 + 3D-Speaker 本人声纹锁 · 户外自动 Tailscale · Windows 自动挂载 Z 盘
 </p>
 
 <p align="center">
@@ -23,6 +23,19 @@
 <p align="center">
   <img src="assets/screenshots/preview_showcase.png" width="100%" alt="my_au_nas 液态玻璃界面预览：主控仪表盘、网盘视图、开源自配中心" />
 </p>
+
+---
+
+## v2.1.0 全新双端架构与端侧语音中枢
+
+自 `v2.1.0` 起，Android 工程通过 Gradle `productFlavors` 拆分为两个职责纯净、独立分包的发行版：
+
+| 版本 | 安装包名 | 适用设备 | 核心专属能力 |
+| :--- | :--- | :--- | :--- |
+| **中枢服务端 (`hub`)** | `io.github.auconputer.hub` | 24×7 留家闲置安卓机 | **端侧离线流式 ASR (`zh-14M int8`) + 3D-Speaker 512 维本人声纹锁**（电脑彻底关机仍 24×7 远场秒响应、防旁人/视频外放误触）、本机 BLE 蓝牙灯带扫描/绑定/调色、可选 Root 动态充电保护档位与熄屏唤醒直跳、PC 离线自动降级本机中文 TTS 朗读 |
+| **随身客户端 (`client`)** | `io.github.auconputer.app` | 日常随身主力机 | 内嵌端侧离线流式中文 ASR + **免提实时连续语音对话**（0ms 实时字幕 / 蓝牙耳机 / 点击打断 / 「退下」静默挂断）、**户外无 Wi-Fi 自动拉起 Tailscale VPN**（免定位权限 + 可选后台守护，回家自动切回局域网）、居家自动避让中枢防双机抢答、零蓝牙扫描/悬浮窗冗余权限 |
+
+> **可选 PC 语音加速引擎 (`pc-voice-engine/`)**：极轻量无黑框 Rust 网关（`#![windows_subsystem = "windows"]`，常驻仅 ~6 MB 内存 / 0 显存）+ 按需拉起 RTX CUDA/FP16 流式 TTS（空闲 **3 分钟自动退出清零内存/显存**，玩 3A 游戏自动零显存避让）。即使不部署或电脑关机，手机中枢照常独立运行。
 
 ---
 
@@ -82,6 +95,7 @@ my_au_nas/
 │   │   └── nas.env.example       # 服务端环境变量模板
 │   └── root/
 │       └── battery-guard.sh      # 【可选·需Root】24×7 硬件级 45%–60% 停充守护脚本
+├── pc-voice-engine/              # 【可选】Windows PC 极轻无黑框 Rust 网关 + RTX CUDA/FP16 按需流式 TTS
 ├── pc-tools/
 │   ├── mount-nas.ps1             # Windows 挂载 NAS 为 Z 盘脚本
 │   ├── unmount-nas.ps1           # Windows 卸载 Z 盘脚本

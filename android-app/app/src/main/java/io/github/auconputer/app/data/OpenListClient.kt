@@ -374,7 +374,7 @@ class OpenListClient {
         }
 
     /**
-     * 流式下载到系统公共 Download/my_au_nas 目录（适配 Android 12–17 MediaStore 无需危险存储权限）
+     * 流式下载到系统公共 Download/my_au_conputer 目录（适配 Android 12–17 MediaStore 无需危险存储权限）
      */
     suspend fun downloadToDownloads(
         context: Context,
@@ -398,7 +398,7 @@ class OpenListClient {
 
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/my_au_nas")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -423,7 +423,7 @@ class OpenListClient {
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(dstUri, values, null, null)
                     onProgress(1f)
-                    "Download/my_au_nas/$fileName"
+                    "Download/my_au_conputer/$fileName"
                 } catch (e: Exception) {
                     resolver.delete(dstUri, null, null)
                     throw e

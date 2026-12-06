@@ -5,8 +5,8 @@
 <h1 align="center">my_au_nas</h1>
 
 <p align="center">
-  <b>No Root Required · Turn an Idle Android Phone into a 24×7 Self-Hosted Mini NAS &amp; PC Remote Power Hub with One Command</b><br/>
-  Native Android 17 (API 37) Liquid-Glass Client · One-Line No-Root Server Setup · Windows Z: Drive Auto-Mount
+  <b>No Root Required · Turn an Idle Android Phone into a 24×7 Self-Hosted Mini NAS, On-Device Voice AI Hub &amp; PC Power Controller</b><br/>
+  Dual-Edition Android 12–17 Architecture (`Hub` Server + `Client` Companion) · On-Device Sherpa-ONNX ASR &amp; 3D-Speaker Owner Voiceprint Lock · Auto Outdoor Tailscale · Windows Z: Drive
 </p>
 
 <p align="center">
@@ -23,6 +23,19 @@
 <p align="center">
   <img src="assets/screenshots/preview_showcase.png" width="100%" alt="my_au_nas Liquid Glass UI Showcase: Dashboard, NAS File Manager, and Privacy-First Settings" />
 </p>
+
+---
+
+## What's New in v2.1.0 — Dual-Edition & On-Device Voice AI
+
+Starting from `v2.1.0`, the Android app builds into two cleanly isolated flavors via Gradle `productFlavors`:
+
+| Edition | Application ID | Target Device | Exclusive Capabilities |
+| :--- | :--- | :--- | :--- |
+| **Hub Server (`hub`)** | `io.github.auconputer.hub` | Always-on home Android server | **On-device offline streaming ASR (`zh-14M int8`) + 3D-Speaker 512-d owner voiceprint lock** (works 24×7 even when your PC is powered off, fail-closed bystander rejection), direct local BLE LED strip scan/control, optional Root dynamic battery guard, automatic local Android TTS fallback when PC is offline |
+| **Client Companion (`client`)** | `io.github.auconputer.app` | Daily carry smartphone | Embedded offline streaming ASR + **hands-free continuous voice call** (live subtitles, Bluetooth headset, tap-to-interrupt), **automatic outdoor Tailscale VPN activation** (no Location permission required + optional background guard), home-LAN auto-yield to prevent double replies, zero BLE/overlay permissions |
+
+> **Optional PC Voice Accelerator (`pc-voice-engine/`)**: Ultra-light windowless Rust gateway (`~6 MB RAM / 0 VRAM`) + on-demand CUDA/FP16 streaming TTS with **3-minute idle auto-exit** and automatic 3A game zero-VRAM yield.
 
 ---
 

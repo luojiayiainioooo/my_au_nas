@@ -13,14 +13,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,6 +39,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.ServerConfigStore
+import io.github.auconputer.app.edition.EditionRuntime
 import io.github.auconputer.app.service.PhotoBackupService
 import io.github.auconputer.app.service.TransferService
 import io.github.auconputer.app.ui.glass.AuroraMeshBackground
@@ -44,6 +48,7 @@ import io.github.auconputer.app.ui.glass.LiquidGlassDock
 import io.github.auconputer.app.ui.glass.MyAuConputerTheme
 import io.github.auconputer.app.ui.screens.DashboardScreen
 import io.github.auconputer.app.ui.screens.FilesScreen
+import io.github.auconputer.app.ui.screens.FireflyAssistantScreen
 import io.github.auconputer.app.ui.screens.NasDirectoryPickerDialog
 import io.github.auconputer.app.ui.screens.SettingsScreen
 import kotlinx.coroutines.Dispatchers
@@ -61,9 +66,11 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_EXTERNAL_UPLOAD = "io.github.auconputer.action.UPLOAD"
         const val EXTRA_TARGET_DIR = "target_dir"
+        const val EXTRA_OPEN_TAB = "open_tab"
     }
 
     private val incomingShareFlow = MutableStateFlow<PendingIncomingShare?>(null)
+    private val requestedTabFlow = MutableStateFlow<Int?>(null)
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -87,51 +94,122 @@ class MainActivity : ComponentActivity() {
         }
 
         requestRuntimePermissions()
-        handleIncomingShareIntent(intent)
-        triggerAutoPhotoBackupIfEnabled()
+        if (!BuildConfig.IS_HUB_EDITION) {
+            handleIncomingShareIntent(intent)
+            triggerAutoPhotoBackupIfEnabled()
+        }
+        handleRequestedTabIntent(intent)
 
         setContent {
             MyAuConputerTheme {
                 val config by configStore.configFlow.collectAsState(initial = ServerConfig())
                 val pendingShare by incomingShareFlow.collectAsState()
+                val reqTab by requestedTabFlow.collectAsState()
                 var selectedTab by remember { mutableIntStateOf(0) }
+                var tunnelRefreshTick by remember { mutableIntStateOf(0) }
                 val scope = rememberCoroutineScope()
 
+                val maxTabIdx = if (BuildConfig.IS_HUB_EDITION) 2 else 3
+                androidx.compose.runtime.LaunchedEffect(reqTab) {
+                    reqTab?.let { target ->
+                        selectedTab = target.coerceIn(0, maxTabIdx)
+                        requestedTabFlow.value = null
+                    }
+                }
+
+                // 客户端打开时，若处于户外非家庭 Wi-Fi，自动尝试拉起 Tailscale 隧道
+                androidx.compose.runtime.LaunchedEffect(config.lanHost, config.tailscaleHost, config.autoTailscaleOnOutdoor) {
+                    if (!BuildConfig.IS_HUB_EDITION) {
+                        EditionRuntime.getTailscaleController()?.checkAndEnsureTunnel(applicationContext, config, forceBroadcast = false)
+                        if (config.tailscaleBackgroundGuard) {
+                            EditionRuntime.getTailscaleController()?.syncBackgroundGuard(applicationContext, true)
+                        }
+                    }
+                }
+
                 val tabs = remember {
-                    listOf(
-                        DockTabItem("终端", Icons.Rounded.Home),
-                        DockTabItem("网盘", Icons.Rounded.Folder),
-                        DockTabItem("设置", Icons.Rounded.Settings)
-                    )
+                    if (BuildConfig.IS_HUB_EDITION) {
+                        listOf(
+                            DockTabItem("中枢", Icons.Rounded.Router),
+                            DockTabItem("流萤", Icons.Rounded.AutoAwesome),
+                            DockTabItem("配置", Icons.Rounded.Settings)
+                        )
+                    } else {
+                        listOf(
+                            DockTabItem("终端", Icons.Rounded.Home),
+                            DockTabItem("网盘", Icons.Rounded.Folder),
+                            DockTabItem("流萤", Icons.Rounded.AutoAwesome),
+                            DockTabItem("设置", Icons.Rounded.Settings)
+                        )
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     AuroraMeshBackground()
 
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .statusBarsPadding()
                     ) {
-                        when (selectedTab) {
-                            0 -> DashboardScreen(
+                        if (!BuildConfig.IS_HUB_EDITION) {
+                            EditionRuntime.RenderClientOutdoorBanner(
                                 config = config,
-                                onOpenSettings = { selectedTab = 2 },
-                                onOpenFiles = { selectedTab = 1 },
-                                onUpdatePcName = { newName ->
-                                    scope.launch { configStore.save(config.copy(pcName = newName)) }
+                                onTunnelReady = { tunnelRefreshTick++ }
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            if (BuildConfig.IS_HUB_EDITION) {
+                                when (selectedTab) {
+                                    0 -> EditionRuntime.RenderHubHomeScreen(
+                                        config = config,
+                                        onOpenSettings = { selectedTab = 2 }
+                                    )
+                                    1 -> {
+                                        BackHandler(enabled = true) { selectedTab = 0 }
+                                        FireflyAssistantScreen(
+                                            config = config,
+                                            onSaveConfig = { updated -> scope.launch { configStore.save(updated) } }
+                                        )
+                                    }
+                                    2 -> {
+                                        BackHandler(enabled = true) { selectedTab = 0 }
+                                        EditionRuntime.RenderHubSettingsScreen(
+                                            config = config,
+                                            onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                        )
+                                    }
                                 }
-                            )
-                            1 -> FilesScreen(
-                                config = config,
-                                onBackToHome = { selectedTab = 0 }
-                            )
-                            2 -> {
-                                BackHandler(enabled = true) { selectedTab = 0 }
-                                SettingsScreen(
-                                    config = config,
-                                    onSave = { updated -> scope.launch { configStore.save(updated) } }
-                                )
+                            } else {
+                                when (selectedTab) {
+                                    0 -> DashboardScreen(
+                                        config = config,
+                                        onOpenSettings = { selectedTab = 3 },
+                                        onOpenFiles = { selectedTab = 1 },
+                                        onUpdatePcName = { newName ->
+                                            scope.launch { configStore.save(config.copy(pcName = newName)) }
+                                        }
+                                    )
+                                    1 -> FilesScreen(
+                                        config = config,
+                                        onBackToHome = { selectedTab = 0 }
+                                    )
+                                    2 -> {
+                                        BackHandler(enabled = true) { selectedTab = 0 }
+                                        FireflyAssistantScreen(
+                                            config = config,
+                                            onSaveConfig = { updated -> scope.launch { configStore.save(updated) } },
+                                            externalRefreshKey = tunnelRefreshTick
+                                        )
+                                    }
+                                    3 -> {
+                                        BackHandler(enabled = true) { selectedTab = 0 }
+                                        SettingsScreen(
+                                            config = config,
+                                            onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -176,10 +254,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!BuildConfig.IS_HUB_EDITION) {
+            lifecycleScope.launch {
+                val cfg = ServerConfigStore(applicationContext).getCurrent()
+                EditionRuntime.getTailscaleController()?.checkAndEnsureTunnel(applicationContext, cfg, forceBroadcast = false)
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingShareIntent(intent)
+        if (!BuildConfig.IS_HUB_EDITION) {
+            handleIncomingShareIntent(intent)
+        }
+        handleRequestedTabIntent(intent)
+    }
+
+    private fun handleRequestedTabIntent(intent: Intent?) {
+        val tab = intent?.getIntExtra(EXTRA_OPEN_TAB, -1) ?: -1
+        if (tab in 0..3) {
+            requestedTabFlow.value = tab
+        }
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
@@ -266,6 +364,15 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 needed += Manifest.permission.POST_NOTIFICATIONS
+            }
+        }
+        // 仅服务端请求本地 BLE 蓝牙扫描与连接权限（客户端完全不索要蓝牙扫描权限）
+        if (BuildConfig.IS_HUB_EDITION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                needed += Manifest.permission.BLUETOOTH_SCAN
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                needed += Manifest.permission.BLUETOOTH_CONNECT
             }
         }
         // Android 17 (API 37) 局域网直连运行时权限

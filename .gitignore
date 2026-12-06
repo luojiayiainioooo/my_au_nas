@@ -10,6 +10,24 @@ id_ed25519*
 id_rsa*
 *.jks
 *.keystore
+*.db
+*.sqlite
+*.log
+
+# Personal voiceprints & large ML models / binaries (downloaded on demand or via GitHub Releases)
+wake_templates/
+pc-voice-engine/models/
+pc-voice-engine/weights/
+pc-voice-engine/GenieData/
+pc-voice-engine/.venv*/
+pc-voice-engine/py311/
+pc-voice-engine/logs/
+pc-voice-engine/gateway-rs/target/
+pc-voice-engine/*.exe
+android-app/app/libs/*.aar
+android-app/app/src/main/assets/asr-zh-14m/
+android-app/app/src/hub/assets/speaker-sv/
+*.onnx
 
 # Android / Gradle build outputs
 local.properties
@@ -19,11 +37,11 @@ local.properties
 *.iml
 *.apk
 *.aab
+release/
 
 # Python / OS artifacts
 __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
-
 **/.kotlin/

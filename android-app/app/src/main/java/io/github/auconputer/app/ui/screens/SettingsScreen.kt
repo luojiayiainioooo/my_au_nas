@@ -132,8 +132,6 @@ fun SettingsScreen(
             fontSize = 12.sp
         )
 
-        LocalNetworkPermissionBanner()
-
         LiquidGlassCard {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("名称与服务器地址（IP 默认隐藏）", color = LiquidPalette.FireflyTeal, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -297,6 +295,14 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 客户端专属：户外非家庭 Wi-Fi 自动 Tailscale 隧道配置卡片
+        io.github.auconputer.app.edition.EditionRuntime.RenderClientTailscaleSettingsCard(
+            config = config,
+            onConfigChanged = { updated ->
+                scope.launch { onSave(updated) }
+            }
+        )
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             LiquidGlassButton(

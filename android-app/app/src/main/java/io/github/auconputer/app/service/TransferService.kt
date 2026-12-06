@@ -191,7 +191,7 @@ class TransferService : Service() {
                 val remoteDir = intent.getStringExtra(EXTRA_REMOTE_DIR) ?: "/"
                 val uris = intent.getStringArrayListExtra(EXTRA_URIS)?.map { Uri.parse(it) }.orEmpty()
                 if (uris.isEmpty()) return START_NOT_STICKY
-                startForeground(NOTIF_ID, buildNotif("📤 准备后台上传...", "正在连接my_au_nas...", 0, true))
+                startForeground(NOTIF_ID, buildNotif("📤 准备后台上传...", "正在连接格拉默终端...", 0, true))
                 currentJob?.cancel()
                 currentJob = scope.launch { runUploadBatch(remoteDir, uris) }
             }
@@ -200,7 +200,7 @@ class TransferService : Service() {
                 val paths = intent.getStringArrayListExtra(EXTRA_CACHE_PATHS).orEmpty()
                 val names = intent.getStringArrayListExtra(EXTRA_CACHE_NAMES).orEmpty()
                 if (paths.isEmpty()) return START_NOT_STICKY
-                startForeground(NOTIF_ID, buildNotif("📤 准备上传共享文件...", "正在连接my_au_nas...", 0, true))
+                startForeground(NOTIF_ID, buildNotif("📤 准备上传共享文件...", "正在连接格拉默终端...", 0, true))
                 currentJob?.cancel()
                 currentJob = scope.launch {
                     val items = paths.mapIndexed { i, p -> p to (names.getOrNull(i) ?: File(p).name) }
@@ -393,9 +393,9 @@ class TransferService : Service() {
 
             val subClean = relativeSubDir.trim('/').replace("\\", "/")
             val relPath = if (subClean.isBlank()) {
-                "${Environment.DIRECTORY_DOWNLOADS}/my_au_nas"
+                "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer"
             } else {
-                "${Environment.DIRECTORY_DOWNLOADS}/my_au_nas/$subClean"
+                "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer/$subClean"
             }
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -467,7 +467,7 @@ class TransferService : Service() {
             if (ep.host.isBlank()) error("尚未配置服务器地址")
             val tok = openList.ensureToken(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword)
             downloadSingleFile(ep.host, cfg.nasPort, cfg.nasUsername, cfg.nasPassword, tok, fullPath, fileName, "", "")
-            finishTransfer("✅ 已下载至 Download/my_au_nas/$fileName")
+            finishTransfer("✅ 已下载至 Download/my_au_conputer/$fileName")
         } catch (_: CancellationException) {
             finishTransfer("已取消下载")
         } catch (e: Exception) {
@@ -511,7 +511,7 @@ class TransferService : Service() {
                 }
             }
             val msg = if (failCount == 0) {
-                "✅ 批量下载完成 ($okCount/${tasks.size} 个文件) → Download/my_au_nas"
+                "✅ 批量下载完成 ($okCount/${tasks.size} 个文件) → Download/my_au_conputer"
             } else {
                 "⚠️ 批量下载完成：成功 $okCount，失败 $failCount"
             }
@@ -568,7 +568,7 @@ class TransferService : Service() {
         )
         getSystemService(NotificationManager::class.java).notify(
             NOTIF_ID,
-            buildNotif("my_au_nas · 传输通知", msg, 100, false)
+            buildNotif("格拉默终端 · 传输通知", msg, 100, false)
         )
         stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()

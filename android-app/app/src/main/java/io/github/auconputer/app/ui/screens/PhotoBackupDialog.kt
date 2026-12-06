@@ -132,6 +132,7 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                     Text("上次同步：$lastTimeLabel", color = LiquidPalette.TextSecondary, fontSize = 11.sp)
                 }
 
+                // 备份类型筛选（全部 / 仅图片 / 仅视频）
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("备份内容分类", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

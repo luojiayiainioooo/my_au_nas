@@ -17,12 +17,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +56,7 @@ import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
 import java.util.Locale
 
-private val IMG_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "raw", "dng", "svg", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2")
+private val IMG_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "raw", "dng", "svg", "cr2", "cr3", "nef", "arw", "raf")
 private val VID_EXTS = setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "flv", "wmv", "ts", "3gp", "rmvb")
 private val AUD_EXTS = setOf("mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape")
 private val DOC_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "json", "xml", "epub")
@@ -174,7 +174,7 @@ fun FolderPropertiesDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
-                    imageVector = if (isDir) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
+                    imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
                     contentDescription = null,
                     tint = LiquidPalette.FireflyGold,
                     modifier = Modifier.size(22.dp)
@@ -222,6 +222,7 @@ fun FolderPropertiesDialog(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // 总览卡片
                         LiquidGlassCard(cornerRadius = 14.dp, contentPadding = 12.dp, tintColor = Color(0x2838BDF8)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -250,6 +251,7 @@ fun FolderPropertiesDialog(
                             }
                         }
 
+                        // 重点高亮：图片 & 视频数量卡片
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MediaHighlightBox(
                                 icon = Icons.Rounded.Image,
@@ -269,6 +271,7 @@ fun FolderPropertiesDialog(
                             )
                         }
 
+                        // 完整文件类型分布
                         LiquidGlassCard(cornerRadius = 14.dp, contentPadding = 12.dp) {
                             Text("文件类型分布", color = LiquidPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(6.dp))
@@ -279,7 +282,7 @@ fun FolderPropertiesDialog(
                                 Triple("音频", Icons.Rounded.AudioFile to Color(0xFFA78BFA), s.audio),
                                 Triple("文档", Icons.Rounded.Description to Color(0xFFFBBF24), s.doc),
                                 Triple("压缩包/安装包", Icons.Rounded.Archive to Color(0xFFF97316), s.archive),
-                                Triple("其他文件", Icons.AutoMirrored.Rounded.InsertDriveFile to Color(0xFF94A3B8), s.other)
+                                Triple("其他文件", Icons.Rounded.InsertDriveFile to Color(0xFF94A3B8), s.other)
                             ).filter { it.third.count > 0 }
 
                             if (rows.isEmpty()) {
@@ -312,6 +315,7 @@ fun FolderPropertiesDialog(
                             }
                         }
 
+                        // 常见格式标签
                         if (s.topExts.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("主要文件格式", color = LiquidPalette.TextSecondary, fontSize = 12.sp)

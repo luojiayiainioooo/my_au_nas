@@ -111,6 +111,96 @@ data class PathStatsResult(
     val topExts: List<ExtCount>
 )
 
+data class AiToolLog(
+    val name: String,
+    val ok: Boolean,
+    val detail: String
+)
+
+data class AiMessageItem(
+    val id: Int,
+    val ts: Long,
+    val source: String,
+    val role: String,
+    val content: String,
+    val tools: List<AiToolLog> = emptyList(),
+    val audioUrl: String = "",
+    val engine: String = ""
+)
+
+data class AiChatResult(
+    val id: Int,
+    val userText: String,
+    val reply: String,
+    val tools: List<AiToolLog>,
+    val audioUrl: String,
+    val voiceEngine: String,
+    val elapsedMs: Int,
+    val pcVoiceOnline: Boolean = true
+)
+
+data class BatteryPolicyResult(
+    val rootSupported: Boolean = false,
+    val hasRoot: Boolean = false,
+    val chargeNode: String = "",
+    val enabled: Boolean = true,
+    val minCap: Int = 45,
+    val maxCap: Int = 60,
+    val maxTempC: Double = 41.0,
+    val liveCapacity: Int = -1,
+    val liveTempC: Double = 0.0,
+    val chargingEnabled: Boolean = true,
+    val guardAction: String = ""
+)
+
+data class AiStatusResult(
+    val baseUrl: String,
+    val apiKeyMasked: String,
+    val model: String,
+    val reasoningEffort: String,
+    val fastChatBaseUrl: String = "",
+    val fastChatApiKeyMasked: String = "",
+    val fastChatModel: String = "",
+    val disableThinking: Boolean = false,
+    val wsAsrUrl: String = "",
+    val wakeWord: String,
+    val voiceOnline: Boolean,
+    val voiceMode: String,
+    val gpuName: String,
+    val vramUsedMb: Int,
+    val vramTotalMb: Int,
+    val avoidGpu: Boolean,
+    val bleDirectReady: Boolean,
+    val wakeTemplateCount: Int = 0,
+    val xasrWsReady: Boolean = false,
+    val ttsStreamReady: Boolean = false,
+    val speakerLockActive: Boolean = false,
+    val memoryCount: Int = 0
+)
+
+data class AsrVerifyResult(
+    val ok: Boolean,
+    val text: String,
+    val speakerOk: Boolean,
+    val speakerScore: Double
+)
+
+data class WakeCheckResult(
+    val matched: Boolean,
+    val mode: String,
+    val score: Double,
+    val text: String,
+    val command: String,
+    val enrolledCount: Int
+)
+
+data class AiBenchItem(
+    val model: String,
+    val ok: Boolean,
+    val ms: Int,
+    val error: String = ""
+)
+
 class HomeHubClient {
     private val statusHttp = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -411,6 +501,531 @@ class HomeHubClient {
                 )
             }
         }
+    }
+
+    private fun parseAiTools(arr: JSONArray?): List<AiToolLog> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<AiToolLog>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val res = o.optJSONObject("result")
+            val ok = res?.optBoolean("ok", true) ?: true
+            val detail = res?.optString("detail", "")
+                ?.ifBlank { res.optString("channel", "") }
+                ?.ifBlank { res.optString("error", "") }
+                ?: ""
+            out.add(AiToolLog(name = o.optString("name", ""), ok = ok, detail = detail))
+        }
+        return out
+    }
+
+    suspend fun fetchAiStatus(host: String, port: Int, token: String): Result<AiStatusResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url("http://$host:$port/api/ai/status").apply {
+                    if (token.isNotBlank()) header("X-Hub-Token", token)
+                }.build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    val cfg = j.optJSONObject("config") ?: JSONObject()
+                    val ve = j.optJSONObject("voice_engine") ?: JSONObject()
+                    val devs = j.optJSONArray("devices")
+                    var bleReady = false
+                    if (devs != null) {
+                        for (i in 0 until devs.length()) {
+                            val d = devs.optJSONObject(i)
+                            if (d?.optString("driver") == "desk_led") {
+                                bleReady = d.optBoolean("ble_direct_ready", false)
+                            }
+                        }
+                    }
+                    AiStatusResult(
+                        baseUrl = cfg.optString("base_url", ""),
+                        apiKeyMasked = cfg.optString("api_key", ""),
+                        model = cfg.optString("model", "deepseek-v4-flash"),
+                        reasoningEffort = cfg.optString("reasoning_effort", ""),
+                        fastChatBaseUrl = cfg.optString("fast_chat_base_url", ""),
+                        fastChatApiKeyMasked = cfg.optString("fast_chat_api_key", ""),
+                        fastChatModel = cfg.optString("fast_chat_model", ""),
+                        disableThinking = cfg.optBoolean("disable_thinking", false),
+                        wsAsrUrl = cfg.optString("ws_asr_url", ""),
+                        wakeWord = cfg.optString("wake_word", "流萤流萤"),
+                        voiceOnline = ve.optBoolean("online", false),
+                        voiceMode = ve.optString("mode", "pc_offline"),
+                        gpuName = ve.optString("gpu_name", ""),
+                        vramUsedMb = ve.optInt("vram_used_mb", 0),
+                        vramTotalMb = ve.optInt("vram_total_mb", 0),
+                        avoidGpu = ve.optBoolean("avoid_gpu", false),
+                        bleDirectReady = bleReady,
+                        wakeTemplateCount = ve.optJSONObject("wake_templates")?.optInt("count", 0) ?: 0,
+                        xasrWsReady = ve.optBoolean("xasr_ws_ready", false),
+                        ttsStreamReady = ve.optBoolean("tts_stream_ready", false),
+                        speakerLockActive = ve.optBoolean("speaker_lock_active", false),
+                        memoryCount = j.optInt("memory_count", 0)
+                    )
+                }
+            }
+        }
+
+    suspend fun fetchAiModels(host: String, port: Int, token: String): Result<Pair<List<String>, String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url("http://$host:$port/api/ai/models").apply {
+                    if (token.isNotBlank()) header("X-Hub-Token", token)
+                }.build()
+                streamHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    if (!j.optBoolean("ok", false)) error(j.optString("error", "拉取模型失败"))
+                    val arr = j.optJSONArray("models") ?: JSONArray()
+                    val list = ArrayList<String>(arr.length())
+                    for (i in 0 until arr.length()) list.add(arr.optString(i))
+                    list to j.optString("current", "")
+                }
+            }
+        }
+
+    suspend fun saveAiConfig(
+        host: String,
+        port: Int,
+        token: String,
+        baseUrl: String? = null,
+        apiKey: String? = null,
+        model: String? = null,
+        reasoningEffort: String? = null,
+        fastChatBaseUrl: String? = null,
+        fastChatApiKey: String? = null,
+        fastChatModel: String? = null,
+        disableThinking: Boolean? = null,
+        wakeWord: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val j = JSONObject()
+            if (baseUrl != null) j.put("base_url", baseUrl.trim())
+            if (apiKey != null) j.put("api_key", apiKey.trim())
+            if (model != null) j.put("model", model.trim())
+            if (reasoningEffort != null) j.put("reasoning_effort", reasoningEffort.trim())
+            if (fastChatBaseUrl != null) j.put("fast_chat_base_url", fastChatBaseUrl.trim())
+            if (fastChatApiKey != null) j.put("fast_chat_api_key", fastChatApiKey.trim())
+            if (fastChatModel != null) j.put("fast_chat_model", fastChatModel.trim())
+            if (disableThinking != null) j.put("disable_thinking", disableThinking)
+            if (wakeWord != null) j.put("wake_word", wakeWord.trim())
+            val body = j.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/config")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            }
+        }
+    }
+
+    suspend fun triggerWakeJump(host: String, port: Int, token: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/ui/wake_jump")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    j.optString("saved_pkg", "")
+                }
+            }
+        }
+
+    suspend fun triggerReturnPrev(host: String, port: Int, token: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/ui/return_prev")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    j.optBoolean("returned", false)
+                }
+            }
+        }
+
+    /**
+     * 命中唤醒词瞬间静默通知中枢尝试预热 PC 流萤原声引擎（PC 关机时秒速无感跳过）
+     */
+    suspend fun triggerPcWarmup(host: String, port: Int, token: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/warmup_pc")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                statusHttp.newCall(req).execute().use { resp -> resp.isSuccessful }
+            }
+        }
+
+    suspend fun benchmarkAiModels(host: String, port: Int, token: String): Result<List<AiBenchItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/bench")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                streamHttp.newCall(req).execute().use { resp ->
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    val arr = j.optJSONArray("results") ?: JSONArray()
+                    val out = ArrayList<AiBenchItem>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        out.add(
+                            AiBenchItem(
+                                model = o.optString("model", ""),
+                                ok = o.optBoolean("ok", false),
+                                ms = o.optInt("ms", 0),
+                                error = o.optString("error", "")
+                            )
+                        )
+                    }
+                    out
+                }
+            }
+        }
+
+    suspend fun synthesizeMessageAudio(host: String, port: Int, token: String, msgId: Int): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().put("id", msgId).toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/tts_msg")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                streamHttp.newCall(req).execute().use { resp ->
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    j.optString("audio_url", "")
+                }
+            }
+        }
+
+    suspend fun saveAiModel(host: String, port: Int, token: String, model: String): Result<Unit> =
+        saveAiConfig(host, port, token, model = model)
+
+    suspend fun fetchAiHistory(host: String, port: Int, token: String, limit: Int = 50): Result<List<AiMessageItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url("http://$host:$port/api/ai/history?limit=$limit").apply {
+                    if (token.isNotBlank()) header("X-Hub-Token", token)
+                }.build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    val arr = j.optJSONArray("items") ?: JSONArray()
+                    val out = ArrayList<AiMessageItem>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        out.add(
+                            AiMessageItem(
+                                id = o.optInt("id", i),
+                                ts = o.optLong("ts", 0L),
+                                source = o.optString("source", "k80u"),
+                                role = o.optString("role", "assistant"),
+                                content = o.optString("content", ""),
+                                tools = parseAiTools(o.optJSONArray("tools")),
+                                audioUrl = o.optString("audio_url", ""),
+                                engine = o.optString("engine", "")
+                            )
+                        )
+                    }
+                    out
+                }
+            }
+        }
+
+    suspend fun clearAiHistory(host: String, port: Int, token: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/clear")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                }
+            }
+        }
+
+    suspend fun checkPersonalWake(
+        host: String,
+        port: Int,
+        token: String,
+        wavBytes: ByteArray
+    ): Result<WakeCheckResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val b64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+            val body = JSONObject()
+                .put("audio_b64", b64)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/wake/check")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                WakeCheckResult(
+                    matched = j.optBoolean("matched", false),
+                    mode = j.optString("mode", ""),
+                    score = j.optDouble("score", 0.0),
+                    text = j.optString("text", "").trim(),
+                    command = j.optString("command", "").trim(),
+                    enrolledCount = j.optInt("enrolled_count", 0)
+                )
+            }
+        }
+    }
+
+    suspend fun enrollPersonalWake(
+        host: String,
+        port: Int,
+        token: String,
+        wavBytes: ByteArray
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val b64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+            val body = JSONObject()
+                .put("audio_b64", b64)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/wake/enroll")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!j.optBoolean("ok", false)) error(j.optString("error", "录入失败"))
+                j.optInt("count", 0)
+            }
+        }
+    }
+
+    suspend fun clearPersonalWake(host: String, port: Int, token: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$host:$port/api/ai/wake/clear")
+                    .post(body)
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                }
+            }
+        }
+
+    suspend fun transcribeWithOwnerLock(
+        host: String,
+        port: Int,
+        token: String,
+        wavBytes: ByteArray
+    ): Result<AsrVerifyResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val b64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+            val body = JSONObject()
+                .put("audio_b64", b64)
+                .put("verify_owner", true)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/asr")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            streamHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                AsrVerifyResult(
+                    ok = j.optBoolean("ok", false),
+                    text = j.optString("text", "").trim(),
+                    speakerOk = j.optBoolean("speaker_ok", true),
+                    speakerScore = j.optDouble("speaker_score", 1.0)
+                )
+            }
+        }
+    }
+
+    suspend fun transcribeWakeClip(
+        host: String,
+        port: Int,
+        token: String,
+        wavBytes: ByteArray
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val b64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+            val body = JSONObject()
+                .put("audio_b64", b64)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/asr")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                j.optString("text", "").trim()
+            }
+        }
+    }
+
+    suspend fun sendAiVoiceChat(
+        host: String,
+        port: Int,
+        token: String,
+        wavBytes: ByteArray,
+        source: String = "k80u",
+        wantAudio: Boolean = true,
+        asyncAudio: Boolean = true
+    ): Result<AiChatResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val b64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+            val body = JSONObject()
+                .put("audio_b64", b64)
+                .put("source", source)
+                .put("want_audio", wantAudio)
+                .put("async_audio", asyncAudio)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/chat")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            streamHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string() ?: "{}"
+                val j = JSONObject(raw)
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "HTTP ${resp.code}"))
+                }
+                AiChatResult(
+                    id = j.optInt("id", 0),
+                    userText = j.optString("user_text", ""),
+                    reply = j.optString("reply", ""),
+                    tools = parseAiTools(j.optJSONArray("tools")),
+                    audioUrl = j.optString("audio_url", ""),
+                    voiceEngine = j.optString("voice_engine", ""),
+                    elapsedMs = j.optInt("elapsed_ms", 0)
+                )
+            }
+        }
+    }
+
+    suspend fun sendAiChat(
+        host: String,
+        port: Int,
+        token: String,
+        text: String,
+        source: String = "k80u",
+        wantAudio: Boolean = true,
+        asyncAudio: Boolean = true
+    ): Result<AiChatResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("text", text)
+                .put("source", source)
+                .put("want_audio", wantAudio)
+                .put("async_audio", asyncAudio)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/ai/chat")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            streamHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string() ?: "{}"
+                val j = JSONObject(raw)
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "HTTP ${resp.code}"))
+                }
+                AiChatResult(
+                    id = j.optInt("id", 0),
+                    userText = j.optString("user_text", text),
+                    reply = j.optString("reply", ""),
+                    tools = parseAiTools(j.optJSONArray("tools")),
+                    audioUrl = j.optString("audio_url", ""),
+                    voiceEngine = j.optString("voice_engine", ""),
+                    elapsedMs = j.optInt("elapsed_ms", 0),
+                    pcVoiceOnline = j.optBoolean("pc_voice_online", true)
+                )
+            }
+        }
+    }
+
+    suspend fun fetchBatteryPolicy(
+        host: String,
+        port: Int,
+        token: String
+    ): Result<BatteryPolicyResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("http://$host:$port/api/hub/battery_policy")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                parseBatteryPolicy(j)
+            }
+        }
+    }
+
+    suspend fun saveBatteryPolicy(
+        host: String,
+        port: Int,
+        token: String,
+        enabled: Boolean,
+        minCap: Int,
+        maxCap: Int,
+        maxTempC: Double = 41.0
+    ): Result<BatteryPolicyResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("enabled", enabled)
+                .put("min_cap", minCap)
+                .put("max_cap", maxCap)
+                .put("max_temp_c", maxTempC)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder().url("http://$host:$port/api/hub/battery_policy")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string() ?: "{}"
+                val j = JSONObject(raw)
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "HTTP ${resp.code}"))
+                }
+                parseBatteryPolicy(j)
+            }
+        }
+    }
+
+    private fun parseBatteryPolicy(j: JSONObject): BatteryPolicyResult {
+        val pol = j.optJSONObject("policy")
+        val live = j.optJSONObject("live_battery")
+        return BatteryPolicyResult(
+            rootSupported = j.optBoolean("root_supported", false),
+            hasRoot = j.optBoolean("has_root", false),
+            chargeNode = j.optString("charge_node", ""),
+            enabled = pol?.optBoolean("enabled", true) ?: true,
+            minCap = pol?.optInt("min_cap", 45) ?: 45,
+            maxCap = pol?.optInt("max_cap", 60) ?: 60,
+            maxTempC = pol?.optDouble("max_temp_c", 41.0) ?: 41.0,
+            liveCapacity = live?.optInt("capacity", -1) ?: -1,
+            liveTempC = live?.optDouble("temp_c", 0.0) ?: 0.0,
+            chargingEnabled = (live?.optInt("charging_enabled", 1) ?: 1) == 1,
+            guardAction = live?.optString("guard_action", "") ?: ""
+        )
     }
 
     private fun parseStatus(j: JSONObject): TerminalStatus {

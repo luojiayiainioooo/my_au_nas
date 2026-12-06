@@ -14,6 +14,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import io.github.auconputer.app.BuildConfig
 import io.github.auconputer.app.MainActivity
 import io.github.auconputer.app.R
 import io.github.auconputer.app.data.HomeHubClient
@@ -86,21 +87,25 @@ class PowerActionService : Service() {
         activeJob = scope.launch {
             val store = ServerConfigStore(applicationContext)
             val cfg = store.getCurrent()
-            val ep = SmartEndpointResolver.resolve(cfg)
+            val targetHost = if (BuildConfig.IS_HUB_EDITION) {
+                "127.0.0.1"
+            } else {
+                SmartEndpointResolver.resolve(cfg).host
+            }
 
-            if (ep.host.isBlank()) {
+            if (targetHost.isBlank()) {
                 finishWithResult("❌ 尚未配置终端地址", "请先在「设置」页填写局域网或 Tailscale IP", false)
                 return@launch
             }
 
             var completed = false
-            val res = hubClient.streamPowerAction(ep.host, cfg.hubPort, cfg.hubToken, action) { ev ->
+            val res = hubClient.streamPowerAction(targetHost, cfg.hubPort, cfg.hubToken, action) { ev ->
                 when (ev.stage) {
                     "STAGE:ALREADY_ONLINE" -> {
                         completed = true
                         vibrateDouble()
                         finishWithResult("✅ 电脑本来就已开机在线", "延迟 ${ev.extra}ms，可直接连接远控", true)
-                        if (cfg.autoLaunchOnReady) launchRemoteApp(applicationContext, cfg.autoLaunchPkg)
+                        if (!BuildConfig.IS_HUB_EDITION && cfg.autoLaunchOnReady) launchRemoteApp(applicationContext, cfg.autoLaunchPkg)
                     }
                     "STAGE:WOL_SENT" -> updateLive(0.30f, "⚡ [1/3] 唤醒包已送达", "${cfg.terminalName} 已连发 3 次魔术包，等待主板通电...")
                     "STAGE:WOL_RETRY" -> updateLive(0.45f, "🔁 正在补发唤醒包 (${ev.seconds}s)", "电脑尚未响应，终端已自动补发 WoL...")
@@ -110,7 +115,7 @@ class PowerActionService : Service() {
                         completed = true
                         vibrateDouble()
                         finishWithResult("✅ 电脑已完全就绪！(${ev.seconds}s)", "正在打开远控 App，进去直接秒连！", true)
-                        if (cfg.autoLaunchOnReady) launchRemoteApp(applicationContext, cfg.autoLaunchPkg)
+                        if (!BuildConfig.IS_HUB_EDITION && cfg.autoLaunchOnReady) launchRemoteApp(applicationContext, cfg.autoLaunchPkg)
                     }
                     "STAGE:TIMEOUT" -> {
                         completed = true

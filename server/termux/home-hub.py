@@ -4,17 +4,112 @@ import json
 import os
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nas_ops as nas_ops_mod  # noqa: E402
+import firefly_agent as firefly_mod  # noqa: E402
 
 HOME = "/data/data/com.termux/files/home"
 ENV_FILE = os.path.join(HOME, "nas-service", "nas.env")
 CTL_SCRIPT = os.path.join(HOME, "nas-service", "pc-power-ctl.py")
 PYTHON_BIN = "/data/data/com.termux/files/usr/bin/python"
 PORT = 5245
+BATTERY_POLICY_FILE = "/data/local/tmp/oppo_battery_policy.json"
+BATTERY_STATE_FILE = "/data/local/tmp/oppo_battery_guard.json"
+CHARGE_NODE_CANDIDATES = (
+    "/sys/devices/virtual/oplus_chg/battery/mmi_charging_enable",
+    "/sys/class/power_supply/battery/mmi_charging_enable",
+    "/sys/class/power_supply/battery/charging_enabled",
+)
+
+
+def _detect_root_charge_node():
+    """检测本机是否具备 Root 权限及可写充电控制节点（无 Root 返回 False, ''）"""
+    try:
+        cmd = (
+            "for p in " + " ".join(CHARGE_NODE_CANDIDATES) + "; do "
+            "if [ -w \"$p\" ] || [ -f \"$p\" ]; then echo \"$p\"; exit 0; fi; done"
+        )
+        out = subprocess.check_output(["su", "-c", cmd], timeout=2, stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore").strip()
+        if out:
+            return True, out
+        # 有 su 但未找到充电节点时，仍区分是否具备 root
+        uid = subprocess.check_output(["su", "-c", "id -u"], timeout=2, stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore").strip()
+        return (uid == "0"), ""
+    except Exception:
+        return False, ""
+
+
+def _read_battery_policy_state():
+    policy = {"enabled": True, "min_cap": 45, "max_cap": 60, "max_temp_c": 41.0}
+    if os.path.isfile(BATTERY_POLICY_FILE):
+        try:
+            with open(BATTERY_POLICY_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                policy["enabled"] = bool(raw.get("enabled", True))
+                policy["min_cap"] = int(raw.get("min_cap", 45))
+                policy["max_cap"] = int(raw.get("max_cap", 60))
+                policy["max_temp_c"] = float(raw.get("max_temp_c", 41.0))
+        except Exception:
+            pass
+    live = {}
+    if os.path.isfile(BATTERY_STATE_FILE):
+        try:
+            with open(BATTERY_STATE_FILE, "r", encoding="utf-8") as f:
+                live = json.load(f)
+        except Exception:
+            live = {}
+    root_ok, node = _detect_root_charge_node()
+    return {
+        "ok": True,
+        "root_supported": bool(root_ok and node),
+        "has_root": root_ok,
+        "charge_node": node,
+        "policy": policy,
+        "live_battery": live,
+    }
+
+
+def _save_battery_policy(body):
+    root_ok, node = _detect_root_charge_node()
+    if not (root_ok and node):
+        return {"ok": False, "root_supported": False, "error": "本机未检测到可用 Root 充电控制节点"}
+    cur = _read_battery_policy_state()["policy"]
+    enabled = bool(body.get("enabled", cur["enabled"]))
+    min_cap = max(20, min(85, int(body.get("min_cap", cur["min_cap"]))))
+    max_cap = max(30, min(100, int(body.get("max_cap", cur["max_cap"]))))
+    if max_cap < min_cap + 5:
+        max_cap = min(100, min_cap + 5)
+    max_temp_c = round(max(35.0, min(45.0, float(body.get("max_temp_c", cur["max_temp_c"])))), 1)
+    new_policy = {
+        "enabled": enabled,
+        "min_cap": min_cap,
+        "max_cap": max_cap,
+        "max_temp_c": max_temp_c,
+        "updated_at": int(time.time()),
+    }
+    payload_str = json.dumps(new_policy, ensure_ascii=False)
+    # 原子写入策略文件并立即同步当前充电节点状态
+    shell_cmd = (
+        f"cat > {BATTERY_POLICY_FILE}.tmp <<'EOF'\n{payload_str}\nEOF\n"
+        f"chmod 644 {BATTERY_POLICY_FILE}.tmp && mv {BATTERY_POLICY_FILE}.tmp {BATTERY_POLICY_FILE}\n"
+    )
+    if not enabled:
+        shell_cmd += f"echo 1 > {node} 2>/dev/null || true\n"
+    else:
+        shell_cmd += (
+            f"CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 50); "
+            f"if [ \"$CAP\" -ge {max_cap} ]; then echo 0 > {node} 2>/dev/null || true; "
+            f"elif [ \"$CAP\" -le {min_cap} ]; then echo 1 > {node} 2>/dev/null || true; fi\n"
+        )
+    subprocess.run(["su", "-c", shell_cmd], timeout=4, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = _read_battery_policy_state()
+    res["policy"] = new_policy
+    return res
 
 
 def load_hub_token():
@@ -35,7 +130,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <meta name="theme-color" content="#0b1020" />
-<title>my_au_nas · 控制中枢</title>
+<title>格拉默终端 · 控制中枢</title>
 <link rel="icon" type="image/png" href="/avatar.png" />
 <style>
   :root {
@@ -100,9 +195,9 @@ HTML_PAGE = """<!DOCTYPE html>
 <div class="wrap">
   <div class="header">
     <div class="brand">
-      <img class="avatar" src="/avatar.png" alt="my_au_nas" onerror="this.style.display='none'" />
+      <img class="avatar" src="/avatar.png" alt="格拉默终端" onerror="this.style.display='none'" />
       <div>
-        <div class="title">my_au_nas</div>
+        <div class="title">格拉默终端</div>
         <div class="sub">轻 NAS + 电脑远程电源闭环中枢</div>
       </div>
     </div>
@@ -144,7 +239,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="card">
     <div class="metric-title"><span>🧩 终端服务健康状态</span><span>端口隔离 · 零公网暴露</span></div>
     <div class="svc-row" id="svcRow"></div>
-    <a class="btn btn-nas" id="openlistLink" href="#" target="_blank">📁 打开my_au_nas · 轻 NAS 网盘 (:5244)</a>
+    <a class="btn btn-nas" id="openlistLink" href="#" target="_blank">📁 打开格拉默终端 · 轻 NAS 网盘 (:5244)</a>
   </div>
 </div>
 
@@ -258,6 +353,12 @@ setInterval(pollStatus, 3500);
 
 
 class HubHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def end_headers(self):
+        self.send_header("Connection", "close")
+        super().end_headers()
+
     def log_message(self, fmt, *args):
         return
 
@@ -293,7 +394,7 @@ class HubHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/ping":
-            self._send_json({"ok": True, "service": "my-au-nas-hub"})
+            self._send_json({"ok": True, "service": "grammer-hub"})
             return
 
         if parsed.path in ("/", "/index.html"):
@@ -430,6 +531,104 @@ class HubHandler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
+        if parsed.path == "/api/hub/battery_policy":
+            if not self._check_auth(parsed):
+                self._send_json({"error": "unauthorized"}, code=401)
+                return
+            self._send_json(_read_battery_policy_state())
+            return
+
+        if parsed.path == "/api/ai/status":
+            if not self._check_auth(parsed):
+                self._send_json({"error": "unauthorized"}, code=401)
+                return
+            self._send_json(firefly_mod.AGENT.get_status())
+            return
+
+        if parsed.path == "/api/ai/models":
+            if not self._check_auth(parsed):
+                self._send_json({"error": "unauthorized"}, code=401)
+                return
+            try:
+                self._send_json(firefly_mod.AGENT.fetch_relay_models())
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, code=502)
+            return
+
+        if parsed.path == "/api/ai/history":
+            if not self._check_auth(parsed):
+                self._send_json({"error": "unauthorized"}, code=401)
+                return
+            qs = parse_qs(parsed.query)
+            limit = int((qs.get("limit") or ["40"])[0] or "40")
+            self._send_json({"ok": True, "items": firefly_mod.AGENT.list_history(limit=limit)})
+            return
+
+        if parsed.path == "/api/ai/memories":
+            if not self._check_auth(parsed):
+                self._send_json({"error": "unauthorized"}, code=401)
+                return
+            self._send_json({"ok": True, "items": firefly_mod.AGENT.list_memories(limit=50)})
+            return
+
+        if parsed.path == "/api/ai/tts_stream":
+            if not self._check_auth(parsed):
+                self.send_response(401)
+                self.end_headers()
+                return
+            qs = parse_qs(parsed.query)
+            msg_id = int((qs.get("id") or ["0"])[0] or "0")
+            text = (qs.get("text") or [""])[0]
+            if not text and msg_id > 0:
+                text = firefly_mod.AGENT.get_message_text(msg_id)
+            if not text:
+                self.send_response(400)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/pcm")
+            self.send_header("X-Sample-Rate", "32000")
+            self.send_header("X-Channels", "1")
+            self.send_header("X-Bits", "16")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                for chunk in firefly_mod.AGENT.stream_tts_pcm_via_pc(text, msg_id=msg_id):
+                    if not chunk:
+                        continue
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                    self.wfile.write(chunk)
+                    self.wfile.write(b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+
+        if parsed.path.startswith("/api/ai/audio/"):
+            if not self._check_auth(parsed):
+                self.send_response(401)
+                self.end_headers()
+                return
+            rel_audio = parsed.path[len("/api/ai/audio/"):]
+            full_path = firefly_mod.AGENT.get_audio_path(rel_audio)
+            if not full_path:
+                self.send_response(404)
+                self.end_headers()
+                return
+            ctype = "audio/wav" if full_path.endswith(".wav") else "audio/mpeg"
+            with open(full_path, "rb") as af:
+                adata = af.read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(adata)))
+            self.end_headers()
+            self.wfile.write(adata)
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -468,6 +667,73 @@ class HubHandler(BaseHTTPRequestHandler):
                     body.get("output_name", ""),
                 )
                 self._send_json(res)
+                return
+            if parsed.path == "/api/hub/battery_policy":
+                res = _save_battery_policy(body)
+                self._send_json(res, code=200 if res.get("ok") else 400)
+                return
+            if parsed.path == "/api/ai/chat":
+                res = firefly_mod.AGENT.chat(
+                    text=body.get("text", ""),
+                    audio_b64=body.get("audio_b64", ""),
+                    source=body.get("source", "k80u"),
+                    want_audio=bool(body.get("want_audio", True)),
+                    async_audio=bool(body.get("async_audio", False)),
+                )
+                self._send_json(res, code=200 if res.get("ok") else 400)
+                return
+            if parsed.path == "/api/ai/tts_msg":
+                res = firefly_mod.AGENT.synthesize_for_message(int(body.get("id", 0) or 0))
+                self._send_json(res, code=200 if res.get("ok") else 400)
+                return
+            if parsed.path == "/api/ai/bench":
+                res = firefly_mod.AGENT.benchmark_models(body.get("models"))
+                self._send_json(res, code=200 if res.get("ok") else 400)
+                return
+            if parsed.path == "/api/ai/asr":
+                txt, eng, spk_ok, spk_score = firefly_mod.AGENT._transcribe_via_pc(
+                    body.get("audio_b64", ""),
+                    verify_owner=bool(body.get("verify_owner", True)),
+                )
+                self._send_json({
+                    "ok": bool(txt) and spk_ok,
+                    "text": txt if spk_ok else "",
+                    "engine": eng,
+                    "speaker_ok": spk_ok,
+                    "speaker_score": round(spk_score, 3),
+                })
+                return
+            if parsed.path == "/api/ai/memories/delete":
+                self._send_json(firefly_mod.AGENT.delete_memory(int(body.get("id", 0) or 0)))
+                return
+            if parsed.path == "/api/ai/wake/check":
+                res = firefly_mod.AGENT.proxy_wake_pc("/api/wake/check", {"audio_b64": body.get("audio_b64", "")})
+                self._send_json(res)
+                return
+            if parsed.path == "/api/ai/wake/enroll":
+                res = firefly_mod.AGENT.proxy_local_speaker("/speaker/enroll", {"audio_b64": body.get("audio_b64", "")})
+                self._send_json(res)
+                return
+            if parsed.path == "/api/ai/wake/clear":
+                res = firefly_mod.AGENT.proxy_local_speaker("/speaker/clear", {})
+                self._send_json(res)
+                return
+            if parsed.path == "/api/ai/warmup_pc":
+                res = firefly_mod.AGENT.warmup_pc_voice()
+                self._send_json(res)
+                return
+            if parsed.path == "/api/ai/ui/wake_jump":
+                self._send_json(firefly_mod.AGENT.wake_jump_ui())
+                return
+            if parsed.path == "/api/ai/ui/return_prev":
+                self._send_json(firefly_mod.AGENT.return_prev_ui())
+                return
+            if parsed.path == "/api/ai/config":
+                cfg = firefly_mod.AGENT.save_config(body)
+                self._send_json({"ok": True, "config": cfg})
+                return
+            if parsed.path == "/api/ai/clear":
+                self._send_json(firefly_mod.AGENT.clear_history())
                 return
             self.send_response(404)
             self.end_headers()

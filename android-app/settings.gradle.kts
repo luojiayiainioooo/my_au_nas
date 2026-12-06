@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "my_au_nas"
+rootProject.name = "my-au-conputer"
 include(":app")

@@ -43,7 +43,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckBox
@@ -82,6 +81,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -1056,7 +1056,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     val vIcon = when (viewMode) {
-                        FileViewMode.LIST -> Icons.AutoMirrored.Rounded.ViewList
+                        FileViewMode.LIST -> Icons.Rounded.ViewList
                         FileViewMode.GRID -> Icons.Rounded.GridView
                         FileViewMode.TIMELINE -> Icons.Rounded.PhotoLibrary
                     }

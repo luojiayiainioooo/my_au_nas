@@ -1,0 +1,448 @@
+package io.github.auconputer.app.service
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.content.Context
+import android.os.Build
+import io.github.auconputer.app.edition.BleBridgeUiState
+import io.github.auconputer.app.edition.BleController
+import io.github.auconputer.app.edition.BleDiscoveredDevice
+import io.github.auconputer.app.voice.LocalSpeakerVerifier
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/**
+ * 服务端专属：本地 BLE 蓝牙设备控制中心 + 127.0.0.1:5248 HTTP 桥接服务
+ * 1. 供同机 Termux firefly_agent.py 0.2 秒静默直控书桌灯带
+ * 2. 供服务端中枢看板 UI 扫描周边 BLE 设备、手动绑定目标设备、直接调光/调色/动态模式
+ */
+class BleLedBridge(private val context: Context) : BleController {
+    companion object {
+        private const val PREFS_BLE = "hub_ble_bridge_prefs"
+        private const val KEY_BOUND_ADDR = "bound_addr"
+        private const val KEY_BOUND_NAME = "bound_name"
+
+        @Volatile
+        private var instance: BleLedBridge? = null
+
+        fun getInstance(context: Context): BleLedBridge {
+            return instance ?: synchronized(this) {
+                instance ?: BleLedBridge(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+
+    private val serviceUuid = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
+    private val charUuid = UUID.fromString("0000fff3-0000-1000-8000-00805f9b34fb")
+
+    private val prefs by lazy { context.getSharedPreferences(PREFS_BLE, Context.MODE_PRIVATE) }
+
+    private val _state = MutableStateFlow(
+        BleBridgeUiState(
+            running = false,
+            boundAddress = prefs.getString(KEY_BOUND_ADDR, "") ?: "",
+            boundName = prefs.getString(KEY_BOUND_NAME, "") ?: ""
+        )
+    )
+    override val state: StateFlow<BleBridgeUiState> = _state
+
+    @Volatile
+    private var running = false
+    private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var cachedDevice: BluetoothDevice? = null
+
+    override fun start() {
+        if (running) return
+        running = true
+        _state.value = _state.value.copy(running = true)
+        thread(name = "BleLedBridge", isDaemon = true) {
+            runCatching {
+                val ss = ServerSocket(5248, 8, InetAddress.getByName("127.0.0.1"))
+                serverSocket = ss
+                while (running) {
+                    val sock = ss.accept()
+                    thread(isDaemon = true) {
+                        sock.use { client ->
+                            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+                            val reqLine = reader.readLine() ?: return@use
+                            var contentLen = 0
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.lowercase().startsWith("content-length:")) {
+                                    contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            val safeLen = contentLen.coerceIn(0, 4 * 1024 * 1024)
+                            val bodyChars = CharArray(safeLen)
+                            var read = 0
+                            while (read < safeLen) {
+                                val n = reader.read(bodyChars, read, safeLen - read)
+                                if (n <= 0) break
+                                read += n
+                            }
+                            val bodyStr = String(bodyChars, 0, read)
+                            val path = reqLine.split(" ").getOrNull(1) ?: "/"
+
+                            val respJson = when {
+                                path.startsWith("/ble/status") -> JSONObject()
+                                    .put("ok", true)
+                                    .put("cached_device", cachedDevice?.name ?: _state.value.boundName)
+                                    .put("bound_address", _state.value.boundAddress)
+                                    .toString()
+                                path.startsWith("/ble/led") -> handleLedCommand(bodyStr)
+                                path.startsWith("/speaker/status") -> LocalSpeakerVerifier.statusJson()
+                                path.startsWith("/speaker/enroll") -> {
+                                    val b64 = runCatching { JSONObject(bodyStr).optString("audio_b64", "") }.getOrDefault("")
+                                    LocalSpeakerVerifier.enrollWavBase64(b64)
+                                }
+                                path.startsWith("/speaker/clear") -> LocalSpeakerVerifier.clearTemplates()
+                                else -> JSONObject().put("ok", false).put("error", "not_found").toString()
+                            }
+                            val bytes = respJson.toByteArray(Charsets.UTF_8)
+                            val out = client.getOutputStream()
+                            val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                            out.write(header.toByteArray(Charsets.UTF_8))
+                            out.write(bytes)
+                            out.flush()
+                        }
+                    }
+                }
+            }.onFailure {
+                running = false
+                _state.value = _state.value.copy(running = false)
+            }
+        }
+    }
+
+    override fun stop() {
+        running = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        _state.value = _state.value.copy(running = false)
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun scanNearby(timeoutMs: Long) {
+        if (_state.value.scanning) return
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            _state.value = _state.value.copy(lastResult = "蓝牙未开启或无蓝牙适配器")
+            return
+        }
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            _state.value = _state.value.copy(lastResult = "当前无法获取 BLE 扫描器（请授予定位/蓝牙权限）")
+            return
+        }
+
+        _state.value = _state.value.copy(scanning = true, lastResult = "正在扫描附近蓝牙设备...")
+        thread(name = "BleScanThread", isDaemon = true) {
+            val foundMap = ConcurrentHashMap<String, BleDiscoveredDevice>()
+            // 先把已配对设备加入候选
+            runCatching {
+                adapter.bondedDevices?.forEach { dev ->
+                    val name = dev.name ?: ""
+                    if (name.isNotBlank()) {
+                        foundMap[dev.address] = BleDiscoveredDevice(
+                            address = dev.address,
+                            name = "$name (已配对)",
+                            rssi = -55,
+                            isLedLikely = isLedName(name)
+                        )
+                    }
+                }
+            }
+            val cb = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    val dev = result.device ?: return
+                    val name = (dev.name ?: result.scanRecord?.deviceName ?: "").trim()
+                    if (name.isBlank()) return
+                    foundMap[dev.address] = BleDiscoveredDevice(
+                        address = dev.address,
+                        name = name,
+                        rssi = result.rssi,
+                        isLedLikely = isLedName(name)
+                    )
+                }
+            }
+            runCatching {
+                scanner.startScan(cb)
+                Thread.sleep(timeoutMs.coerceIn(1500L, 8000L))
+                scanner.stopScan(cb)
+            }.onFailure { err ->
+                _state.value = _state.value.copy(
+                    scanning = false,
+                    lastResult = "扫描失败：${err.message ?: "请检查蓝牙权限"}"
+                )
+                return@thread
+            }
+
+            val sorted = foundMap.values.sortedWith(
+                compareByDescending<BleDiscoveredDevice> { it.isLedLikely }.thenByDescending { it.rssi }
+            )
+            // 若尚未绑定设备且扫到了疑似灯带，自动预填绑定方便一键控灯
+            if (_state.value.boundAddress.isBlank()) {
+                sorted.firstOrNull { it.isLedLikely }?.let { auto ->
+                    bindDevice(auto.address, auto.name)
+                }
+            }
+            _state.value = _state.value.copy(
+                scanning = false,
+                discovered = sorted,
+                lastResult = if (sorted.isEmpty()) "未发现带名称的 BLE 设备" else "发现 ${sorted.size} 台附近蓝牙设备"
+            )
+        }
+    }
+
+    override fun bindDevice(address: String, name: String) {
+        val cleanAddr = address.trim()
+        val cleanName = name.removeSuffix(" (已配对)").trim()
+        prefs.edit().putString(KEY_BOUND_ADDR, cleanAddr).putString(KEY_BOUND_NAME, cleanName).apply()
+        cachedDevice = null
+        _state.value = _state.value.copy(
+            boundAddress = cleanAddr,
+            boundName = cleanName,
+            lastResult = "已绑定目标设备：$cleanName ($cleanAddr)"
+        )
+    }
+
+    override fun sendLedControl(
+        power: Boolean?,
+        rgb: Triple<Int, Int, Int>?,
+        brightness: Int?,
+        modeCode: Int?,
+        onResult: ((Boolean, String) -> Unit)?
+    ) {
+        thread(name = "BleDirectCtrl", isDaemon = true) {
+            val packets = buildElkPackets(power = power, rgb = rgb, brightness = brightness, modeCode = modeCode)
+            if (packets.isEmpty()) {
+                onResult?.invoke(false, "无有效蓝牙指令帧")
+                return@thread
+            }
+            val (ok, msg) = sendRawPackets(packets)
+            _state.value = _state.value.copy(lastResult = msg)
+            onResult?.invoke(ok, msg)
+        }
+    }
+
+    private fun buildElkPackets(
+        power: Boolean?,
+        rgb: Triple<Int, Int, Int>?,
+        brightness: Int?,
+        modeCode: Int?
+    ): List<ByteArray> {
+        val list = ArrayList<ByteArray>()
+        if (power == false) {
+            // ELK-BLEDDM + ELK-BLEDOM 双兼容关灯帧
+            list.add(byteArrayOf(0x7E, 0x04, 0x04, 0x00, 0x00, 0x00, 0xFF.toByte(), 0x00, 0xEF.toByte()))
+            list.add(byteArrayOf(0x7E, 0x00, 0x04, 0x00, 0x00, 0x00, 0xFF.toByte(), 0x00, 0xEF.toByte()))
+            return list
+        }
+        // 仅在单独开灯时发送开灯帧；调色/调亮/模式时避免重发开灯帧打断某些 BLEDDM 固件状态
+        if (power == true && rgb == null && brightness == null && modeCode == null) {
+            list.add(byteArrayOf(0x7E, 0x04, 0x04, 0xF0.toByte(), 0x00, 0x01, 0xFF.toByte(), 0x00, 0xEF.toByte()))
+            list.add(byteArrayOf(0x7E, 0x00, 0x04, 0xF0.toByte(), 0x00, 0x01, 0xFF.toByte(), 0x00, 0xEF.toByte()))
+        }
+        if (brightness != null) {
+            val b = brightness.coerceIn(1, 100).toByte()
+            list.add(byteArrayOf(0x7E, 0x04, 0x01, b, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x00, 0xEF.toByte()))
+            list.add(byteArrayOf(0x7E, 0x00, 0x01, b, 0x00, 0x00, 0x00, 0x00, 0xEF.toByte()))
+        }
+        if (rgb != null) {
+            val r = rgb.first.coerceIn(0, 255).toByte()
+            val g = rgb.second.coerceIn(0, 255).toByte()
+            val b = rgb.third.coerceIn(0, 255).toByte()
+            // 标准 ELK-BLEDDM (宝莲灯 Pro) RGB 帧 (长度字节 0x07, 尾标志 0x10) + 兼容旧版 BLEDOM 帧
+            list.add(byteArrayOf(0x7E, 0x07, 0x05, 0x03, r, g, b, 0x10, 0xEF.toByte()))
+            list.add(byteArrayOf(0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF.toByte()))
+        }
+        if (modeCode != null) {
+            list.add(byteArrayOf(0x7E, 0x05, 0x03, modeCode.toByte(), 0x03, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0xEF.toByte()))
+            list.add(byteArrayOf(0x7E, 0x00, 0x03, modeCode.toByte(), 0x03, 0x00, 0x00, 0x00, 0xEF.toByte()))
+        }
+        return list
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun findLedDevice(adapter: BluetoothAdapter): BluetoothDevice? {
+        cachedDevice?.let { return it }
+        val boundAddr = _state.value.boundAddress
+        if (boundAddr.isNotBlank()) {
+            runCatching { adapter.getRemoteDevice(boundAddr) }.getOrNull()?.let {
+                cachedDevice = it
+                return it
+            }
+        }
+        adapter.bondedDevices?.firstOrNull { isLedName(it.name) }?.let {
+            cachedDevice = it
+            return it
+        }
+        val scanner = adapter.bluetoothLeScanner ?: return null
+        val latch = CountDownLatch(1)
+        var found: BluetoothDevice? = null
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val name = result.device?.name ?: result.scanRecord?.deviceName ?: ""
+                if (isLedName(name)) {
+                    found = result.device
+                    cachedDevice = result.device
+                    _state.value = _state.value.copy(
+                        boundAddress = result.device.address,
+                        boundName = name
+                    )
+                    latch.countDown()
+                }
+            }
+        }
+        runCatching {
+            scanner.startScan(cb)
+            latch.await(2200, TimeUnit.MILLISECONDS)
+            scanner.stopScan(cb)
+        }
+        return found
+    }
+
+    private fun isLedName(name: String?): Boolean {
+        val n = (name ?: "").uppercase()
+        return n.contains("ELK") || n.contains("BLEDOM") || n.contains("MELK") ||
+            n.contains("LOTUS") || n.contains("LED") || n.contains("TRIONES")
+    }
+
+    private fun handleLedCommand(bodyStr: String): String {
+        val j = runCatching { JSONObject(bodyStr) }.getOrElse { JSONObject() }
+        val arr = j.optJSONArray("packets_hex")
+        if (arr == null || arr.length() == 0) {
+            return JSONObject().put("ok", false).put("error", "no_packets").toString()
+        }
+        val packets = ArrayList<ByteArray>(arr.length())
+        for (i in 0 until arr.length()) {
+            packets.add(hexToBytes(arr.optString(i)))
+        }
+        val (ok, detail) = sendRawPackets(packets)
+        _state.value = _state.value.copy(lastResult = detail)
+        return if (ok) {
+            JSONObject().put("ok", true).put("detail", detail).toString()
+        } else {
+            JSONObject().put("ok", false).put("error", detail).toString()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendRawPackets(packets: List<ByteArray>): Pair<Boolean, String> {
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter ?: return false to "no_bt_adapter"
+        if (!adapter.isEnabled) return false to "蓝牙未开启"
+        val dev = findLedDevice(adapter) ?: return false to "附近未发现目标蓝牙灯带"
+
+        val doneLatch = CountDownLatch(1)
+        val writeStepLatchRef = java.util.concurrent.atomic.AtomicReference<CountDownLatch?>(null)
+        var ok = false
+        var errMsg = "GATT 连接超时"
+
+        val gatt = dev.connectGatt(context, false, object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    g.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    writeStepLatchRef.get()?.countDown()
+                    doneLatch.countDown()
+                }
+            }
+
+            override fun onCharacteristicWrite(
+                g: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                writeStepLatchRef.get()?.countDown()
+            }
+
+            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                val targetChar = g.getService(serviceUuid)?.getCharacteristic(charUuid)
+                    ?: g.services.flatMap { it.characteristics }.firstOrNull { c ->
+                        (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
+                    }
+                if (targetChar == null) {
+                    errMsg = "未找到可写 GATT 特征"
+                    g.disconnect()
+                    doneLatch.countDown()
+                    return
+                }
+                val preferNoResp = (targetChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                val writeType = if (preferNoResp) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                }
+
+                // 在独立线程按序写入并等待回调，防止阻塞 Binder 回调线程与过早 disconnect 丢包
+                thread(name = "BleGattWriter", isDaemon = true) {
+                    var sentCount = 0
+                    for (pkt in packets) {
+                        val step = CountDownLatch(1)
+                        writeStepLatchRef.set(step)
+                        val dispatched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            g.writeCharacteristic(targetChar, pkt, writeType) == BluetoothStatusCodes.SUCCESS
+                        } else {
+                            @Suppress("DEPRECATION")
+                            targetChar.value = pkt
+                            targetChar.writeType = writeType
+                            @Suppress("DEPRECATION")
+                            g.writeCharacteristic(targetChar)
+                        }
+                        if (dispatched) {
+                            sentCount++
+                            step.await(320, TimeUnit.MILLISECONDS)
+                        }
+                        Thread.sleep(110)
+                    }
+                    // 发完最后一帧后缓冲 260ms 确保蓝牙控制器真正送达灯带芯片再断开
+                    Thread.sleep(260)
+                    ok = sentCount > 0
+                    errMsg = if (ok) {
+                        "已直控 ${dev.name ?: dev.address}（特征 ${targetChar.uuid.toString().take(8)}，送达 $sentCount/${packets.size} 帧）"
+                    } else {
+                        "GATT 写入被系统拒绝"
+                    }
+                    g.disconnect()
+                    doneLatch.countDown()
+                }
+            }
+        }, BluetoothDevice.TRANSPORT_LE)
+
+        doneLatch.await(6000, TimeUnit.MILLISECONDS)
+        runCatching { gatt.close() }
+        return ok to errMsg
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim().replace(" ", "")
+        val out = ByteArray(clean.length / 2)
+        for (i in out.indices) {
+            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+}

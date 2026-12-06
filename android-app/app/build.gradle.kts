@@ -8,11 +8,33 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "io.github.myaunas.app"
+        applicationId = "io.github.auconputer.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 24
+        versionName = "2.1.0"
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("hub") {
+            dimension = "edition"
+            applicationId = "io.github.auconputer.hub"
+            buildConfigField("boolean", "IS_HUB_EDITION", "true")
+            manifestPlaceholders["appLabel"] = "格拉默·中枢服务端"
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
+        create("client") {
+            dimension = "edition"
+            applicationId = "io.github.auconputer.app"
+            buildConfigField("boolean", "IS_HUB_EDITION", "false")
+            manifestPlaceholders["appLabel"] = "格拉默·流萤客户端"
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
     }
 
     buildTypes {
@@ -62,4 +84,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
+
+    // 双端共享 Sherpa-ONNX 端侧离线流式 ASR；Hub 端额外叠加 3D-Speaker 本人声纹锁
+    implementation(files("libs/sherpa-onnx.aar"))
 }

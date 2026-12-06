@@ -220,11 +220,9 @@ fun DashboardScreen(
             }
         }
 
-        LocalNetworkPermissionBanner(onGranted = { scope.launch { refreshOnce() } })
-
         if (!config.isConfigured) {
             LiquidGlassCard(tintColor = Color(0x22FBBF24)) {
-                Text("欢迎使用 my_au_nas", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("欢迎使用 my au_conputer", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "本应用为开源架构，首次使用请在「设置」页填入你的家庭终端 IP、控制令牌与网盘账号即可开始使用。",
