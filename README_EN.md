@@ -73,6 +73,10 @@ Starting with `v2.4.0`, `my_au_nas` refocused on being an **ultra-lean, zero-blo
 
 ---
 
+## Full Theme & Appearance Customization (`v2.5.0`)
+- **First-Launch Skin Wizard**: Choose from **5 built-in presets** on first launch (*Aurora Teal*, *AMOLED Obsidian*, *Sakura Dawn*, *Cyber Violet*, *Frosted Daylight*) or customize anytime in Settings.
+- **Maximum User Freedom (Zero Heavy Dependencies)**: Import any local photo as your **custom wallpaper** (with adjustable scrim darkness) or **custom home avatar/icon**, freely override **accent color, primary font color, secondary font color** via swatches or `#RRGGBB` hex codes, and tune glass card opacity—works identically on both Hub and Client editions.
+
 ## Generic BLE LED Support (Works With Your Own BLE Light Strip)
 
 - **Zero hardcoded MAC addresses**: Open the Hub app → tap **Scan Nearby BLE Devices** → bind your own BLE LED strip (highlights common prefixes such as `ELK`, `BLEDOM`, `MELK`, `LOTUS`, `LED`, `TRIONES`, `LEDNET`, `MAGIC`, `STRIP`, `RGB`).

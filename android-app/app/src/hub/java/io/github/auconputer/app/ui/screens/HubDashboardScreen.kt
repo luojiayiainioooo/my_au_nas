@@ -57,6 +57,7 @@ import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.BleBridgeClient
 import io.github.auconputer.app.service.PowerActionService
+import io.github.auconputer.app.ui.glass.CustomBrandAvatar
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -147,18 +148,21 @@ fun HubDashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "my_au_nas · Hub",
-                    color = LiquidPalette.TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "本机 127.0.0.1:${config.hubPort} · 家庭轻 NAS 与蓝牙灯带中枢",
-                    color = LiquidPalette.TextSecondary,
-                    fontSize = 12.sp
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CustomBrandAvatar(size = 42.dp)
+                Column {
+                    Text(
+                        text = "my_au_nas · Hub",
+                        color = LiquidPalette.TextPrimary,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "本机 127.0.0.1:${config.hubPort} · 家庭轻 NAS 与蓝牙灯带中枢",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { scope.launch { refreshAll() } }) {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -33,6 +34,7 @@ import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
+import io.github.auconputer.app.ui.glass.LocalThemeAppearance
 
 /**
  * 服务端专属精简配置页：聚焦本机中枢端口、Token 与可选 Root 能力开关
@@ -101,6 +103,37 @@ fun HubSettingsScreen(
                 colors = tfColors,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+
+        LiquidGlassCard {
+            var showThemeStudio by remember { mutableStateOf(false) }
+            val currentAppearance = LocalThemeAppearance.current
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("外观与皮肤自定义", color = LiquidPalette.FireflyTeal, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "当前皮肤：${currentAppearance.resolvedPreset().name} · 支持背景图、图标与字体颜色自定义",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                LiquidGlassButton(
+                    text = "换肤",
+                    icon = Icons.Rounded.Palette,
+                    onClick = { showThemeStudio = true }
+                )
+            }
+            if (showThemeStudio) {
+                ThemeStudioDialog(
+                    current = currentAppearance,
+                    isFirstLaunch = false,
+                    onDismiss = { showThemeStudio = false }
+                )
+            }
         }
 
         LiquidGlassCard {

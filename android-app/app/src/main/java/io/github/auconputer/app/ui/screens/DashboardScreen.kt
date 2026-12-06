@@ -66,6 +66,7 @@ import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.PowerActionService
+import io.github.auconputer.app.ui.glass.CustomBrandAvatar
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -197,15 +198,7 @@ fun DashboardScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
-                    contentDescription = "avatar",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .border(1.5.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.75f), CircleShape)
-                )
+                CustomBrandAvatar(size = 48.dp)
                 Column {
                     Text(
                         text = config.terminalName,

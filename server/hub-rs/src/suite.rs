@@ -182,11 +182,19 @@ fn proc_rss_mb(match_key: &str, may_be_root: bool) -> f64 {
     ((total_kb as f64) / 1024.0 * 10.0).round() / 10.0
 }
 
-fn write_default_adguard_config(cfg_path: &Path) {
+fn has_root_su() -> bool {
+    Command::new("su")
+        .args(["-c", "id"])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("uid=0"))
+        .unwrap_or(false)
+}
+
+fn write_default_adguard_config(cfg_path: &Path, dns_port: u16) {
     if cfg_path.is_file() {
         return;
     }
-    let yaml = r#"http:
+    let yaml = format!(r#"http:
   pprof:
     port: 6060
     enabled: false
@@ -201,7 +209,7 @@ theme: dark
 dns:
   bind_hosts:
     - 0.0.0.0
-  port: 53
+  port: {dns_port}
   anonymize_client_ip: false
   ratelimit: 0
   refuse_any: true
@@ -261,7 +269,7 @@ user_rules: []
 dhcp:
   enabled: false
 schema_version: 29
-"#;
+"#);
     let _ = fs::write(cfg_path, yaml);
 }
 
@@ -298,20 +306,37 @@ pub fn start_service(id: &str) -> Value {
             }
             let work_dir = suite_dir().join("adguard");
             let cfg_path = work_dir.join("AdGuardHome.yaml");
-            write_default_adguard_config(&cfg_path);
+            let rooted = has_root_su();
+            write_default_adguard_config(&cfg_path, if rooted { 53 } else { 5353 });
             let log_p = log_dir().join("adguard.log");
-            let cmd = format!(
-                "export SSL_CERT_FILE='{}' GOGC=40 GOMEMLIMIT=64MiB; nohup '{}' --no-check-update -c '{}' -w '{}' >> '{}' 2>&1 </dev/null &",
-                SSL_CERT_FILE,
-                bin.display(),
-                cfg_path.display(),
-                work_dir.display(),
-                log_p.display()
-            );
-            let _ = Command::new("su").args(["-c", &cmd]).status();
+            if rooted {
+                let cmd = format!(
+                    "export SSL_CERT_FILE='{}' GOGC=40 GOMEMLIMIT=64MiB; nohup '{}' --no-check-update -c '{}' -w '{}' >> '{}' 2>&1 </dev/null &",
+                    SSL_CERT_FILE,
+                    bin.display(),
+                    cfg_path.display(),
+                    work_dir.display(),
+                    log_p.display()
+                );
+                let _ = Command::new("su").args(["-c", &cmd]).status();
+            } else {
+                // 免 Root 自动降级：监听非特权 DNS 端口 (:5353) 与 Web 面板 (:3000)
+                let _ = Command::new(&bin)
+                    .env("SSL_CERT_FILE", SSL_CERT_FILE)
+                    .env("GOGC", "40")
+                    .env("GOMEMLIMIT", "64MiB")
+                    .args(["--no-check-update", "-c"])
+                    .arg(&cfg_path)
+                    .arg("-w")
+                    .arg(&work_dir)
+                    .stdin(Stdio::null())
+                    .stdout(open_append_log("adguard.log"))
+                    .stderr(open_append_log("adguard.log"))
+                    .spawn();
+            }
             std::thread::sleep(Duration::from_millis(1400));
             let up = is_local_port_open(3000);
-            json!({"ok": up, "running": up})
+            json!({"ok": up, "running": up, "rooted": rooted, "dns_port": if rooted { 53 } else { 5353 }})
         }
         "mosquitto" => {
             if is_local_port_open(1883) {

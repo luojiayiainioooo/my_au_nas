@@ -1,5 +1,16 @@
 # Changelog
 
+## [v2.5.0] - 2026-12-07
+
+### Added
+- **First-Launch Skin Wizard & Full Appearance Customization Studio (`ThemeStudioDialog`)**:
+  - 5 built-in responsive presets: *Aurora Teal*, *AMOLED Obsidian*, *Sakura Dawn*, *Cyber Violet*, and *Frosted Daylight* (light glass mode).
+  - Native lightweight image importer (zero Coil dependency, works on both `Hub` and `Client`) allowing users to import any local photo as a **custom background wallpaper** (with adjustable scrim opacity) and **custom home icon/avatar**.
+  - Free customization of **accent color, primary font color, secondary font color** (preset swatches + arbitrary `#RRGGBB` hex input) and **glass card opacity**, with one-tap reset.
+- **Complete No-Root Compatibility**:
+  - `server/hub-rs/src/suite.rs` now auto-detects `su` availability: uses port `:53` when rooted and gracefully falls back to non-privileged port `:5353` on non-rooted devices without errors.
+  - Unified personal and public codebases into the single zero-secret `my_au_nas` repository.
+
 ## [v2.4.1] - 2026-12-06
 
 ### Fixed & Added

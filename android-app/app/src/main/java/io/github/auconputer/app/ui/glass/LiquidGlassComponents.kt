@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,8 +32,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,17 +45,58 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.auconputer.app.R
+import io.github.auconputer.app.data.ThemeImageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * 仿 iOS Liquid Glass 动态极光散景背景（流萤青绿 + 星海微金）
+ * 动态液态玻璃背景：
+ * - 若用户从相册导入了自定义背景图，则铺满展示并叠加可调遮罩保证文字可读
+ * - 否则随当前选择的预设皮肤渲染动态极光散景背景
  */
 @Composable
 fun AuroraMeshBackground(modifier: Modifier = Modifier) {
+    val appearance = LocalThemeAppearance.current
+    val preset = appearance.resolvedPreset()
+    var customBg by remember(appearance.customBgPath) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(appearance.customBgPath) {
+        customBg = if (appearance.customBgPath.isNotBlank()) {
+            withContext(Dispatchers.IO) { ThemeImageManager.loadImageBitmap(appearance.customBgPath) }
+        } else {
+            null
+        }
+    }
+
+    val bgBmp = customBg
+    if (bgBmp != null) {
+        Box(modifier = modifier.fillMaxSize()) {
+            Image(
+                bitmap = bgBmp,
+                contentDescription = "custom_bg",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            val scrimColor = if (preset.isLight) Color.White else Color.Black
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor.copy(alpha = appearance.bgScrimAlpha.coerceIn(0f, 0.88f)))
+            )
+        }
+        return
+    }
+
     val inf = rememberInfiniteTransition(label = "aurora")
     val drift1 by inf.animateFloat(
         initialValue = 0f,
@@ -78,9 +123,9 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF071124),
-                        Color(0xFF060B17),
-                        Color(0xFF04070F)
+                        Color(preset.bgTop),
+                        Color(preset.bgMid),
+                        Color(preset.bgBottom)
                     )
                 )
             )
@@ -90,7 +135,7 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
 
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0x552DD4BF), Color(0x002DD4BF)),
+                colors = listOf(Color(preset.orb1), Color(preset.orb1).copy(alpha = 0f)),
                 center = Offset(w * (0.15f + 0.18f * drift1), h * (0.14f + 0.08f * drift2)),
                 radius = w * 0.72f
             ),
@@ -100,7 +145,7 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
 
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0x4838BDF8), Color(0x0038BDF8)),
+                colors = listOf(Color(preset.orb2), Color(preset.orb2).copy(alpha = 0f)),
                 center = Offset(w * (0.85f - 0.15f * drift2), h * (0.36f + 0.10f * drift1)),
                 radius = w * 0.68f
             ),
@@ -110,12 +155,56 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
 
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0x36FBBF24), Color(0x00FBBF24)),
+                colors = listOf(Color(preset.orb3), Color(preset.orb3).copy(alpha = 0f)),
                 center = Offset(w * (0.28f + 0.22f * drift2), h * (0.78f - 0.08f * drift1)),
                 radius = w * 0.62f
             ),
             radius = w * 0.62f,
             center = Offset(w * (0.28f + 0.22f * drift2), h * (0.78f - 0.08f * drift1))
+        )
+    }
+}
+
+/**
+ * 可自定义的主页品牌头像/图标：优先展示用户导入的本地图片，否则显示默认应用图标
+ */
+@Composable
+fun CustomBrandAvatar(
+    size: Dp = 48.dp,
+    modifier: Modifier = Modifier
+) {
+    val appearance = LocalThemeAppearance.current
+    var customIcon by remember(appearance.customIconPath) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(appearance.customIconPath) {
+        customIcon = if (appearance.customIconPath.isNotBlank()) {
+            withContext(Dispatchers.IO) { ThemeImageManager.loadImageBitmap(appearance.customIconPath) }
+        } else {
+            null
+        }
+    }
+
+    val shape = CircleShape
+    val avatarMod = modifier
+        .size(size)
+        .clip(shape)
+        .border(1.5.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.75f), shape)
+
+    val bmp = customIcon
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = "brand_avatar",
+            contentScale = ContentScale.Crop,
+            modifier = avatarMod
+        )
+    } else {
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
+            contentDescription = "brand_avatar",
+            contentScale = ContentScale.Crop,
+            modifier = avatarMod
         )
     }
 }

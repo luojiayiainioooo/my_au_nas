@@ -38,6 +38,8 @@ import androidx.lifecycle.lifecycleScope
 import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.ServerConfigStore
+import io.github.auconputer.app.data.ThemeAppearanceConfig
+import io.github.auconputer.app.data.ThemeAppearanceStore
 import io.github.auconputer.app.edition.EditionRuntime
 import io.github.auconputer.app.service.PhotoBackupService
 import io.github.auconputer.app.service.TransferService
@@ -48,6 +50,7 @@ import io.github.auconputer.app.ui.glass.MyAuConputerTheme
 import io.github.auconputer.app.ui.screens.DashboardScreen
 import io.github.auconputer.app.ui.screens.NasDirectoryPickerDialog
 import io.github.auconputer.app.ui.screens.SettingsScreen
+import io.github.auconputer.app.ui.screens.ThemeStudioDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -78,6 +81,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val configStore = ServerConfigStore(applicationContext)
+        val themeStore = ThemeAppearanceStore(applicationContext)
         // 支持一次性本地预配文件（不进 Git 源码，加载完自动清除）
         lifecycleScope.launch {
             val preFile = File(getExternalFilesDir(null), "preconfig.json")
@@ -98,7 +102,11 @@ class MainActivity : ComponentActivity() {
         handleRequestedTabIntent(intent)
 
         setContent {
-            MyAuConputerTheme {
+            val appearance by themeStore.appearanceFlow.collectAsState(initial = ThemeAppearanceConfig(hasPickedInitialSkin = true))
+            val appearanceLoaded by themeStore.appearanceFlow.collectAsState(initial = null)
+            var dismissedWelcomeSkin by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+            MyAuConputerTheme(appearance = appearance) {
                 val config by configStore.configFlow.collectAsState(initial = ServerConfig())
                 val pendingShare by incomingShareFlow.collectAsState()
                 val reqTab by requestedTabFlow.collectAsState()
@@ -203,6 +211,15 @@ class MainActivity : ComponentActivity() {
                             .navigationBarsPadding()
                             .padding(bottom = 14.dp)
                     )
+
+                    // 首次启动弹出皮肤与个性化向导（随时可在设置页重新自定义）
+                    if (appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin) {
+                        ThemeStudioDialog(
+                            current = appearanceLoaded!!,
+                            isFirstLaunch = true,
+                            onDismiss = { dismissedWelcomeSkin = true }
+                        )
+                    }
 
                     // 其他 App 分享文件过来时，弹出目标目录选择框并直接后台上传至 NAS
                     pendingShare?.let { share ->

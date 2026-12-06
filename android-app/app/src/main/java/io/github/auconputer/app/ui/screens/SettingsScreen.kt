@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -64,6 +65,7 @@ import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
+import io.github.auconputer.app.ui.glass.LocalThemeAppearance
 import kotlinx.coroutines.launch
 
 @Composable
@@ -88,6 +90,8 @@ fun SettingsScreen(
     var showSecrets by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
+    var showThemeStudio by remember { mutableStateOf(false) }
+    val currentAppearance = LocalThemeAppearance.current
 
     LaunchedEffect(config) {
         terminalName = config.terminalName
@@ -131,6 +135,36 @@ fun SettingsScreen(
             color = LiquidPalette.TextSecondary,
             fontSize = 12.sp
         )
+
+        LiquidGlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("外观与皮肤自定义", color = LiquidPalette.FireflyTeal, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "当前皮肤：${currentAppearance.resolvedPreset().name} · 可导入背景图、图标并自由调整字体颜色",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                LiquidGlassButton(
+                    text = "自定义",
+                    icon = Icons.Rounded.Palette,
+                    onClick = { showThemeStudio = true }
+                )
+            }
+        }
+
+        if (showThemeStudio) {
+            ThemeStudioDialog(
+                current = currentAppearance,
+                isFirstLaunch = false,
+                onDismiss = { showThemeStudio = false }
+            )
+        }
 
         LiquidGlassCard {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
