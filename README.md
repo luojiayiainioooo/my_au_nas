@@ -54,6 +54,25 @@
 
 ---
 
+## 权限说明：哪些功能完全免 Root？哪些需要 Root？
+
+> **结论：核心功能（约 90%）完全不需要 Root！** 只有以下 3 处进阶/硬件级能力需要 Root，且均有免 Root 替代方案。
+
+- **完全不需要 Root（零 Root 满血可用）**：
+  - OpenList 轻 NAS（`:5244`）+ Windows 挂载 Z 盘
+  - 纯静态 Rust 中枢（`:5245`）：纯 Rust 缩略图、全盘搜索、在线解压缩、电脑远程唤醒/睡眠
+  - `yt-dlp` + `aria2` 离线视频/直链/磁力下载、Mosquitto MQTT 智能总线（`:1883`）
+  - Hub 独立无 UI `:ble` 通用蓝牙灯带控灯（`:5248`）与 `Termux:Boot` 免 Root 开机自启
+  - 客户端全部功能（网盘、相册增量备份、超级岛播放、户外自动 Tailscale 且防 Clash 抢 VPN）
+
+| 仅以下 3 处进阶功能需要 Root | 所在设备 | 原因 | 免 Root 替代方案 |
+| :--- | :--- | :--- | :--- |
+| **1. AdGuard Home 监听 DNS `:53`** | 服务端（闲置机） | Android 禁止普通应用绑定 `<1024` 特权端口 | 改由路由器/电脑跑 AdGuard，或仅用轻 NAS 不开 AdGuard |
+| **2. 硬件级 45%–60% 停充守护（`battery-guard.sh`）** | 服务端（闲置机） | 需写入内核 `/sys/class/power_supply/` 电池节点 | 使用系统自带「80% 充电保护」或配定时智能插座 |
+| **3. 客户端拦光猫 IPv6 `fe80::1:53`（KernelSU 脚本）** | 客户端（主力机） | 需写入 `ip6tables` 防火墙规则 | 直接在路由器关闭 IPv6 DNS 广播，或走 Tailscale `Override local DNS` |
+
+---
+
 ## 核心特性
 
 ### 1. 纯 Rust 家庭微服中枢（`server/hub-rs/` · `:5245`）

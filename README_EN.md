@@ -54,6 +54,25 @@ Starting with `v2.4.0`, `my_au_nas` refocused on being an **ultra-lean, zero-blo
 
 ---
 
+## Root Requirements: What Works Without Root vs. Optional Root Features
+
+> **TL;DR: ~90% of core features require NO Root at all.** Only 3 advanced/hardware-level extras require Root, and each has a non-root alternative.
+
+- **100% No-Root (Works Out of the Box)**:
+  - OpenList Light NAS (`:5244`) + Windows `Z:` drive mount
+  - Pure static Rust Hub (`:5245`): in-process Rust thumbnails, full-disk search, online ZIP/TAR extract & compress, remote PC Wake-on-LAN & Sleep
+  - `yt-dlp` + `aria2` offline downloads, Mosquitto MQTT broker (`:1883`)
+  - Headless Hub `:ble` generic BLE LED control (`:5248`) & `Termux:Boot` auto-start
+  - All Client app features (NAS browser, photo backup, background playback, outdoor Tailscale with Clash/3rd-party VPN coexistence)
+
+| Optional Feature Requiring Root | Device | Why Root Is Needed | No-Root Alternative |
+| :--- | :--- | :--- | :--- |
+| **1. AdGuard Home on DNS port `:53`** | Server (spare phone) | Android restricts binding ports `<1024` to root | Run AdGuard on your router/PC, or use NAS without AdGuard |
+| **2. Hardware 45%–60% Charge Limit (`battery-guard.sh`)** | Server (spare phone) | Writes to kernel `/sys/class/power_supply/` nodes | Enable built-in "80% battery protection" or use a smart plug timer |
+| **3. Client-side IPv6 DNS `fe80::1:53` Block (KernelSU)** | Client (daily phone) | Requires `ip6tables` firewall rules | Disable IPv6 DNS advertisement on your router, or use Tailscale `Override local DNS` |
+
+---
+
 ## Generic BLE LED Support (Works With Your Own BLE Light Strip)
 
 - **Zero hardcoded MAC addresses**: Open the Hub app → tap **Scan Nearby BLE Devices** → bind your own BLE LED strip (highlights common prefixes such as `ELK`, `BLEDOM`, `MELK`, `LOTUS`, `LED`, `TRIONES`, `LEDNET`, `MAGIC`, `STRIP`, `RGB`).
