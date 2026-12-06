@@ -16,9 +16,9 @@ import android.os.Build
 import io.github.auconputer.app.edition.BleBridgeUiState
 import io.github.auconputer.app.edition.BleController
 import io.github.auconputer.app.edition.BleDiscoveredDevice
-import io.github.auconputer.app.voice.LocalSpeakerVerifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -31,9 +31,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * 服务端专属：本地 BLE 蓝牙设备控制中心 + 127.0.0.1:5248 HTTP 桥接服务
- * 1. 供同机 Termux firefly_agent.py 0.2 秒静默直控书桌灯带
- * 2. 供服务端中枢看板 UI 扫描周边 BLE 设备、手动绑定目标设备、直接调光/调色/动态模式
+ * 服务端专属：通用本地 BLE 蓝牙灯带控制中心 + 127.0.0.1:5248 HTTP 桥接服务
+ * 1. 零硬编码 MAC：支持扫描绑定用户自己的任意蓝牙灯带，自动匹配 0xFFF0/0xFFF3 或首个可写 GATT 特征
+ * 2. 内置 ELK-BLEDDM / ELK-BLEDOM 双兼容控制帧，同时开放 POST /ble/led (packets_hex) 供适配任意 BLE 灯带协议
  */
 class BleLedBridge(private val context: Context) : BleController {
     companion object {
@@ -110,13 +110,11 @@ class BleLedBridge(private val context: Context) : BleController {
                                     .put("cached_device", cachedDevice?.name ?: _state.value.boundName)
                                     .put("bound_address", _state.value.boundAddress)
                                     .toString()
+                                path.startsWith("/ble/state") -> buildStateJson()
+                                path.startsWith("/ble/scan") -> handleScanCommand(bodyStr)
+                                path.startsWith("/ble/bind") -> handleBindCommand(bodyStr)
+                                path.startsWith("/ble/ctrl") -> handleCtrlCommand(bodyStr)
                                 path.startsWith("/ble/led") -> handleLedCommand(bodyStr)
-                                path.startsWith("/speaker/status") -> LocalSpeakerVerifier.statusJson()
-                                path.startsWith("/speaker/enroll") -> {
-                                    val b64 = runCatching { JSONObject(bodyStr).optString("audio_b64", "") }.getOrDefault("")
-                                    LocalSpeakerVerifier.enrollWavBase64(b64)
-                                }
-                                path.startsWith("/speaker/clear") -> LocalSpeakerVerifier.clearTemplates()
                                 else -> JSONObject().put("ok", false).put("error", "not_found").toString()
                             }
                             val bytes = respJson.toByteArray(Charsets.UTF_8)
@@ -327,7 +325,72 @@ class BleLedBridge(private val context: Context) : BleController {
     private fun isLedName(name: String?): Boolean {
         val n = (name ?: "").uppercase()
         return n.contains("ELK") || n.contains("BLEDOM") || n.contains("MELK") ||
-            n.contains("LOTUS") || n.contains("LED") || n.contains("TRIONES")
+            n.contains("LOTUS") || n.contains("LED") || n.contains("TRIONES") ||
+            n.contains("LEDNET") || n.contains("MAGIC") || n.contains("STRIP") ||
+            n.contains("RGB") || n.contains("SP110") || n.contains("HAPPY") ||
+            n.contains("LAMP") || n.contains("LIGHT")
+    }
+
+    private fun buildStateJson(): String {
+        val st = _state.value
+        val arr = JSONArray()
+        st.discovered.forEach { d ->
+            arr.put(
+                JSONObject()
+                    .put("address", d.address)
+                    .put("name", d.name)
+                    .put("rssi", d.rssi)
+                    .put("is_led_likely", d.isLedLikely)
+            )
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("running", st.running)
+            .put("bound_address", st.boundAddress)
+            .put("bound_name", st.boundName)
+            .put("last_result", st.lastResult)
+            .put("scanning", st.scanning)
+            .put("discovered", arr)
+            .toString()
+    }
+
+    private fun handleScanCommand(bodyStr: String): String {
+        val j = runCatching { JSONObject(bodyStr) }.getOrElse { JSONObject() }
+        val timeoutMs = j.optLong("timeout_ms", 3500L)
+        scanNearby(timeoutMs)
+        return JSONObject().put("ok", true).put("scanning", true).toString()
+    }
+
+    private fun handleBindCommand(bodyStr: String): String {
+        val j = runCatching { JSONObject(bodyStr) }.getOrElse { JSONObject() }
+        val addr = j.optString("address", "")
+        val name = j.optString("name", "")
+        if (addr.isBlank()) {
+            return JSONObject().put("ok", false).put("error", "empty_address").toString()
+        }
+        bindDevice(addr, name)
+        return JSONObject().put("ok", true).toString()
+    }
+
+    private fun handleCtrlCommand(bodyStr: String): String {
+        val j = runCatching { JSONObject(bodyStr) }.getOrElse { JSONObject() }
+        val power = if (j.has("power") && !j.isNull("power")) j.optBoolean("power") else null
+        val brightness = if (j.has("brightness") && !j.isNull("brightness")) j.optInt("brightness") else null
+        val modeCode = if (j.has("mode_code") && !j.isNull("mode_code")) j.optInt("mode_code") else null
+        val rgb = j.optJSONArray("rgb")?.takeIf { it.length() >= 3 }?.let {
+            Triple(it.optInt(0), it.optInt(1), it.optInt(2))
+        }
+        val packets = buildElkPackets(power = power, rgb = rgb, brightness = brightness, modeCode = modeCode)
+        if (packets.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "无有效蓝牙指令帧").toString()
+        }
+        val (ok, detail) = sendRawPackets(packets)
+        _state.value = _state.value.copy(lastResult = detail)
+        return if (ok) {
+            JSONObject().put("ok", true).put("detail", detail).toString()
+        } else {
+            JSONObject().put("ok", false).put("error", detail).toString()
+        }
     }
 
     private fun handleLedCommand(bodyStr: String): String {

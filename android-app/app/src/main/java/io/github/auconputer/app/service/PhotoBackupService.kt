@@ -129,7 +129,7 @@ class PhotoBackupService : Service() {
                 ServiceCompat.startForeground(
                     this,
                     NOTIF_ID,
-                    buildNotif("📸 正在扫描手机相册...", "准备增量同步至格拉默终端", 0, true),
+                    buildNotif("📸 正在扫描手机相册...", "准备增量同步至my_au_nas", 0, true),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 )
                 if (backupJob?.isActive == true) return START_NOT_STICKY
@@ -301,7 +301,7 @@ class PhotoBackupService : Service() {
         _state.value = PhotoBackupState(running = false, summary = msg)
         getSystemService(NotificationManager::class.java).notify(
             NOTIF_ID,
-            buildNotif("格拉默终端 · 相册备份", msg, 100, false)
+            buildNotif("my_au_nas · 相册备份", msg, 100, false)
         )
         stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()

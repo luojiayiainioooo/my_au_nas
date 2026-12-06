@@ -67,6 +67,7 @@ fun OfflineDownloadDialog(
     var targetDir by remember { mutableStateOf(defaultTargetDir) }
     var tasks by remember { mutableStateOf<List<OfflineTaskItem>>(emptyList()) }
     var aria2Ready by remember { mutableStateOf(false) }
+    var ytdlpReady by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
 
@@ -79,6 +80,7 @@ fun OfflineDownloadDialog(
         hubClient.listOfflineTasks(ep.host, config.hubPort, config.hubToken)
             .onSuccess {
                 aria2Ready = it.aria2Available
+                ytdlpReady = it.ytdlpAvailable
                 tasks = it.tasks
                 errorMsg = null
             }
@@ -100,7 +102,11 @@ fun OfflineDownloadDialog(
             Column {
                 Text("云端离线下载（24h 后台代下）", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text(
-                    text = if (aria2Ready) "引擎：Aria2 已就绪（支持直链 + 磁力 Magnet）" else "引擎：HTTP 直链离线下载",
+                    text = when {
+                        aria2Ready && ytdlpReady -> "引擎：Aria2 + yt-dlp 已就绪（直链 / 磁力 / B站·YouTube·抖音视频）"
+                        aria2Ready -> "引擎：Aria2 已就绪（支持直链 + 磁力 Magnet）"
+                        else -> "引擎：HTTP 直链离线下载"
+                    },
                     color = LiquidPalette.FireflyTeal,
                     fontSize = 11.sp
                 )
@@ -111,7 +117,7 @@ fun OfflineDownloadDialog(
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    placeholder = { Text("粘贴 HTTP/HTTPS 或 magnet:? 链接", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
+                    placeholder = { Text("粘贴直链、magnet:? 或 B站/YouTube/抖音分享链接", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
                     maxLines = 3,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(

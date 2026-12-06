@@ -53,9 +53,9 @@ import androidx.compose.ui.unit.sp
 import io.github.auconputer.app.data.BatteryPolicyResult
 import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.ServerConfig
+import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
-import io.github.auconputer.app.service.BleLedBridge
-import io.github.auconputer.app.service.FireflyWakeService
+import io.github.auconputer.app.service.BleBridgeClient
 import io.github.auconputer.app.service.PowerActionService
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
@@ -76,7 +76,7 @@ private val HUB_LED_PRESETS = listOf(
 )
 
 /**
- * 服务端专属中枢看板（专供家里常驻主机：OPPO Find N 或任意旧安卓机）
+ * 服务端专属中枢看板（专供家里常驻主机：闲置安卓主机 或任意旧安卓机）
  * - 本地固定直连 127.0.0.1:5245，免去局域网配置烦恼
  * - 内置本地 BLE 蓝牙设备扫描/绑定/直控灯带面板
  * - 内置可选 Root 充电保护面板（有 Root 就生效、无 Root 自动降级隐藏控制）
@@ -89,12 +89,13 @@ fun HubDashboardScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hubClient = remember { HomeHubClient() }
-    val bleBridge = remember { BleLedBridge.getInstance(context) }
+    val bleBridge = remember { BleBridgeClient.getInstance(context) }
     val bleState by bleBridge.state.collectAsState()
-    val wakeState by FireflyWakeService.state.collectAsState()
 
     var status by remember { mutableStateOf<TerminalStatus?>(null) }
     var batteryPolicy by remember { mutableStateOf<BatteryPolicyResult?>(null) }
+    var suiteStatus by remember { mutableStateOf<SuiteStatusResult?>(null) }
+    var togglingSuiteId by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var savingPolicy by remember { mutableStateOf(false) }
     var editMinCap by remember { mutableIntStateOf(45) }
@@ -116,6 +117,10 @@ fun HubDashboardScreen(
             editMinCap = pol.minCap
             editMaxCap = pol.maxCap
         }
+        hubClient.fetchSuiteStatus(localHost, config.hubPort, config.hubToken).onSuccess {
+            suiteStatus = it
+        }
+        bleBridge.refreshState()
         loading = false
     }
 
@@ -144,13 +149,13 @@ fun HubDashboardScreen(
         ) {
             Column {
                 Text(
-                    text = "格拉默 · 中枢服务端",
+                    text = "my_au_nas · Hub",
                     color = LiquidPalette.TextPrimary,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "本机 127.0.0.1:${config.hubPort} · 家庭语音与蓝牙桥接中枢",
+                    text = "本机 127.0.0.1:${config.hubPort} · 家庭轻 NAS 与蓝牙灯带中枢",
                     color = LiquidPalette.TextSecondary,
                     fontSize = 12.sp
                 )
@@ -199,10 +204,6 @@ fun HubDashboardScreen(
                 HubStatusPill(
                     text = "BLE 桥接 ${if (bleState.running) ":5248" else "停止"}",
                     dotColor = if (bleState.running) LiquidPalette.SkyCyan else LiquidPalette.DangerCoral
-                )
-                HubStatusPill(
-                    text = "远场唤醒 ${if (wakeState.running) "运行中" else "未开"}",
-                    dotColor = if (wakeState.running) LiquidPalette.FireflyTeal else LiquidPalette.TextMuted
                 )
             }
             if (st != null) {
@@ -547,6 +548,74 @@ fun HubDashboardScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(label, color = LiquidPalette.TextPrimary, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. 家庭微服套件总控（Rust 原生托管：AdGuard / Navidrome / Memos / Syncthing / MQTT）
+        val suite = suiteStatus
+        if (suite != null && suite.items.isNotEmpty()) {
+            LiquidGlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("家庭微服套件（Rust 托管）", color = LiquidPalette.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "套件合计内存 ${suite.totalRssMb} MB · yt-dlp ${if (suite.ytdlpAvailable) "已就绪" else "未装"}",
+                            color = LiquidPalette.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    suite.items.forEach { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${item.name}  :${item.port}",
+                                    color = LiquidPalette.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    "${if (item.running) "运行中 · ${item.rssMb} MB" else if (item.installed) "已停止" else "未安装"} · ${item.desc}",
+                                    color = if (item.running) LiquidPalette.FireflyEmerald else LiquidPalette.TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = item.enabled,
+                                enabled = item.installed && togglingSuiteId == null,
+                                onCheckedChange = { want ->
+                                    togglingSuiteId = item.id
+                                    scope.launch {
+                                        hubClient.toggleSuiteService(localHost, config.hubPort, config.hubToken, item.id, want)
+                                            .onSuccess {
+                                                Toast.makeText(context, "${item.name} 已${if (want) "启动" else "停止"}", Toast.LENGTH_SHORT).show()
+                                                refreshAll()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, "操作失败：${err.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        togglingSuiteId = null
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = LiquidPalette.FireflyTeal)
+                            )
                         }
                     }
                 }

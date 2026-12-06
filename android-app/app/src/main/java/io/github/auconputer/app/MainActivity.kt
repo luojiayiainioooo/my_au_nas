@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Router
@@ -47,8 +46,6 @@ import io.github.auconputer.app.ui.glass.DockTabItem
 import io.github.auconputer.app.ui.glass.LiquidGlassDock
 import io.github.auconputer.app.ui.glass.MyAuConputerTheme
 import io.github.auconputer.app.ui.screens.DashboardScreen
-import io.github.auconputer.app.ui.screens.FilesScreen
-import io.github.auconputer.app.ui.screens.FireflyAssistantScreen
 import io.github.auconputer.app.ui.screens.NasDirectoryPickerDialog
 import io.github.auconputer.app.ui.screens.SettingsScreen
 import kotlinx.coroutines.Dispatchers
@@ -109,7 +106,7 @@ class MainActivity : ComponentActivity() {
                 var tunnelRefreshTick by remember { mutableIntStateOf(0) }
                 val scope = rememberCoroutineScope()
 
-                val maxTabIdx = if (BuildConfig.IS_HUB_EDITION) 2 else 3
+                val maxTabIdx = if (BuildConfig.IS_HUB_EDITION) 1 else 2
                 androidx.compose.runtime.LaunchedEffect(reqTab) {
                     reqTab?.let { target ->
                         selectedTab = target.coerceIn(0, maxTabIdx)
@@ -131,14 +128,12 @@ class MainActivity : ComponentActivity() {
                     if (BuildConfig.IS_HUB_EDITION) {
                         listOf(
                             DockTabItem("中枢", Icons.Rounded.Router),
-                            DockTabItem("流萤", Icons.Rounded.AutoAwesome),
                             DockTabItem("配置", Icons.Rounded.Settings)
                         )
                     } else {
                         listOf(
                             DockTabItem("终端", Icons.Rounded.Home),
                             DockTabItem("网盘", Icons.Rounded.Folder),
-                            DockTabItem("流萤", Icons.Rounded.AutoAwesome),
                             DockTabItem("设置", Icons.Rounded.Settings)
                         )
                     }
@@ -163,16 +158,9 @@ class MainActivity : ComponentActivity() {
                                 when (selectedTab) {
                                     0 -> EditionRuntime.RenderHubHomeScreen(
                                         config = config,
-                                        onOpenSettings = { selectedTab = 2 }
+                                        onOpenSettings = { selectedTab = 1 }
                                     )
                                     1 -> {
-                                        BackHandler(enabled = true) { selectedTab = 0 }
-                                        FireflyAssistantScreen(
-                                            config = config,
-                                            onSaveConfig = { updated -> scope.launch { configStore.save(updated) } }
-                                        )
-                                    }
-                                    2 -> {
                                         BackHandler(enabled = true) { selectedTab = 0 }
                                         EditionRuntime.RenderHubSettingsScreen(
                                             config = config,
@@ -184,25 +172,17 @@ class MainActivity : ComponentActivity() {
                                 when (selectedTab) {
                                     0 -> DashboardScreen(
                                         config = config,
-                                        onOpenSettings = { selectedTab = 3 },
+                                        onOpenSettings = { selectedTab = 2 },
                                         onOpenFiles = { selectedTab = 1 },
                                         onUpdatePcName = { newName ->
                                             scope.launch { configStore.save(config.copy(pcName = newName)) }
                                         }
                                     )
-                                    1 -> FilesScreen(
+                                    1 -> EditionRuntime.RenderClientFilesScreen(
                                         config = config,
                                         onBackToHome = { selectedTab = 0 }
                                     )
                                     2 -> {
-                                        BackHandler(enabled = true) { selectedTab = 0 }
-                                        FireflyAssistantScreen(
-                                            config = config,
-                                            onSaveConfig = { updated -> scope.launch { configStore.save(updated) } },
-                                            externalRefreshKey = tunnelRefreshTick
-                                        )
-                                    }
-                                    3 -> {
                                         BackHandler(enabled = true) { selectedTab = 0 }
                                         SettingsScreen(
                                             config = config,

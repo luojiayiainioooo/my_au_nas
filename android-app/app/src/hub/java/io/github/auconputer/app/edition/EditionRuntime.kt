@@ -3,27 +3,24 @@ package io.github.auconputer.app.edition
 import android.content.Context
 import androidx.compose.runtime.Composable
 import io.github.auconputer.app.data.ServerConfig
-import io.github.auconputer.app.service.BleLedBridge
+import io.github.auconputer.app.service.BleBridgeClient
 import io.github.auconputer.app.ui.screens.HubDashboardScreen
 import io.github.auconputer.app.ui.screens.HubSettingsScreen
-import io.github.auconputer.app.voice.LocalSpeakerVerifier
-import io.github.auconputer.app.voice.SherpaOnnxAsrEngine
 
 /**
- * 服务端 (hub) 编译期运行时绑定：挂载端侧流式 ASR + 3D-Speaker 声纹锁 + BLE 蓝牙控制与精简中枢看板
+ * 服务端 (hub) 编译期运行时绑定：极简 NAS + 独立 :ble 蓝牙控制与中枢看板
  */
 object EditionRuntime {
     const val isHub: Boolean = true
 
-    fun getBleController(context: Context): BleController? = BleLedBridge.getInstance(context)
-
-    fun getLocalAsrEngine(): LocalAsrEngine = SherpaOnnxAsrEngine
-
-    fun getLocalSpeakerLock(): LocalSpeakerLock? = LocalSpeakerVerifier
+    fun getBleController(context: Context): BleController? = BleBridgeClient.getInstance(context)
 
     fun getTailscaleController(): TailscaleController? = null
 
-    fun getContinuousCallController(): ContinuousCallController? = null
+    @Composable
+    fun RenderClientFilesScreen(config: ServerConfig, onBackToHome: () -> Unit) {
+        // 服务端不集成客户端网盘浏览器与图库/播放器重依赖
+    }
 
     @Composable
     fun RenderHubHomeScreen(config: ServerConfig, onOpenSettings: () -> Unit) {

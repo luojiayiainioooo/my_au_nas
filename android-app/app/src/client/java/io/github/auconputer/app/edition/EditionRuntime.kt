@@ -6,24 +6,22 @@ import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.network.TailscaleAutoManager
 import io.github.auconputer.app.ui.screens.ClientOutdoorTailscaleBanner
 import io.github.auconputer.app.ui.screens.ClientTailscaleSettingsCard
-import io.github.auconputer.app.voice.ContinuousVoiceController
-import io.github.auconputer.app.voice.SherpaOnnxAsrEngine
+import io.github.auconputer.app.ui.screens.FilesScreen
 
 /**
- * 客户使用端 (client) 编译期运行时绑定：挂载端侧离线 Sherpa-ONNX、实时连续对话与户外自动 Tailscale
+ * 客户使用端 (client) 编译期运行时绑定：极轻 NAS 网盘 + 远程开机 + 户外自动 Tailscale
  */
 object EditionRuntime {
     const val isHub: Boolean = false
 
     fun getBleController(context: Context): BleController? = null
 
-    fun getLocalAsrEngine(): LocalAsrEngine = SherpaOnnxAsrEngine
-
-    fun getLocalSpeakerLock(): LocalSpeakerLock? = null
-
     fun getTailscaleController(): TailscaleController? = TailscaleAutoManager
 
-    fun getContinuousCallController(): ContinuousCallController? = ContinuousVoiceController
+    @Composable
+    fun RenderClientFilesScreen(config: ServerConfig, onBackToHome: () -> Unit) {
+        FilesScreen(config = config, onBackToHome = onBackToHome)
+    }
 
     @Composable
     fun RenderHubHomeScreen(config: ServerConfig, onOpenSettings: () -> Unit) {

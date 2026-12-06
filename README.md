@@ -5,19 +5,19 @@
 <h1 align="center">my_au_nas</h1>
 
 <p align="center">
-  <b>无需 Root · 一行命令把闲置安卓手机变成 24×7 家庭轻 NAS + 端侧离线 AI 语音中枢 + 电脑远程电源闭环</b><br/>
-  Android 12–17 双端独立架构（中枢服务端 `Hub` / 随身客户端 `Client`）· 端侧 Sherpa-ONNX 语音识别 + 3D-Speaker 本人声纹锁 · 户外自动 Tailscale · Windows 自动挂载 Z 盘
+  <b>把闲置安卓手机变成 24×7 极简纯 Rust 家庭微服 · 轻 NAS + 全屋去广告 DNS + 电脑远程电源 + 通用蓝牙灯带中枢</b><br/>
+  零常驻 Python · 纯静态 `aarch64` Rust 中枢 (~2 MB RSS) · Android 12–17 双端独立架构（`Hub` 2.91 MB / `Client` 5.16 MB）· 户外自动 Tailscale · Windows 自动挂载 Z 盘
 </p>
 
 <p align="center">
   <a href="https://github.com/luojiayiainioooo/my_au_nas/releases"><img src="https://img.shields.io/github/v/release/luojiayiainioooo/my_au_nas?style=flat-square&color=38bdf8" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/Server-Pure%20Static%20Rust-f97316?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust Server" />
   <img src="https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
-  <img src="https://img.shields.io/badge/Server-No%20Root%20Required-10b981?style=flat-square" alt="No Root Required" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/luojiayiainioooo/my_au_nas?style=flat-square&color=6366f1" alt="License GPL-3.0" /></a>
 </p>
 
 <p align="center">
-  <b>简体中文</b> | <a href="./README_EN.md">English</a>
+  <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./CHANGELOG.md">更新日志 (CHANGELOG)</a>
 </p>
 
 <p align="center">
@@ -26,57 +26,52 @@
 
 ---
 
-## v2.1.0 全新双端架构与端侧语音中枢
+## v2.4.0 重大架构演进：为什么移除语音助手与常驻 Python？
 
-自 `v2.1.0` 起，Android 工程通过 Gradle `productFlavors` 拆分为两个职责纯净、独立分包的发行版：
+自 `v2.4.0` 起，项目正式确立为**极致轻量、零冗余的 24×7 家庭微服终极架构**，做出了两项核心减法与重构：
 
-| 版本 | 安装包名 | 适用设备 | 核心专属能力 |
-| :--- | :--- | :--- | :--- |
-| **中枢服务端 (`hub`)** | `io.github.auconputer.hub` | 24×7 留家闲置安卓机 | **端侧离线流式 ASR (`zh-14M int8`) + 3D-Speaker 512 维本人声纹锁**（电脑彻底关机仍 24×7 远场秒响应、防旁人/视频外放误触）、本机 BLE 蓝牙灯带扫描/绑定/调色、可选 Root 动态充电保护档位与熄屏唤醒直跳、PC 离线自动降级本机中文 TTS 朗读 |
-| **随身客户端 (`client`)** | `io.github.auconputer.app` | 日常随身主力机 | 内嵌端侧离线流式中文 ASR + **免提实时连续语音对话**（0ms 实时字幕 / 蓝牙耳机 / 点击打断 / 「退下」静默挂断）、**户外无 Wi-Fi 自动拉起 Tailscale VPN**（免定位权限 + 可选后台守护，回家自动切回局域网）、居家自动避让中枢防双机抢答、零蓝牙扫描/悬浮窗冗余权限 |
+### 1. 为什么彻底删除语音助手与 PC 语音引擎？
+- **回归高频核心刚需**：闲置手机作为家庭微服，真正每天 24×7 高频使用的是「NAS 网盘、全屋/外出 DNS 去广告、远程唤醒/睡眠电脑、离线视频/磁力下载与蓝牙灯带控制」，语音对话属于重资源、低频附加功能。
+- **彻底归零 PC 与手机开销**：移除 `Sherpa-ONNX` / `3D-Speaker` 端侧模型与 `pc-voice-engine/` 后：
+  - **Windows PC 彻底回归 0 常驻进程 / 0 内存 / 0 显存**；
+  - **Android 安装包体积暴瘦 94%+**：Hub 服务端从 `79.4 MB` 降至 **`2.91 MB`**，Client 客户端从 `56.9 MB` 降至 **`5.16 MB`**；
+  - **彻底移除 `RECORD_AUDIO` 与后台麦克风常驻权限**，更省电、也更保护家庭隐私。
+- **保留历史版本**：如果你仍需要旧版端侧离线语音识别与 3D-Speaker 声纹锁，可随时在 [Releases (`v2.1.0`)](https://github.com/luojiayiainioooo/my_au_nas/releases/tag/v2.1.0) 获取完整代码与安装包。
 
-> **可选 PC 语音加速引擎 (`pc-voice-engine/`)**：极轻量无黑框 Rust 网关（`#![windows_subsystem = "windows"]`，常驻仅 ~6 MB 内存 / 0 显存）+ 按需拉起 RTX CUDA/FP16 流式 TTS（空闲 **3 分钟自动退出清零内存/显存**，玩 3A 游戏自动零显存避让）。即使不部署或电脑关机，手机中枢照常独立运行。
+### 2. 为什么移除常驻 Python，全面改用纯静态 Rust？
+- **2 MB 级极致常驻**：`server/hub-rs/` 编译为单一静态 `aarch64-unknown-linux-musl` 二进制，实测常驻内存仅 **`~2.0 MB` RSS**，旧手机后台 **0 常驻 Python 进程**。
+- **纯 Rust 进程内缩略图引擎**：常规照片（JPG / PNG / WebP / GIF）不再反复 fork 外部 `ffmpeg` 进程，直接通过纯 Rust `image` 库毫秒级生成缩略图并带 **150 MB 自动 LRU 磁盘缓存淘汰**（仅视频与 HEIC 兜底走 `ffmpeg`）。
+- **原生 Go 微服内存封顶**：为托管的 **AdGuard Home**（`GOGC=40 GOMEMLIMIT=64MiB` + 自动注入 Termux CA 证书）与 **OpenList**（`GOGC=40 GOMEMLIMIT=40MiB`）注入内存软上限，防止 Go 堆翻倍飙高。
+
+---
+
+## 双端独立架构与真机实测表现（`v2.4.0`）
+
+| 发行版 | 包名 | 安装包体积 | 适用设备 | 核心能力与内存实测 |
+| :--- | :--- | :--- | :--- | :--- |
+| **中枢服务端 (`hub`)** | `io.github.auconputer.hub` | **`2.91 MB`** | 24×7 留家闲置安卓机 | 独立无 UI 蓝牙进程 **`android:process=":ble"`**（实测仅 **`7.7 MB` 真实物理内存 PSS、`0 KB` Graphics**），划掉主界面即释放 Compose 渲染管线；编译期彻底剥离 `coil` 与 `media3`；本机服务健康监控、AdGuard/MQTT 开关、通用 BLE 灯带扫描绑定、可选 Root 45%–60% 动态停充保护 |
+| **随身客户端 (`client`)** | `io.github.auconputer.app` | **`5.16 MB`** | 日常随身手机 / 平板 | 完整液态玻璃轻 NAS、Coil **10% 内存缓存限额 + 网格 `RGB_565` 小尺寸解码**、ExoPlayer **24 MB 缓冲上限 + 空闲自动释放**、HyperOS 超级岛后台播放、远程开关电脑、`yt-dlp`+`aria2` 离线下载、户外自动拉起 Tailscale VPN、家庭服务生态快捷入口 |
 
 ---
 
 ## 核心特性
 
-### 1. 手机原生客户端（`android-app/` · Android 12–17）
-- **iOS 液态玻璃质感界面**：极光网格背景、半透明毛玻璃卡片与悬浮 Dock，零硬编码私人凭据，支持手动配置或**一键粘贴 JSON 导入**。
-- **自定义电脑名称 & 终端名称**：主界面点击铅笔图标或设置页即可**随时自定义电脑显示名称**（如「主力游戏本」「书房工作站」）与终端名称，并支持从本机已安装应用中**可视化自选远控 App**（网易 UU 远程、ToDesk、向日葵、Moonlight、Parsec、RustDesk 等），电脑唤醒就绪后自动拉起。
-- **电脑远程电源闭环控制**：一键唤醒（WoL）/ 一键睡眠（S3 Standby），通过 SSE 事件流实时监测网卡上线/下线状态。
-- **双网自动择优 & 隐私保护**：同时配置家庭局域网 IP 与 Tailscale 远程 IP，自动测速优选直连或加密穿透；主界面与测速结果全程**隐藏具体 IP 地址**，设置页默认小眼睛掩码保护；内置 **Android 17 局域网权限（`ACCESS_LOCAL_NETWORK`）自检与一键引导**。
-- **传输性能深度优化**：
-  - **双网智能路由满速直连**：在家自动走局域网直连跑满内网带宽，外出无感切换 Tailscale 加密通道；
-  - **64 KB 流式直传引擎**：基于 OkHttp 自定义流式 `RequestBody` 直接对接 OpenList `/api/fs/put`（`As-Task: false` 同步落盘），无需将大文件整包加载进内存，彻底杜绝 OOM，大体积视频与安装包持续高速稳定传输；
-  - **独立前台常驻服务 + 实时吞吐监控**：`TransferService` 独立前台服务保障锁屏与切后台不断传，内置 350ms 节流刷新，实时计算吞吐速率（MB/s）与预计剩余时间（ETA）；外部 App 分享上传采用私有缓存中转防 URI 权限失效，传完自动清理；
-  - **服务端 FFmpeg 缩略图磁盘缓存**：图片与视频缩略图在服务端首次生成后落盘缓存，二次加载毫秒级响应，大幅减少手机端流量与解码耗时。
-- **完整家用 NAS 文件管理**：
-  - 浏览、新建文件夹、重命名、长按/一键**多选**、**批量下载（含文件夹递归保留子目录）**、**复制 / 剪切 / 粘贴 / 移动**、批量转发给其他 App；
-  - **文件夹 / 文件属性统计**：服务端本地毫秒统计（支持旧版自动降级），一目了然查看总占用大小、子目录/文件总数、**图片多少张 / 视频多少个**、音频/文档/压缩包分类占比及主要格式（兼容 `.cr2`/`.nef`/`.arw` 等相机 RAW）；
-  - **防误退手势导航**：在网盘页面右滑返回时逐级退出多选 / 搜索 / 回收站 / 返回上级目录，根目录回到主控页，彻底告别右滑直接退出 App；
-  - 开放系统分享入口（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）与外部自动化 Intent，可在微信、相册、浏览器里直接「分享 → `my_au_nas`」后台上传至 NAS；
-  - **回收站（`/.Trash`）防误删保护**：删除先移入回收站，支持一键还原到原目录或清空；
-  - **全盘秒级搜索 + 排序 + 类型筛选**（图片/视频/音频/文档）；
-  - **服务端在线解压 / 压缩（ZIP / TAR / TGZ）**：直接在服务端完成，不耗手机流量。
-- **相册、缩略图与文档阅读**：
-  - **图片 & 视频缩略图 + 三视图切换**：列表视图、九宫格缩略图、按日期分组的**相册时间轴**；
-  - **手机相册自动增量备份（图片/视频分类）**：实时统计本机图片张数与视频个数，支持按**全部 / 仅图片 / 仅视频**筛选，默认按中文子目录 **`图片/年/月`** 与 **`视频/年/月`** 自动归档并签名去重，支持仅 Wi-Fi 开关；
-  - **原生内嵌阅读器**：内置高清 PDF 分页缩放阅读器、Word (`.docx`) / Excel (`.xlsx`) / PPT (`.pptx`) 离线原生解析阅读器、图片缩放与代码/Markdown 预览。
-- **影音流式播放 & HyperOS 超级岛**：
-  - 免下载流式播放音视频，支持**横竖屏自由切换**、横屏沉浸全屏、**左右手势滑动调节进度**、倍速（1.0x–2.0x）；
-  - **断点续播 + 同目录自动连播下一集**；
-  - 接入 Media3 `MediaStyle`，支持**小米 HyperOS 超级岛 / 锁屏媒体大卡片**（可任意拖动进度条、切上一集/下一集、暂停/播放/停止），长时间息屏后台播放不闪退。
-- **云端 24h 离线下载**：在 App 内提交 HTTP/HTTPS 直链或 `magnet:?` 磁力链接，由闲置手机服务端（Aria2）后台 24 小时代下。
+### 1. 纯 Rust 家庭微服中枢（`server/hub-rs/` · `:5245`）
+- **零常驻 Python**：集成了电脑 WoL 唤醒 / SSH 睡眠闭环（SSE 实时推流）、全盘高速搜索、目录分类统计、在线 ZIP/TAR 解压缩、纯 Rust 进程内缩略图与缓存自动淘汰。
+- **原生微服托管与离线下载**：
+  - **AdGuard Home（`:53` / `:3000`）**：全屋 Wi-Fi + 户外 Tailscale 去广告 DNS（自动注入 Termux CA 证书，实测稳定加载 ~29.5 万条中英文规则），支持路由器 DHCP 或单设备接入。
+  - **Mosquitto MQTT（`:1883`）**：仅占 `~8 MB` 内存，随时在 Hub 看板一键启停，预留智能家居消息总线。
+  - **`yt-dlp` + `aria2` 离线下载**：在客户端提交直链、磁力链接或主流视频站分享链接，后台挂机下载至 `/NAS/Inbox` 与 `/NAS/Inbox/Videos`。
 
-### 2. 闲置手机服务端（`server/` · **无需 Root**，一行命令全自动部署）
-- **全功能免 Root**：OpenList 网盘（`:5244`）、Home Hub 控制中枢（`:5245`，含 Token 鉴权、SSE 电源事件流、Aria2 离线下载、FFmpeg 缩略图磁盘缓存、服务端在线解压缩、全盘秒搜）、`Termux:Boot` 开机自启与 `termux-wake-lock` 保活**均无需 Root**。
-- **电池防鼓包保护（可选）**：
-  - 免 Root 手机：推荐开启系统自带「80% 充电保护」或配合智能定时插座；
-  - 已 Root 手机：可选用 `server/root/battery-guard.sh` 实现硬件级 45%–60% 自动停充与 41°C 过温保护。
+### 2. 通用 BLE 蓝牙灯带控制（支持用户自己的任意蓝牙灯带）
+- **零硬编码设备地址**：打开 Hub 中枢看板 → 点击 **「扫描附近蓝牙设备」** → 一键绑定你自己的 BLE 灯带（自动优先高亮 `ELK`/`BLEDOM`/`MELK`/`LOTUS`/`LED`/`TRIONES`/`LEDNET`/`MAGIC`/`STRIP`/`RGB` 等常见灯带）。
+- **自动 GATT 特征适配 & 自定义协议扩展**：自动匹配 `0000fff0`/`0000fff3` 或回退发现首个可写 GATT 特征；内置 `ELK-BLEDDM` / `ELK-BLEDOM` 双兼容开/关/调色/调亮/模式控制帧，同时保留本机 `POST http://127.0.0.1:5248/ble/led`（接收 `{"packets_hex": [...]}`），方便极客适配任何私有协议 BLE 灯带。
+- **独立无 UI 保活壳**：运行于 `io.github.auconputer.hub:ble` 独立进程，不加载任何 UI 渲染管线（`7.7 MB` PSS），关闭主界面后 `:5248` 照常 24×7 响应。
 
-### 3. Windows PC 挂载工具（`pc-tools/`）
-- 基于 `rclone` + `WinFsp` 通过 SFTP 将手机 NAS 挂载为 Windows 本地 `Z:` 盘，支持开机无感自动挂载。
+### 3. 客户端极速网盘与影音体验（`android-app/`）
+- **双网自动择优**：同时配置局域网与 Tailscale 地址自动测速优选，主界面隐藏真实 IP，支持 JSON 一键导入配置与 **Android 17 `ACCESS_LOCAL_NETWORK`** 自检。
+- **64 KB 流式直传 + 独立后台传输服务**：大文件不撑爆内存，支持系统「分享」入口直接上传至 NAS、回收站（`/.Trash`）防误删、三视图相册（列表 / 九宫格 / 时间轴）与增量相册备份。
+- **原生多格式预览 & 超级岛播放**：内嵌 PDF / `.docx` / `.xlsx` / `.pptx` / 代码 / 图片缩放阅读器；内置 ExoPlayer 支持横竖屏切换、手势快进、断点续播、自动连播与 **HyperOS 超级岛 / 锁屏进度条控制**。
 
 ---
 
@@ -84,59 +79,69 @@
 
 ```text
 my_au_nas/
-├── android-app/                  # Android 17 原生客户端源码 (Kotlin + Jetpack Compose + Media3)
+├── android-app/                  # Android 12-17 双端源码 (Kotlin + Jetpack Compose + Media3)
+│   └── app/src/
+│       ├── hub/                  # 服务端专属 (独立 :ble 进程 / 通用 BLE 控灯 / 中枢看板，零 Media3/Coil)
+│       ├── client/               # 客户端专属 (Coil RGB_565 限额 / ExoPlayer 超级岛 / 户外 Tailscale)
+│       └── main/                 # 双端共享基础层 (液态玻璃 UI / 配置 / 传输 / 电源控制)
 ├── server/
-│   ├── install-noroot.sh         # 【推荐】旧手机免 Root 一行命令全自动部署脚本
+│   ├── install-noroot.sh         # 旧手机 Termux 免 Root 一键部署脚本 (v2.4.0 纯 Rust 版)
+│   ├── hub-rs/                   # 纯静态 aarch64 Rust 控制中枢源码 (:5245)
 │   ├── termux/
-│   │   ├── home-hub.py           # 控制中枢 HTTP/SSE 服务 (:5245)
-│   │   ├── nas_ops.py            # 离线下载 (Aria2) + FFmpeg 缩略图 + 在线解压缩 + 全盘秒搜
-│   │   ├── pc-power-ctl.py       # 电脑 WoL 唤醒 / SSH 睡眠闭环控制器
-│   │   ├── nas-watchdog.sh       # 服务看门狗脚本
+│   │   ├── nas-watchdog.sh       # 统一看门狗脚本 (含 OpenList GOMEMLIMIT)
 │   │   └── nas.env.example       # 服务端环境变量模板
 │   └── root/
-│       └── battery-guard.sh      # 【可选·需Root】24×7 硬件级 45%–60% 停充守护脚本
-├── pc-voice-engine/              # 【可选】Windows PC 极轻无黑框 Rust 网关 + RTX CUDA/FP16 按需流式 TTS
-├── pc-tools/
-│   ├── mount-nas.ps1             # Windows 挂载 NAS 为 Z 盘脚本
-│   ├── unmount-nas.ps1           # Windows 卸载 Z 盘脚本
-│   └── config.example.env        # PC 挂载配置模板
-├── assets/
-│   ├── my_au_nas_icon.png        # 原创应用图标
-│   └── screenshots/              # 脱敏真机界面展示图
+│       └── battery-guard.sh      # 【可选·需Root】45%–60% 动态停充与 :ble 无 UI 自愈守护
+├── pc-tools/                     # Windows rclone + WinFsp 挂载 Z 盘脚本
 ├── .github/workflows/
-│   └── build-apk.yml             # GitHub Actions 自动构建与 Release 发布
-├── LICENSE                       # GNU GPL v3.0 License
+│   └── build-apk.yml             # 自动构建双端 APK + aarch64 Rust 中枢二进制并发布 Release
+├── CHANGELOG.md
+├── LICENSE                       # GNU GPL v3.0
 ├── README.md
 └── README_EN.md
 ```
 
 ---
 
-## 快速开始（全程免 Root）
+## 快速开始
 
-### 第一步：旧手机端一行命令全自动部署（约 1–2 分钟）
-1. 在闲置安卓手机上安装 **Termux**（建议从 F-Droid 或 GitHub Release 安装；如需异地访问再装一个 **Tailscale**）。
-2. 打开 Termux，粘贴以下一行命令并回车：
+### 第一步：闲置安卓手机服务端一键部署（免 Root，约 1–2 分钟）
+1. 在闲置手机安装 **Termux**（建议从 F-Droid / GitHub Release 获取；需异地访问再装 **Tailscale**）。
+2. 打开 Termux 运行：
    ```bash
    curl -fsSL https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/install-noroot.sh | bash
    ```
-3. 脚本会自动申请存储权限、安装依赖（Python / Aria2 / FFmpeg）、下载并挂载 OpenList、生成随机强密码与 Token、启动全部服务，并**在最后直接输出一段 JSON 配置**。
-4. *(保活建议)* 在旧手机系统设置中将 Termux 电池策略设为「无限制」并锁定后台；如安装了 `Termux:Boot`，手机重启后会自动拉起所有服务。
+3. 脚本会自动配置 OpenList（`:5244`）、下载预编译静态 Rust 中枢（`:5245`）、生成随机高强度 Token 与密码，并打印一段配置 JSON。
 
-### 第二步：主力手机 / 平板安装客户端
-1. 前往本仓库右侧 **[Releases](https://github.com/luojiayiainioooo/my_au_nas/releases)** 下载最新 APK 并安装（支持 Android 12–17）。
-2. 打开 App → 进入 **「设置」** 页 → 点击 **「粘贴导入」**（粘贴第一步脚本输出的 JSON），再点 **「测试连通」** 即可立即开始使用！
+### 第二步：安装双端 App
+前往 [GitHub Releases](https://github.com/luojiayiainioooo/my_au_nas/releases) 下载对应安装包：
+- **闲置服务器手机**：安装 `my_au_nas-hub-v2.4.0.apk`（`2.91 MB`），粘贴配置 JSON；如需控制蓝牙灯带，点一次「扫描附近设备」绑定你自己的灯带后即可划掉界面后台静默运行。
+- **日常随身手机 / 平板**：安装 `my_au_nas-client-v2.4.0.apk`（`5.16 MB`），打开 **设置 → 粘贴导入** 刚才生成的 JSON 即可秒连。
 
-### 第三步：从源码自行编译（可选）
-环境要求：JDK 21、Android SDK `platforms;android-37.0`、Gradle 9.5.0+。
-```bash
-cd android-app
-gradle assembleRelease
-```
+### 第三步（可选）：全屋与外出免广告 DNS
+- 若闲置手机已 Root，将 `AdGuardHome` 放入 `~/nas-service/suite/bin/AdGuardHome` 并在 Hub 看板一键开启，即监听 `:53` DNS 与 `:3000` 管理面板。
+- **局域网全屋免广告**：在路由器/光猫的 **LAN DHCP DNS** 填入闲置手机局域网 IP（若宽带开启了 IPv6，建议同步关闭路由器 IPv6 DNS 广播防止设备绕行），或直接在手机/平板 Wi-Fi 静态 DNS 中填入。
+- **出门 5G 也免广告**：在 Tailscale 后台 `DNS` → `Global Nameservers` 填入闲置手机的 Tailscale IP 并勾选 `Override local DNS`。
 
 ---
 
-## 安全与开源说明
-- 本仓库**不包含任何硬编码 IP、MAC 地址、密码、Token 或私钥**。
-- 所有个人凭据仅加密保存在用户设备本地（Android `DataStore` / 服务端 `~/nas-service/nas.env`）。
-- 基于 **GNU GPL v3.0 License** 开源，欢迎 Star、Fork 与 PR！
+## 自行编译
+
+### Android 双端 APK（JDK 21 + Android SDK API 37 + Gradle 9.5.0）
+```bash
+cd android-app
+gradle assembleHubRelease assembleClientRelease --no-daemon
+```
+
+### 纯静态 `aarch64` Rust 中枢（`server/hub-rs`）
+```bash
+cd server/hub-rs
+rustup target add aarch64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
+RUSTFLAGS="-C target-feature=+crt-static" \
+cargo build --release --target aarch64-unknown-linux-musl
+```
+
+## License
+
+[GNU General Public License v3.0](./LICENSE)

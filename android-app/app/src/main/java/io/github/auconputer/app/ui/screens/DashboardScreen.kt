@@ -1,8 +1,12 @@
 package io.github.auconputer.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -58,6 +63,7 @@ import io.github.auconputer.app.data.ResolvedEndpoint
 import io.github.auconputer.app.data.RouteType
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.SmartEndpointResolver
+import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.PowerActionService
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
@@ -82,6 +88,7 @@ fun DashboardScreen(
 
     var endpoint by remember { mutableStateOf(ResolvedEndpoint("", RouteType.NONE, -1)) }
     var status by remember { mutableStateOf<TerminalStatus?>(null) }
+    var suiteStatus by remember { mutableStateOf<SuiteStatusResult?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var showSleepConfirm by remember { mutableStateOf(false) }
@@ -107,6 +114,9 @@ fun DashboardScreen(
             errorMsg = null
         }.onFailure {
             errorMsg = it.message ?: "连接终端超时"
+        }
+        hubClient.fetchSuiteStatus(ep.host, config.hubPort, config.hubToken).onSuccess {
+            suiteStatus = it
         }
         loading = false
     }
@@ -447,6 +457,81 @@ fun DashboardScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ServicePill("OpenList :5244", svcs?.openlist5244 == true, Modifier.weight(1f))
                 ServicePill("Hub :5245", svcs?.homeHub5245 == true, Modifier.weight(1f))
+            }
+        }
+
+        // 家庭全能微服生态快捷卡（AdGuard 去广告 / Navidrome 无损音乐 / Memos 笔记 / Syncthing 同步）
+        val suite = suiteStatus
+        if (suite != null && suite.items.isNotEmpty()) {
+            LiquidGlassCard(contentPadding = 15.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("家庭全能服务生态", color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Rust 托管 · ${suite.totalRssMb.toInt()} MB",
+                        color = LiquidPalette.FireflyTeal,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    suite.items.forEach { item ->
+                        val canOpen = item.webPort > 0 && endpoint.host.isNotBlank()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(
+                                    1.dp,
+                                    if (item.running) Color(0x442DD4BF) else Color(0x28FFFFFF),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = canOpen) {
+                                    runCatching {
+                                        val url = "http://${endpoint.host}:${item.webPort}"
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }.onFailure {
+                                        Toast.makeText(context, "打开失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (item.running) LiquidPalette.FireflyEmerald else LiquidPalette.TextMuted)
+                                    )
+                                    Text(item.name, color = LiquidPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(":${item.port}", color = LiquidPalette.TextMuted, fontSize = 11.sp)
+                                }
+                                Text(item.desc, color = LiquidPalette.TextSecondary, fontSize = 11.sp)
+                            }
+                            if (canOpen) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "打开",
+                                    tint = if (item.running) LiquidPalette.FireflyTeal else LiquidPalette.TextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Text(
+                                    if (item.running) "运行中" else "已停",
+                                    color = if (item.running) LiquidPalette.FireflyEmerald else LiquidPalette.TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

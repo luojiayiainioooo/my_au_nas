@@ -2,6 +2,7 @@ package io.github.auconputer.app.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import kotlinx.coroutines.Dispatchers
@@ -126,8 +130,18 @@ fun ImagePreviewDialog(
                     },
                 contentAlignment = Alignment.Center
             ) {
+                val previewContext = LocalContext.current
+                val fullImageReq = remember(imageUrl) {
+                    ImageRequest.Builder(previewContext)
+                        .data(imageUrl)
+                        .size(2048, 2048)
+                        .precision(Precision.INEXACT)
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .allowRgb565(true)
+                        .build()
+                }
                 SubcomposeAsyncImage(
-                    model = imageUrl,
+                    model = fullImageReq,
                     contentDescription = fileName,
                     contentScale = ContentScale.Fit,
                     loading = { CircularProgressIndicator(color = LiquidPalette.FireflyTeal) },

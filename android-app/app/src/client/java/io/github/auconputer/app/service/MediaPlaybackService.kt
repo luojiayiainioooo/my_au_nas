@@ -22,6 +22,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -134,6 +135,7 @@ class MediaPlaybackService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var progressJob: Job? = null
+    private var idleReleaseJob: Job? = null
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -180,8 +182,20 @@ class MediaPlaybackService : Service() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                10_000, // minBufferMs
+                25_000, // maxBufferMs（防止高码率视频预缓冲暴涨占用 100+ MB）
+                1_500,  // bufferForPlaybackMs
+                3_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .setTargetBufferBytes(24 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -192,6 +206,7 @@ class MediaPlaybackService : Service() {
                 saveCurrentPosition()
                 syncStateFromPlayer(updateNotification = true)
                 updateWakeLock(isPlaying)
+                scheduleIdleReleaseIfNeeded(isPlaying = isPlaying, ended = player.playbackState == Player.STATE_ENDED)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -215,6 +230,7 @@ class MediaPlaybackService : Service() {
                         extrasStore.savePlaybackPosition(cur.remotePath, 0L, 10_000L)
                     }
                     updateWakeLock(false)
+                    scheduleIdleReleaseIfNeeded(isPlaying = false, ended = true)
                 }
                 syncStateFromPlayer(updateNotification = true)
             }
@@ -270,8 +286,8 @@ class MediaPlaybackService : Service() {
                     val meta = MediaMetadata.Builder()
                         .setTitle(q.title)
                         .setArtist(
-                            if (activeQueue.size > 1) "格拉默终端 · 第 ${i + 1}/${activeQueue.size} 集"
-                            else "格拉默终端 · 轻 NAS"
+                            if (activeQueue.size > 1) "my_au_nas · 第 ${i + 1}/${activeQueue.size} 集"
+                            else "my_au_nas · 轻 NAS"
                         )
                         .apply {
                             artworkBytes?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
@@ -424,9 +440,9 @@ class MediaPlaybackService : Service() {
         val hasQueue = st.queueSize > 1
 
         val subtitle = if (hasQueue) {
-            "格拉默终端 · 第 ${st.queueIndex + 1}/${st.queueSize} 集"
+            "my_au_nas · 第 ${st.queueIndex + 1}/${st.queueSize} 集"
         } else {
-            if (st.isVideo) "格拉默终端 · 视频后台播放" else "格拉默终端 · 音频后台播放"
+            if (st.isVideo) "my_au_nas · 视频后台播放" else "my_au_nas · 音频后台播放"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -434,7 +450,7 @@ class MediaPlaybackService : Service() {
                 if (st.isPlaying) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
             )
             .setLargeIcon(artworkBitmap)
-            .setContentTitle(st.title.ifBlank { "格拉默终端媒体" })
+            .setContentTitle(st.title.ifBlank { "my_au_nas媒体" })
             .setContentText(subtitle)
             .setOnlyAlertOnce(true)
             .setOngoing(st.isPlaying)
@@ -492,7 +508,21 @@ class MediaPlaybackService : Service() {
         }
     }
 
+    private fun scheduleIdleReleaseIfNeeded(isPlaying: Boolean, ended: Boolean) {
+        idleReleaseJob?.cancel()
+        if (isPlaying) return
+        val timeoutMs = if (ended) 30_000L else 5 * 60_000L
+        idleReleaseJob = scope.launch {
+            delay(timeoutMs)
+            val p = exoPlayer
+            if (p == null || !p.isPlaying) {
+                stopAndRelease()
+            }
+        }
+    }
+
     private fun stopAndRelease() {
+        idleReleaseJob?.cancel()
         progressJob?.cancel()
         updateWakeLock(false)
         exoPlayer?.stop()
@@ -506,6 +536,7 @@ class MediaPlaybackService : Service() {
 
     override fun onDestroy() {
         saveCurrentPosition()
+        idleReleaseJob?.cancel()
         progressJob?.cancel()
         scope.cancel()
         updateWakeLock(false)
@@ -514,6 +545,9 @@ class MediaPlaybackService : Service() {
         mediaSession = null
         exoPlayer?.release()
         exoPlayer = null
+        artworkBitmap?.recycle()
+        artworkBitmap = null
+        artworkBytes = null
         _uiState.value = MediaPlaybackUiState()
         super.onDestroy()
     }

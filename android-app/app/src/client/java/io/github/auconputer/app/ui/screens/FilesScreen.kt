@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -37,6 +38,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
 import java.net.URLEncoder
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -1642,8 +1646,17 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val (fallbackIcon, fallbackTint) = pickFileIcon(item)
+                                    val listThumbReq = remember(thumbUrl) {
+                                        ImageRequest.Builder(context)
+                                            .data(thumbUrl)
+                                            .size(128, 128)
+                                            .precision(Precision.INEXACT)
+                                            .bitmapConfig(Bitmap.Config.RGB_565)
+                                            .allowRgb565(true)
+                                            .build()
+                                    }
                                     SubcomposeAsyncImage(
-                                        model = thumbUrl,
+                                        model = listThumbReq,
                                         contentDescription = item.name,
                                         contentScale = ContentScale.Crop,
                                         loading = { Icon(fallbackIcon, contentDescription = null, tint = fallbackTint, modifier = Modifier.size(22.dp)) },
@@ -1728,9 +1741,19 @@ private fun GridMediaTile(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (thumbUrl.isNotBlank()) {
+                val tileContext = LocalContext.current
                 val (fallbackIcon, fallbackTint) = pickFileIcon(item)
+                val gridThumbReq = remember(thumbUrl) {
+                    ImageRequest.Builder(tileContext)
+                        .data(thumbUrl)
+                        .size(Size(320, 320))
+                        .precision(Precision.INEXACT)
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .allowRgb565(true)
+                        .build()
+                }
                 SubcomposeAsyncImage(
-                    model = thumbUrl,
+                    model = gridThumbReq,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     loading = {

@@ -191,7 +191,7 @@ class TransferService : Service() {
                 val remoteDir = intent.getStringExtra(EXTRA_REMOTE_DIR) ?: "/"
                 val uris = intent.getStringArrayListExtra(EXTRA_URIS)?.map { Uri.parse(it) }.orEmpty()
                 if (uris.isEmpty()) return START_NOT_STICKY
-                startForeground(NOTIF_ID, buildNotif("📤 准备后台上传...", "正在连接格拉默终端...", 0, true))
+                startForeground(NOTIF_ID, buildNotif("📤 准备后台上传...", "正在连接my_au_nas...", 0, true))
                 currentJob?.cancel()
                 currentJob = scope.launch { runUploadBatch(remoteDir, uris) }
             }
@@ -200,7 +200,7 @@ class TransferService : Service() {
                 val paths = intent.getStringArrayListExtra(EXTRA_CACHE_PATHS).orEmpty()
                 val names = intent.getStringArrayListExtra(EXTRA_CACHE_NAMES).orEmpty()
                 if (paths.isEmpty()) return START_NOT_STICKY
-                startForeground(NOTIF_ID, buildNotif("📤 准备上传共享文件...", "正在连接格拉默终端...", 0, true))
+                startForeground(NOTIF_ID, buildNotif("📤 准备上传共享文件...", "正在连接my_au_nas...", 0, true))
                 currentJob?.cancel()
                 currentJob = scope.launch {
                     val items = paths.mapIndexed { i, p -> p to (names.getOrNull(i) ?: File(p).name) }
@@ -568,7 +568,7 @@ class TransferService : Service() {
         )
         getSystemService(NotificationManager::class.java).notify(
             NOTIF_ID,
-            buildNotif("格拉默终端 · 传输通知", msg, 100, false)
+            buildNotif("my_au_nas · 传输通知", msg, 100, false)
         )
         stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()

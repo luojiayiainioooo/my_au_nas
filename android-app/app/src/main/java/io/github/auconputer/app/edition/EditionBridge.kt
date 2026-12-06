@@ -35,42 +35,6 @@ interface BleController {
     )
 }
 
-interface LocalAsrSession {
-    fun acceptPcm16(samples: ShortArray, count: Int)
-    fun getText(): String
-    fun isEndpoint(): Boolean
-    fun reset()
-    fun release()
-}
-
-data class SpeakerVerifyResult(
-    val ok: Boolean,
-    val score: Double,
-    val threshold: Double,
-    val enrolled: Boolean,
-    val mode: String
-)
-
-interface LocalSpeakerLock {
-    suspend fun ensureLoaded(context: Context): Result<Unit>
-    fun isReady(): Boolean
-    fun isEnrolled(): Boolean
-    fun templateCount(): Int
-    fun verifyPcm16(samples: ShortArray, count: Int, mode: String = "cmd"): SpeakerVerifyResult
-    fun enrollWavBase64(audioB64: String): String
-    fun clearTemplates(): String
-    fun statusJson(): String
-    fun reload(): Int
-}
-
-interface LocalAsrEngine {
-    val isAvailable: Boolean
-    val engineName: String
-    suspend fun ensureLoaded(context: Context): Result<Unit>
-    fun createSession(): LocalAsrSession?
-    fun release()
-}
-
 data class TailscaleNetState(
     val label: String = "网络检测中",
     val isOutdoor: Boolean = false,
@@ -93,35 +57,4 @@ interface TailscaleController {
     fun openTailscaleApp(context: Context): Boolean
     fun openTailscaleAppSettings(context: Context)
     fun syncBackgroundGuard(context: Context, enabled: Boolean)
-}
-
-enum class ContinuousCallPhase {
-    IDLE,
-    LOADING_MODEL,
-    LISTENING,
-    THINKING,
-    SPEAKING
-}
-
-data class ContinuousCallState(
-    val phase: ContinuousCallPhase = ContinuousCallPhase.IDLE,
-    val partialText: String = "",
-    val lastUserText: String = "",
-    val lastReplyText: String = "",
-    val routeBadge: String = "",
-    val pcVoiceOnline: Boolean = false,
-    val errorText: String = ""
-)
-
-interface ContinuousCallController {
-    val state: StateFlow<ContinuousCallState>
-    fun startCall(
-        context: Context,
-        config: ServerConfig,
-        offlineTtsEnabled: Boolean,
-        onHistoryUpdated: () -> Unit
-    )
-    fun setOfflineTtsEnabled(enabled: Boolean)
-    fun interruptSpeaking()
-    fun stopCall()
 }

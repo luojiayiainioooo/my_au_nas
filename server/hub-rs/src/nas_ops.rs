@@ -1,0 +1,1064 @@
+use chrono::{DateTime, Local, Utc};
+use flate2::read::GzDecoder;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tar::Archive;
+use tokio::sync::Semaphore;
+use walkdir::WalkDir;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::suite::{has_ytdlp, BIN_DIR, HOME_DIR};
+
+pub const NAS_ROOT: &str = "/storage/emulated/0/NAS";
+
+fn tasks_file() -> PathBuf {
+    PathBuf::from(HOME_DIR)
+        .join("nas-service")
+        .join("logs")
+        .join("offline_tasks.json")
+}
+
+fn thumb_cache_dir() -> PathBuf {
+    PathBuf::from(HOME_DIR)
+        .join("nas-service")
+        .join("thumb_cache")
+}
+
+fn aria2_bin() -> Option<PathBuf> {
+    let p = PathBuf::from(BIN_DIR).join("aria2c");
+    if p.is_file() { Some(p) } else { None }
+}
+
+fn ffmpeg_bin() -> Option<PathBuf> {
+    let p = PathBuf::from(BIN_DIR).join("ffmpeg");
+    if p.is_file() { Some(p) } else { None }
+}
+
+fn ytdlp_bin() -> Option<PathBuf> {
+    let p = PathBuf::from(BIN_DIR).join("yt-dlp");
+    if p.is_file() { Some(p) } else { None }
+}
+
+pub fn resolve_nas_path(rel_path: &str) -> Result<PathBuf, String> {
+    let root = fs::canonicalize(NAS_ROOT).unwrap_or_else(|_| PathBuf::from(NAS_ROOT));
+    let clean = rel_path.trim().replace('\\', "/");
+    let mut joined = root.clone();
+    for comp in Path::new(clean.trim_start_matches('/')).components() {
+        match comp {
+            Component::Normal(c) => joined.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if joined != root {
+                    joined.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    if joined != root && !joined.starts_with(&root) {
+        return Err("非法路径：越出 NAS 目录范围".to_string());
+    }
+    Ok(joined)
+}
+
+pub fn to_nas_rel(abs_path: &Path) -> String {
+    let root = fs::canonicalize(NAS_ROOT).unwrap_or_else(|_| PathBuf::from(NAS_ROOT));
+    let rel = abs_path
+        .strip_prefix(&root)
+        .or_else(|_| abs_path.strip_prefix(NAS_ROOT))
+        .unwrap_or(Path::new(""));
+    let s = rel.to_string_lossy().replace('\\', "/");
+    if s.is_empty() || s == "." {
+        "/".to_string()
+    } else {
+        format!("/{}", s.trim_start_matches('/'))
+    }
+}
+
+fn fmt_utc_iso(st: SystemTime) -> String {
+    let dt: DateTime<Utc> = st.into();
+    dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn fmt_local(st: SystemTime) -> String {
+    let dt: DateTime<Local> = st.into();
+    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+pub fn search_files(query: &str, base_dir: &str, limit: usize) -> Result<Vec<Value>, String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    let start = resolve_nas_path(base_dir)?;
+    let mut results = Vec::new();
+    let walker = WalkDir::new(&start).into_iter().filter_entry(|e| {
+        if e.depth() == 0 {
+            return true;
+        }
+        let name = e.file_name().to_string_lossy();
+        !name.starts_with('.')
+    });
+    for entry in walker.flatten() {
+        if entry.depth() == 0 {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.to_lowercase().contains(&q) {
+            continue;
+        }
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let is_dir = meta.is_dir();
+        let parent_rel = entry
+            .path()
+            .parent()
+            .map(to_nas_rel)
+            .unwrap_or_else(|| "/".to_string());
+        let full_rel = if parent_rel == "/" {
+            format!("/{name}")
+        } else {
+            format!("{parent_rel}/{name}")
+        };
+        let modified = meta
+            .modified()
+            .map(fmt_utc_iso)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+        results.push(json!({
+            "name": name,
+            "dir": parent_rel,
+            "path": full_rel,
+            "is_dir": is_dir,
+            "size": if is_dir { 0 } else { meta.len() },
+            "modified": modified
+        }));
+        if results.len() >= limit {
+            break;
+        }
+    }
+    Ok(results)
+}
+
+fn classify_ext(filename: &str) -> &'static str {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "heic" | "heif" | "avif" | "raw"
+        | "dng" | "svg" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" => "image",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "flv" | "wmv" | "ts" | "3gp" | "rmvb" => {
+            "video"
+        }
+        "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" | "wma" | "ape" => "audio",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv"
+        | "json" | "xml" | "epub" => "doc",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "apk" | "iso" => "archive",
+        _ => "other",
+    }
+}
+
+pub fn get_path_stats(rel_path: &str) -> Result<Value, String> {
+    let target = resolve_nas_path(if rel_path.is_empty() { "/" } else { rel_path })?;
+    let meta = fs::metadata(&target).map_err(|_| "路径不存在".to_string())?;
+    let norm_rel = to_nas_rel(&target);
+    let name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("NAS 根目录")
+        .to_string();
+    let modified = meta
+        .modified()
+        .map(fmt_local)
+        .unwrap_or_else(|_| "".to_string());
+
+    let mut cats: HashMap<&'static str, (u64, u64)> = HashMap::from([
+        ("image", (0, 0)),
+        ("video", (0, 0)),
+        ("audio", (0, 0)),
+        ("doc", (0, 0)),
+        ("archive", (0, 0)),
+        ("other", (0, 0)),
+    ]);
+
+    if meta.is_file() {
+        let cat = classify_ext(&name);
+        let sz = meta.len();
+        cats.insert(cat, (1, sz));
+        let ext = Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_else(|| "无扩展名".to_string());
+        return Ok(json!({
+            "ok": true,
+            "path": norm_rel,
+            "name": name,
+            "is_dir": false,
+            "total_size": sz,
+            "file_count": 1,
+            "dir_count": 0,
+            "modified": modified,
+            "categories": cats_to_json(&cats),
+            "top_exts": [{"ext": ext, "count": 1}]
+        }));
+    }
+
+    let mut total_size: u64 = 0;
+    let mut file_count: u64 = 0;
+    let mut dir_count: u64 = 0;
+    let mut ext_counts: HashMap<String, u64> = HashMap::new();
+    let skip_trash = norm_rel != "/.Trash";
+
+    let walker = WalkDir::new(&target).into_iter().filter_entry(|e| {
+        if e.depth() == 0 {
+            return true;
+        }
+        if skip_trash && e.file_type().is_dir() {
+            let n = e.file_name().to_string_lossy();
+            return n != ".Trash" && n != ".thumbnails";
+        }
+        true
+    });
+
+    for entry in walker.flatten() {
+        if entry.depth() == 0 {
+            continue;
+        }
+        if entry.file_type().is_dir() {
+            dir_count += 1;
+            continue;
+        }
+        let fn_str = entry.file_name().to_string_lossy();
+        if fn_str == ".nomedia" {
+            continue;
+        }
+        let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        file_count += 1;
+        total_size += sz;
+        let cat = classify_ext(&fn_str);
+        if let Some(c) = cats.get_mut(cat) {
+            c.0 += 1;
+            c.1 += sz;
+        }
+        let ext = Path::new(fn_str.as_ref())
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_else(|| "其他".to_string());
+        *ext_counts.entry(ext).or_insert(0) += 1;
+    }
+
+    let mut exts: Vec<(String, u64)> = ext_counts.into_iter().collect();
+    exts.sort_by(|a, b| b.1.cmp(&a.1));
+    let top_exts: Vec<Value> = exts
+        .into_iter()
+        .take(8)
+        .map(|(ext, count)| json!({"ext": ext, "count": count}))
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "path": norm_rel,
+        "name": name,
+        "is_dir": true,
+        "total_size": total_size,
+        "file_count": file_count,
+        "dir_count": dir_count,
+        "modified": modified,
+        "categories": cats_to_json(&cats),
+        "top_exts": top_exts
+    }))
+}
+
+fn cats_to_json(cats: &HashMap<&'static str, (u64, u64)>) -> Value {
+    let mut obj = serde_json::Map::new();
+    for (k, (cnt, sz)) in cats {
+        obj.insert((*k).to_string(), json!({"count": cnt, "size": sz}));
+    }
+    Value::Object(obj)
+}
+
+pub fn extract_archive(rel_path: &str, target_dir: &str) -> Result<Value, String> {
+    let src = resolve_nas_path(rel_path)?;
+    if !src.is_file() {
+        return Err("压缩包不存在".to_string());
+    }
+    let base_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive")
+        .to_string();
+    let lower = base_name.to_lowercase();
+
+    let out_root = if !target_dir.trim().is_empty() {
+        resolve_nas_path(target_dir)?
+    } else {
+        let mut stem = base_name.clone();
+        for suf in [".tar.gz", ".tgz", ".zip", ".tar"] {
+            if lower.ends_with(suf) {
+                stem = base_name[..base_name.len() - suf.len()].to_string();
+                break;
+            }
+        }
+        if stem.is_empty() {
+            stem = "extracted".to_string();
+        }
+        src.parent().unwrap_or(Path::new(NAS_ROOT)).join(stem)
+    };
+    fs::create_dir_all(&out_root).map_err(|e| e.to_string())?;
+
+    let mut count: u64 = 0;
+    if lower.ends_with(".zip") {
+        let f = File::open(&src).map_err(|e| e.to_string())?;
+        let mut archive = ZipArchive::new(f).map_err(|e| e.to_string())?;
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            let Some(enclosed) = file.enclosed_name() else { continue };
+            let name_s = enclosed.to_string_lossy();
+            if name_s.starts_with("__MACOSX/") {
+                continue;
+            }
+            let out_p = out_root.join(enclosed);
+            if file.is_dir() {
+                let _ = fs::create_dir_all(&out_p);
+            } else {
+                if let Some(par) = out_p.parent() {
+                    let _ = fs::create_dir_all(par);
+                }
+                let mut out_f = File::create(&out_p).map_err(|e| e.to_string())?;
+                io::copy(&mut file, &mut out_f).map_err(|e| e.to_string())?;
+                count += 1;
+            }
+        }
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let f = File::open(&src).map_err(|e| e.to_string())?;
+        let dec = GzDecoder::new(f);
+        let mut ar = Archive::new(dec);
+        for entry in ar.entries().map_err(|e| e.to_string())? {
+            let mut entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+            if path.components().any(|c| matches!(c, Component::ParentDir)) {
+                continue;
+            }
+            let dest = out_root.join(&path);
+            if let Some(par) = dest.parent() {
+                let _ = fs::create_dir_all(par);
+            }
+            if entry.unpack(&dest).is_ok() {
+                count += 1;
+            }
+        }
+    } else if lower.ends_with(".tar") {
+        let f = File::open(&src).map_err(|e| e.to_string())?;
+        let mut ar = Archive::new(f);
+        for entry in ar.entries().map_err(|e| e.to_string())? {
+            let mut entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+            if path.components().any(|c| matches!(c, Component::ParentDir)) {
+                continue;
+            }
+            let dest = out_root.join(&path);
+            if let Some(par) = dest.parent() {
+                let _ = fs::create_dir_all(par);
+            }
+            if entry.unpack(&dest).is_ok() {
+                count += 1;
+            }
+        }
+    } else {
+        return Err("当前在线解压支持 .zip / .tar / .tar.gz / .tgz 格式".to_string());
+    }
+
+    Ok(json!({
+        "ok": true,
+        "extracted_count": count,
+        "target_dir": to_nas_rel(&out_root)
+    }))
+}
+
+pub fn compress_items(src_dir: &str, names: &[String], output_name: &str) -> Result<Value, String> {
+    if names.is_empty() {
+        return Err("未指定要压缩的文件".to_string());
+    }
+    let base = resolve_nas_path(src_dir)?;
+    if !base.is_dir() {
+        return Err("源目录不存在".to_string());
+    }
+    let mut out_name = output_name.trim().to_string();
+    if out_name.is_empty() {
+        if names.len() == 1 {
+            out_name = format!("{}.zip", names[0]);
+        } else {
+            out_name = format!("archive_{}.zip", Local::now().format("%Y%m%d_%H%M%S"));
+        }
+    }
+    if !out_name.to_lowercase().ends_with(".zip") {
+        out_name.push_str(".zip");
+    }
+    let safe_out: String = out_name
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let out_path = base.join(&safe_out);
+
+    let out_f = File::create(&out_path).map_err(|e| e.to_string())?;
+    let mut zip = ZipWriter::new(out_f);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut file_count: u64 = 0;
+
+    for name in names {
+        let item = base.join(name);
+        if !item.starts_with(&base) {
+            continue;
+        }
+        if item.is_file() {
+            zip.start_file(name, opts).map_err(|e| e.to_string())?;
+            let mut f = File::open(&item).map_err(|e| e.to_string())?;
+            io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+            file_count += 1;
+        } else if item.is_dir() {
+            for entry in WalkDir::new(&item).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let p = entry.path();
+                let rel = p.strip_prefix(&base).unwrap_or(p);
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                zip.start_file(&rel_s, opts).map_err(|e| e.to_string())?;
+                let mut f = File::open(p).map_err(|e| e.to_string())?;
+                io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+                file_count += 1;
+            }
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    let sz = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    Ok(json!({
+        "ok": true,
+        "output_path": to_nas_rel(&out_path),
+        "file_count": file_count,
+        "size": sz
+    }))
+}
+
+static THUMB_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+const THUMB_CACHE_MAX_BYTES: u64 = 150 * 1024 * 1024;
+
+/// 纯 Rust 进程内快速缩放常规图片为 JPEG 缩略图（零 ffmpeg 子进程开销）
+fn generate_image_thumb_native(src: &Path, max_dim: u32) -> Option<Vec<u8>> {
+    let reader = image::ImageReader::open(src).ok()?.with_guessed_format().ok()?;
+    let img = reader.decode().ok()?;
+    let resized = if img.width() > max_dim || img.height() > max_dim {
+        img.thumbnail(max_dim, max_dim)
+    } else {
+        img
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Vec::with_capacity(24 * 1024);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 78);
+    enc.encode_image(&rgb).ok()?;
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// 轻量级缓存目录容量巡检（每写入 24 张触发一次，按 mtime 淘汰最旧缩略图至上限 80%）
+fn maybe_prune_thumb_cache(cache_dir: &Path) {
+    if THUMB_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed) % 24 != 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(cache_dir) else { return };
+    let mut files: Vec<(PathBuf, u64, i64)> = Vec::new();
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                let sz = meta.len();
+                total = total.saturating_add(sz);
+                files.push((p, sz, meta.mtime()));
+            }
+        }
+    }
+    if total <= THUMB_CACHE_MAX_BYTES {
+        return;
+    }
+    files.sort_by_key(|(_, _, mt)| *mt);
+    let target = (THUMB_CACHE_MAX_BYTES * 8) / 10;
+    for (p, sz, _) in files {
+        if total <= target {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            total = total.saturating_sub(sz);
+        }
+    }
+}
+
+pub async fn get_or_create_thumb(
+    rel_path: &str,
+    sem: Arc<Semaphore>,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let src = resolve_nas_path(rel_path)?;
+    let meta = fs::metadata(&src).map_err(|_| "文件不存在".to_string())?;
+    if !meta.is_file() {
+        return Err("不是文件".to_string());
+    }
+    let lower = src.to_string_lossy().to_lowercase();
+    let is_native_img = [".jpg", ".jpeg", ".png", ".webp", ".gif"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let is_img = is_native_img || lower.ends_with(".bmp") || lower.ends_with(".heic");
+    let is_vid = [".mp4", ".mkv", ".mov", ".webm", ".avi", ".flv", ".m4v", ".ts"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    if !is_img && !is_vid {
+        return Err("不支持缩略图类型".to_string());
+    }
+
+    let cache_dir = thumb_cache_dir();
+    let _ = fs::create_dir_all(&cache_dir);
+    let mut hasher = Sha1::new();
+    hasher.update(format!("{}|{}|{}", src.display(), meta.len(), meta.mtime()).as_bytes());
+    let key = format!("{:x}", hasher.finalize());
+    let cache_path = cache_dir.join(format!("{key}.jpg"));
+
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if !bytes.is_empty() {
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+
+    let _permit = sem.acquire().await.map_err(|e| e.to_string())?;
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if !bytes.is_empty() {
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+
+    // 1. 常规照片优先走纯 Rust 进程内直出（零 ffmpeg 子进程 fork，极速低内存）
+    if is_native_img {
+        let src_clone = src.clone();
+        let cache_clone = cache_path.clone();
+        let cache_dir_clone = cache_dir.clone();
+        let native_bytes = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+            let bytes = generate_image_thumb_native(&src_clone, 360)?;
+            let tmp = cache_dir_clone.join(format!(
+                "tmp_{}_{}.jpg",
+                std::process::id(),
+                THUMB_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            if fs::write(&tmp, &bytes).is_ok() {
+                let _ = fs::rename(&tmp, &cache_clone);
+                maybe_prune_thumb_cache(&cache_dir_clone);
+            }
+            Some(bytes)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(bytes) = native_bytes {
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+
+    // 2. 视频抽帧 / HEIC / BMP 或特殊图片格式回退 ffmpeg
+    let Some(ffmpeg) = ffmpeg_bin() else {
+        if is_img && meta.len() <= 2 * 1024 * 1024 {
+            let bytes = fs::read(&src).map_err(|e| e.to_string())?;
+            let ct = if lower.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            return Ok((bytes, ct));
+        }
+        return Err("ffmpeg 未安装".to_string());
+    };
+
+    let tmp_out = cache_dir.join(format!("{key}.{}.tmp.jpg", std::process::id()));
+    let src_clone = src.clone();
+    let tmp_clone = tmp_out.clone();
+    let cache_clone = cache_path.clone();
+    let cache_dir_clone = cache_dir.clone();
+
+    let gen_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+        let run_ff = |extra_ss: bool| -> bool {
+            let mut cmd = Command::new(&ffmpeg);
+            cmd.arg("-y");
+            if extra_ss {
+                cmd.args(["-ss", "00:00:01"]);
+            }
+            cmd.arg("-i").arg(&src_clone).args(["-vframes", "1"]);
+            if is_vid {
+                cmd.args(["-vf", "scale=360:-2", "-q:v", "5"]);
+            } else {
+                cmd.args(["-vf", "scale='min(360,iw)':-2", "-q:v", "5"]);
+            }
+            cmd.arg(&tmp_clone)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            cmd.status().map(|s| s.success()).unwrap_or(false)
+                && fs::metadata(&tmp_clone).map(|m| m.len() > 0).unwrap_or(false)
+        };
+        let ok = if is_vid {
+            run_ff(true) || run_ff(false)
+        } else {
+            run_ff(false)
+        };
+        if ok {
+            let _ = fs::rename(&tmp_clone, &cache_clone);
+            maybe_prune_thumb_cache(&cache_dir_clone);
+            fs::read(&cache_clone).ok()
+        } else {
+            let _ = fs::remove_file(&tmp_clone);
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(bytes) = gen_res {
+        return Ok((bytes, "image/jpeg"));
+    }
+    if is_img && meta.len() <= 5 * 1024 * 1024 {
+        let bytes = fs::read(&src).map_err(|e| e.to_string())?;
+        let ct = if lower.ends_with(".png") { "image/png" } else { "image/jpeg" };
+        return Ok((bytes, ct));
+    }
+    Err("缩略图生成失败".to_string())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OfflineTask {
+    pub id: String,
+    pub url: String,
+    pub name: String,
+    pub target_dir: String,
+    pub status: String,
+    pub progress: f64,
+    pub downloaded: u64,
+    pub total: u64,
+    pub speed_bps: u64,
+    pub error: String,
+    pub engine: String,
+    pub created_at: u64,
+}
+
+struct OfflineInner {
+    tasks: HashMap<String, OfflineTask>,
+    procs: HashMap<String, Child>,
+    canceled: HashSet<String>,
+}
+
+#[derive(Clone)]
+pub struct OfflineManager {
+    inner: Arc<Mutex<OfflineInner>>,
+}
+
+impl OfflineManager {
+    pub fn new() -> Self {
+        let mut tasks = HashMap::new();
+        if let Ok(raw) = fs::read_to_string(tasks_file()) {
+            if let Ok(list) = serde_json::from_str::<Vec<OfflineTask>>(&raw) {
+                for mut t in list {
+                    if t.status == "downloading" {
+                        t.status = "interrupted".to_string();
+                        t.speed_bps = 0;
+                    }
+                    tasks.insert(t.id.clone(), t);
+                }
+            }
+        }
+        Self {
+            inner: Arc::new(Mutex::new(OfflineInner {
+                tasks,
+                procs: HashMap::new(),
+                canceled: HashSet::new(),
+            })),
+        }
+    }
+
+    fn save_locked(inner: &OfflineInner) {
+        let mut list: Vec<OfflineTask> = inner.tasks.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list.truncate(40);
+        if let Some(p) = tasks_file().parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&list) {
+            let _ = fs::write(tasks_file(), text);
+        }
+    }
+
+    pub fn list_tasks(&self) -> Value {
+        let inner = self.inner.lock().unwrap();
+        let mut items: Vec<OfflineTask> = inner.tasks.values().cloned().collect();
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        json!({
+            "aria2_available": aria2_bin().is_some(),
+            "ytdlp_available": has_ytdlp(),
+            "tasks": items
+        })
+    }
+
+    pub fn cancel_task(&self, tid: &str) -> Value {
+        let mut inner = self.inner.lock().unwrap();
+        inner.canceled.insert(tid.to_string());
+        if let Some(mut child) = inner.procs.remove(tid) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(t) = inner.tasks.get_mut(tid) {
+            if t.status == "downloading" {
+                t.status = "canceled".to_string();
+                t.speed_bps = 0;
+            } else {
+                inner.tasks.remove(tid);
+            }
+        }
+        Self::save_locked(&inner);
+        json!({"ok": true})
+    }
+
+    pub fn add_task(
+        &self,
+        raw_url: &str,
+        target_dir: &str,
+        custom_name: &str,
+    ) -> Result<OfflineTask, String> {
+        let raw = raw_url.trim();
+        if raw.is_empty() {
+            return Err("下载链接不能为空".to_string());
+        }
+        // 自动从混合分享文案提取第一条 magnet:? 或 http(s):// 链接
+        let link_re = Regex::new(r#"(?i)(magnet:\?[^\s]+|https?://[^\s\u4e00-\u9fff"'<>]+)"#).unwrap();
+        let url = link_re
+            .captures(raw)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_else(|| raw.to_string());
+
+        let lower_url = url.to_lowercase();
+        let is_magnet = lower_url.starts_with("magnet:");
+        if is_magnet && aria2_bin().is_none() {
+            return Err("当前未安装 aria2c".to_string());
+        }
+
+        let video_re = Regex::new(r"(?i)(bilibili\.com|b23\.tv|youtube\.com|youtu\.be|douyin\.com|iesdouyin\.com|tiktok\.com|v\.qq\.com|weibo\.com|x\.com|twitter\.com|vimeo\.com|acfun\.cn|xiaohongshu\.com|xhslink\.com)").unwrap();
+        let is_direct_file = [".mp4", ".mkv", ".zip", ".rar", ".7z", ".iso", ".apk", ".exe", ".tar.gz", ".flac", ".mp3"]
+            .iter()
+            .any(|ext| lower_url.split('?').next().unwrap_or("").ends_with(ext));
+        let use_ytdlp = !is_magnet && !is_direct_file && ytdlp_bin().is_some() && video_re.is_match(&url);
+
+        let mut dir_str = if target_dir.trim().is_empty() {
+            "/Inbox/Downloads".to_string()
+        } else {
+            target_dir.trim().to_string()
+        };
+        if use_ytdlp && (dir_str == "/Inbox/Downloads" || dir_str == "/Inbox") {
+            dir_str = "/Inbox/Videos".to_string();
+        }
+        let dst_abs = resolve_nas_path(&dir_str)?;
+        fs::create_dir_all(&dst_abs).map_err(|e| e.to_string())?;
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let tid = format!("{:x}", (now << 16) ^ (std::process::id() as u64) ^ (url.len() as u64));
+        let tid = tid.chars().rev().take(10).collect::<String>();
+
+        let mut guess_name = custom_name.trim().to_string();
+        if guess_name.is_empty() {
+            if is_magnet {
+                guess_name = format!("magnet_{tid}");
+            } else if use_ytdlp {
+                guess_name = format!("video_{tid}.mp4");
+            } else {
+                guess_name = url
+                    .split('?')
+                    .next()
+                    .and_then(|s| s.rsplit('/').next())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("download_{tid}.bin"));
+            }
+        }
+        let guess_name: String = guess_name
+            .chars()
+            .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+            .collect();
+
+        let engine = if use_ytdlp {
+            "yt-dlp"
+        } else if aria2_bin().is_some() {
+            "aria2"
+        } else {
+            return Err("未找到 aria2c 或 yt-dlp 下载引擎".to_string());
+        };
+
+        let task = OfflineTask {
+            id: tid.clone(),
+            url: url.clone(),
+            name: guess_name.clone(),
+            target_dir: to_nas_rel(&dst_abs),
+            status: "downloading".to_string(),
+            progress: 0.0,
+            downloaded: 0,
+            total: 0,
+            speed_bps: 0,
+            error: String::new(),
+            engine: engine.to_string(),
+            created_at: now,
+        };
+
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.tasks.insert(tid.clone(), task.clone());
+            Self::save_locked(&inner);
+        }
+
+        let mgr = self.clone();
+        std::thread::spawn(move || {
+            if use_ytdlp {
+                mgr.run_ytdlp(tid, url, dst_abs);
+            } else {
+                mgr.run_aria2(tid, url, dst_abs, guess_name);
+            }
+        });
+        Ok(task)
+    }
+
+    fn run_aria2(self, tid: String, url: String, dst_abs: PathBuf, guess_name: String) {
+        let Some(bin) = aria2_bin() else { return };
+        let mut cmd = Command::new(bin);
+        cmd.arg("--dir")
+            .arg(&dst_abs)
+            .args([
+                "--allow-overwrite=true",
+                "--auto-file-renaming=true",
+                "--continue=true",
+                "--max-connection-per-server=4",
+                "--split=4",
+                "--seed-time=0",
+                "--summary-interval=1",
+                "--console-log-level=notice",
+            ]);
+        if !url.to_lowercase().starts_with("magnet:") && !guess_name.is_empty() {
+            cmd.arg("-o").arg(&guess_name);
+        }
+        cmd.arg(&url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.finish_task(&tid, false, Some(e.to_string()));
+                return;
+            }
+        };
+        let stdout = child.stdout.take();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.procs.insert(tid.clone(), child);
+        }
+
+        let prog_re = Regex::new(r"\((\d+)%\)").unwrap();
+        let dl_re = Regex::new(r"DL:([0-9.]+)([KMG]?i?B)").unwrap();
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines().flatten() {
+                if self.is_canceled(&tid) {
+                    break;
+                }
+                let pct = prog_re.captures(&line).and_then(|c| c[1].parse::<f64>().ok());
+                let spd = dl_re.captures(&line).and_then(|c| {
+                    let v = c[1].parse::<f64>().ok()?;
+                    let u = c[2].to_uppercase();
+                    let mult = if u.starts_with('G') {
+                        1024.0 * 1024.0 * 1024.0
+                    } else if u.starts_with('M') {
+                        1024.0 * 1024.0
+                    } else if u.starts_with('K') {
+                        1024.0
+                    } else {
+                        1.0
+                    };
+                    Some((v * mult) as u64)
+                });
+                if pct.is_some() || spd.is_some() {
+                    let mut inner = self.inner.lock().unwrap();
+                    if let Some(t) = inner.tasks.get_mut(&tid) {
+                        if let Some(p) = pct {
+                            t.progress = (p / 100.0).min(1.0);
+                        }
+                        if let Some(s) = spd {
+                            t.speed_bps = s;
+                        }
+                    }
+                }
+            }
+        }
+        let ok = self.wait_child(&tid);
+        self.finish_task(&tid, ok, if ok { None } else { Some("aria2 下载失败".to_string()) });
+    }
+
+    fn run_ytdlp(self, tid: String, url: String, dst_abs: PathBuf) {
+        let Some(bin) = ytdlp_bin() else { return };
+        let out_tmpl = dst_abs.join("%(title).80s [%(id)s].%(ext)s");
+        let mut cmd = Command::new(bin);
+        cmd.args([
+            "--newline",
+            "--no-playlist",
+            "--restrict-filenames",
+            "-f",
+            "bv*[vcodec^=avc][height<=1080]+ba[ext=m4a]/bv*[vcodec^=avc]+ba/bv*[height<=1080]+ba/b[height<=1080]/best",
+            "--merge-output-format",
+            "mp4",
+            "--postprocessor-args",
+            "Merger:-movflags +faststart",
+            "-o",
+        ])
+        .arg(&out_tmpl);
+        if let Some(ff) = ffmpeg_bin() {
+            if let Some(dir) = ff.parent() {
+                cmd.arg("--ffmpeg-location").arg(dir);
+            }
+        }
+        cmd.arg(&url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.finish_task(&tid, false, Some(e.to_string()));
+                return;
+            }
+        };
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.procs.insert(tid.clone(), child);
+        }
+
+        // 独立线程排空 stderr，既防管道写满阻塞，又捕获 ffmpeg/yt-dlp 真实报错
+        let err_handle = std::thread::spawn(move || {
+            let mut err_msg = String::new();
+            if let Some(se) = stderr {
+                for line in BufReader::new(se).lines().flatten() {
+                    if line.starts_with("ERROR:") {
+                        err_msg = line.chars().take(180).collect();
+                    }
+                }
+            }
+            err_msg
+        });
+
+        let pct_re = Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%").unwrap();
+        let spd_re = Regex::new(r"(?i)at\s+([0-9.]+)([KMG]?i?B)/s").unwrap();
+        let dest_re = Regex::new(r#"(?:Destination:|Merging formats into\s+"?)(.+?)(?:"?$)"#).unwrap();
+        let mut last_err = String::new();
+
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines().flatten() {
+                if self.is_canceled(&tid) {
+                    break;
+                }
+                if line.starts_with("ERROR:") {
+                    last_err = line.chars().take(160).collect();
+                }
+                let new_name = dest_re.captures(&line).and_then(|c| {
+                    Path::new(c[1].trim().trim_matches('"'))
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                });
+                let pct = pct_re.captures(&line).and_then(|c| c[1].parse::<f64>().ok());
+                let spd = spd_re.captures(&line).and_then(|c| {
+                    let v = c[1].parse::<f64>().ok()?;
+                    let u = c[2].to_uppercase();
+                    let mult = if u.starts_with('M') {
+                        1024.0 * 1024.0
+                    } else if u.starts_with('K') {
+                        1024.0
+                    } else {
+                        1.0
+                    };
+                    Some((v * mult) as u64)
+                });
+                if new_name.is_some() || pct.is_some() || spd.is_some() {
+                    let mut inner = self.inner.lock().unwrap();
+                    if let Some(t) = inner.tasks.get_mut(&tid) {
+                        if let Some(n) = new_name {
+                            t.name = n;
+                        }
+                        if let Some(p) = pct {
+                            t.progress = (p / 100.0).min(0.99);
+                        }
+                        if let Some(s) = spd {
+                            t.speed_bps = s;
+                        }
+                    }
+                }
+            }
+        }
+        let ok = self.wait_child(&tid);
+        if let Ok(se) = err_handle.join() {
+            if !se.is_empty() && last_err.is_empty() {
+                last_err = se;
+            }
+        }
+        let err = if ok {
+            None
+        } else if !last_err.is_empty() {
+            Some(last_err)
+        } else {
+            Some("yt-dlp 视频解析或下载失败".to_string())
+        };
+        self.finish_task(&tid, ok, err);
+    }
+
+    fn is_canceled(&self, tid: &str) -> bool {
+        self.inner.lock().unwrap().canceled.contains(tid)
+    }
+
+    fn wait_child(&self, tid: &str) -> bool {
+        let child = self.inner.lock().unwrap().procs.remove(tid);
+        if let Some(mut c) = child {
+            c.wait().map(|s| s.success()).unwrap_or(false)
+        } else {
+            false
+        }
+    }
+
+    fn finish_task(&self, tid: &str, ok: bool, err: Option<String>) {
+        let mut inner = self.inner.lock().unwrap();
+        let canceled = inner.canceled.contains(tid);
+        if let Some(t) = inner.tasks.get_mut(tid) {
+            if canceled {
+                t.status = "canceled".to_string();
+            } else if ok {
+                t.status = "completed".to_string();
+                t.progress = 1.0;
+            } else {
+                t.status = "failed".to_string();
+                t.error = err.unwrap_or_else(|| "下载失败".to_string());
+            }
+            t.speed_bps = 0;
+        }
+        Self::save_locked(&inner);
+    }
+}

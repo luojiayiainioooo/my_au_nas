@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# OPPO Termux 轻 NAS + 家庭终端统一启动与自愈巡检守护
+# my_au_nas Termux 轻 NAS + 纯 Rust 中枢统一启动与自愈巡检守护
 HOME_DIR="/data/data/com.termux/files/home"
 BIN_DIR="/data/data/com.termux/files/usr/bin"
 NAS_DIR="$HOME_DIR/nas-service"
@@ -45,13 +45,25 @@ ensure_openlist() {
         OPENLIST_BIN="$BIN_DIR/openlist"
     fi
     if [ -x "$OPENLIST_BIN" ] && ! pgrep -f "openlist server" >/dev/null 2>&1; then
-        nohup "$OPENLIST_BIN" server --data "$NAS_DIR/openlist-data" >> "$LOG_DIR/openlist.log" 2>&1 &
+        GOGC=40 GOMEMLIMIT=40MiB nohup "$OPENLIST_BIN" server --data "$NAS_DIR/openlist-data" >> "$LOG_DIR/openlist.log" 2>&1 &
     fi
 }
 
 ensure_home_hub() {
-    if [ -f "$NAS_DIR/home-hub.py" ] && ! pgrep -f "home-hub.py" >/dev/null 2>&1; then
+    RUST_HUB="$NAS_DIR/grammer-hub-server"
+    if [ -x "$RUST_HUB" ]; then
+        if ! pgrep -f "grammer-hub-server" >/dev/null 2>&1; then
+            nohup "$RUST_HUB" >> "$LOG_DIR/home-hub.log" 2>&1 &
+        fi
+    elif [ -f "$NAS_DIR/home-hub.py" ] && ! pgrep -f "home-hub.py" >/dev/null 2>&1; then
         nohup "$BIN_DIR/python" "$NAS_DIR/home-hub.py" >> "$LOG_DIR/home-hub.log" 2>&1 &
+    fi
+}
+
+ensure_suite_services() {
+    # Rust 中枢内置 60s 异步套件自愈守护；仅在未启用 Rust 中枢时回退脚本检测
+    if [ ! -x "$NAS_DIR/grammer-hub-server" ] && [ -f "$NAS_DIR/suite_manager.py" ]; then
+        "$BIN_DIR/python" "$NAS_DIR/suite_manager.py" ensure >/dev/null 2>&1 || true
     fi
 }
 
@@ -62,10 +74,16 @@ while true; do
     ensure_nas_sshd
     ensure_openlist
     ensure_home_hub
+    ensure_suite_services
 
     trim_log "$HOME_DIR/sshd-wol.log"
     trim_log "$LOG_DIR/sshd-nas.log"
     trim_log "$LOG_DIR/openlist.log"
     trim_log "$LOG_DIR/home-hub.log"
+    trim_log "$LOG_DIR/adguard.log"
+    trim_log "$LOG_DIR/navidrome.log"
+    trim_log "$LOG_DIR/memos.log"
+    trim_log "$LOG_DIR/syncthing.log"
+    trim_log "$LOG_DIR/mosquitto.log"
     sleep 60
 done

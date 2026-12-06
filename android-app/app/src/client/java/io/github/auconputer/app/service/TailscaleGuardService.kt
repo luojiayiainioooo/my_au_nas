@@ -147,7 +147,7 @@ class TailscaleGuardService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("格拉默 · 户外网络守护")
+            .setContentTitle("my_au_nas · 户外网络守护")
             .setContentText(text)
             .setContentIntent(openApp)
             .setOngoing(true)

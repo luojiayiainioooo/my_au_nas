@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# OPPO Find N (ColorOS / Android 14 · Magisk/KernelSU) 家庭终端硬件与保活守护
-# 安全边界：仅操作 /data 分区与运行时虚拟内存节点，绝不挂载或修改任何系统只读分区
+# my_au_nas (Android 12-17 · Magisk/KernelSU) 可选 Root 硬件电池保护与无 UI 进程自愈守护
+# 安全边界：仅操作 /data 分区与运行时节点，绝不挂载或修改任何系统只读分区
 
 LOG_FILE="/data/local/tmp/oppo-root-guard.log"
 STATE_FILE="/data/local/tmp/oppo_battery_guard.json"
@@ -56,8 +56,8 @@ apply_runtime_tuning() {
     log "Runtime keep-alive & WiFi tuning applied"
 }
 
-# 开机 20 秒后及周期兜底：通过 Termux 原生 RunCommandService 拉起满血存储权限的 NAS 守护与流萤唤醒，重启零干预
-ensure_nas_and_firefly() {
+# 开机 20 秒后及周期兜底：拉起 Termux NAS 守护与 Hub 独立无 UI :ble 蓝牙桥进程，重启零干预
+ensure_nas_and_ble() {
     TERMUX_HOME="/data/data/com.termux/files/home"
     WATCHDOG="$TERMUX_HOME/nas-service/nas-watchdog.sh"
     PROPS="$TERMUX_HOME/.termux/termux.properties"
@@ -76,16 +76,11 @@ ensure_nas_and_firefly() {
         log "BOOT_RESCUE: triggered Termux RunCommandService for nas-watchdog.sh"
     fi
 
-    if pm path io.github.auconputer.hub >/dev/null 2>&1; then
-        if ! dumpsys activity services io.github.auconputer.hub 2>/dev/null | grep -q "FireflyWakeService"; then
-            am start-foreground-service -n io.github.auconputer.hub/io.github.auconputer.app.service.FireflyWakeService -a io.github.auconputer.action.WAKE_START >/dev/null 2>&1
-            log "BOOT_RESCUE: started hub FireflyWakeService"
-        fi
-    elif pm path io.github.auconputer.app >/dev/null 2>&1; then
-        if ! dumpsys activity services io.github.auconputer.app 2>/dev/null | grep -q "FireflyWakeService"; then
-            am start-foreground-service -n io.github.auconputer.app/.service.FireflyWakeService -a io.github.auconputer.action.WAKE_START >/dev/null 2>&1
-            log "BOOT_RESCUE: started legacy FireflyWakeService"
-        fi
+    # 独立无 UI :ble 蓝牙桥接进程自愈（不唤起主界面，仅占 ~15-25 MB 内存）
+    if pm path io.github.auconputer.hub >/dev/null 2>&1 && ! ps -ef 2>/dev/null | grep -v grep | grep -q "io.github.auconputer.hub:ble"; then
+        am start-foreground-service \
+            -n io.github.auconputer.hub/io.github.auconputer.app.service.BleBridgeService >/dev/null 2>&1
+        log "BOOT_RESCUE: started io.github.auconputer.hub:ble headless service"
     fi
 }
 
@@ -132,7 +127,7 @@ detect_charge_node() {
     # 开机后延迟 20 秒触发一次 Root 兜底自启（给 Termux:Boot 优先机会，未起则直接接管）
     (
         sleep 20
-        ensure_nas_and_firefly
+        ensure_nas_and_ble
     ) </dev/null >/dev/null 2>&1 &
 
     CHG_NODE=$(detect_charge_node)
@@ -204,8 +199,8 @@ EOF
         chmod 644 "${STATE_FILE}.tmp"
         mv "${STATE_FILE}.tmp" "$STATE_FILE"
 
-        # 每轮顺带轻量巡检，若 NAS 守护或流萤唤醒意外退出自动拉起
-        ensure_nas_and_firefly
+        # 每轮顺带轻量巡检，若 NAS 守护或 :ble 蓝牙桥意外退出自动拉起
+        ensure_nas_and_ble
 
         sleep "$INTERVAL"
     done

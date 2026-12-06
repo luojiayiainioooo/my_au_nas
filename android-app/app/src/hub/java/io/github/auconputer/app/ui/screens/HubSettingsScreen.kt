@@ -131,7 +131,7 @@ fun HubSettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 val updated = config.copy(
-                    terminalName = terminalName.trim().ifBlank { "格拉默中枢" },
+                    terminalName = terminalName.trim().ifBlank { "my_au_nas中枢" },
                     lanHost = "127.0.0.1",
                     hubPort = hubPortText.toIntOrNull()?.coerceIn(1, 65535) ?: 5245,
                     hubToken = hubToken.trim(),

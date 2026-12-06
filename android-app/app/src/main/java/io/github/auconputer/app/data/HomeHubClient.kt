@@ -72,7 +72,27 @@ data class OfflineTaskItem(
 
 data class OfflineTaskListResult(
     val aria2Available: Boolean,
-    val tasks: List<OfflineTaskItem>
+    val tasks: List<OfflineTaskItem>,
+    val ytdlpAvailable: Boolean = false
+)
+
+data class SuiteServiceItem(
+    val id: String,
+    val name: String,
+    val desc: String,
+    val port: Int,
+    val webPort: Int,
+    val installed: Boolean,
+    val enabled: Boolean,
+    val running: Boolean,
+    val rssMb: Double
+)
+
+data class SuiteStatusResult(
+    val ytdlpAvailable: Boolean = false,
+    val totalRssMb: Double = 0.0,
+    val musicDir: String = "/Music",
+    val items: List<SuiteServiceItem> = emptyList()
 )
 
 data class GlobalSearchItem(
@@ -309,7 +329,11 @@ class HomeHubClient {
                             engine = o.optString("engine", "http")
                         )
                     }
-                    OfflineTaskListResult(j.optBoolean("aria2_available", false), list)
+                    OfflineTaskListResult(
+                        aria2Available = j.optBoolean("aria2_available", false),
+                        tasks = list,
+                        ytdlpAvailable = j.optBoolean("ytdlp_available", false)
+                    )
                 }
             }
         }
@@ -1006,6 +1030,70 @@ class HomeHubClient {
                     error(j.optString("error", "HTTP ${resp.code}"))
                 }
                 parseBatteryPolicy(j)
+            }
+        }
+    }
+
+    suspend fun fetchSuiteStatus(host: String, port: Int, token: String): Result<SuiteStatusResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("http://$host:$port/api/suite/status")
+                    .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                    .build()
+                statusHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    val arr = j.optJSONArray("items") ?: JSONArray()
+                    val list = mutableListOf<SuiteServiceItem>()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        list += SuiteServiceItem(
+                            id = o.optString("id"),
+                            name = o.optString("name"),
+                            desc = o.optString("desc"),
+                            port = o.optInt("port", 0),
+                            webPort = o.optInt("web_port", 0),
+                            installed = o.optBoolean("installed", false),
+                            enabled = o.optBoolean("enabled", false),
+                            running = o.optBoolean("running", false),
+                            rssMb = o.optDouble("rss_mb", 0.0)
+                        )
+                    }
+                    SuiteStatusResult(
+                        ytdlpAvailable = j.optBoolean("ytdlp_available", false),
+                        totalRssMb = j.optDouble("total_rss_mb", 0.0),
+                        musicDir = j.optString("music_dir", "/Music"),
+                        items = list
+                    )
+                }
+            }
+        }
+
+    suspend fun toggleSuiteService(
+        host: String,
+        port: Int,
+        token: String,
+        serviceId: String,
+        enabled: Boolean
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("id", serviceId)
+                .put("enabled", enabled)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("http://$host:$port/api/suite/toggle")
+                .post(body)
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            statusHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
+                    error(j.optString("error", "HTTP ${resp.code}"))
+                }
+                j.optBoolean("running", enabled)
             }
         }
     }

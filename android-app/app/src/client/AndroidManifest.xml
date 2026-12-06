@@ -23,7 +23,8 @@
         </intent>
     </queries>
 
-    <application>
+    <application
+        android:name=".ClientApplication">
         <activity
             android:name=".MainActivity"
             android:exported="true">

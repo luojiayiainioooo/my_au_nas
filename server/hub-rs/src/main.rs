@@ -1,0 +1,844 @@
+mod nas_ops;
+mod suite;
+
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::ffi::CString;
+use std::fs;
+use std::io::Read;
+use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, Semaphore};
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::nas_ops::{OfflineManager, NAS_ROOT};
+use crate::suite::{is_local_port_open, BIN_DIR, HOME_DIR};
+
+const PORT: u16 = 5245;
+const BATTERY_POLICY_FILE: &str = "/data/local/tmp/oppo_battery_policy.json";
+const BATTERY_STATE_FILE: &str = "/data/local/tmp/oppo_battery_guard.json";
+const CHARGE_NODE_CANDIDATES: &[&str] = &[
+    "/sys/devices/virtual/oplus_chg/battery/mmi_charging_enable",
+    "/sys/class/power_supply/battery/mmi_charging_enable",
+    "/sys/class/power_supply/battery/charging_enabled",
+];
+
+#[derive(Clone)]
+struct AppState {
+    offline: OfflineManager,
+    thumb_sem: Arc<Semaphore>,
+}
+
+fn env_file() -> PathBuf {
+    PathBuf::from(HOME_DIR).join("nas-service").join("nas.env")
+}
+
+fn load_env() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Ok(raw) = fs::read_to_string(env_file()) {
+        for line in raw.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = l.split_once('=') {
+                let clean_v = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                map.insert(k.trim().to_string(), clean_v);
+            }
+        }
+    }
+    map
+}
+
+fn expected_token() -> String {
+    load_env()
+        .get("HUB_API_TOKEN")
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn check_auth(headers: &HeaderMap, q: &HashMap<String, String>) -> bool {
+    let expected = expected_token();
+    if expected.is_empty() {
+        return true;
+    }
+    if let Some(v) = headers.get("x-hub-token").and_then(|x| x.to_str().ok()) {
+        if v.trim() == expected {
+            return true;
+        }
+    }
+    if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|x| x.to_str().ok()) {
+        if v.trim() == format!("Bearer {expected}") {
+            return true;
+        }
+    }
+    if let Some(t) = q.get("token") {
+        if t == &expected {
+            return true;
+        }
+    }
+    if let Some(cookie) = headers.get(header::COOKIE).and_then(|x| x.to_str().ok()) {
+        for part in cookie.split(';') {
+            if let Some(val) = part.trim().strip_prefix("hub_token=") {
+                if val == expected {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn unauthorized() -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response()
+}
+
+fn check_ssh_banner(ip: &str, port: u16, timeout_ms: u64) -> (bool, Option<f64>) {
+    let t0 = Instant::now();
+    let Ok(addr) = format!("{ip}:{port}").parse::<SocketAddr>() else {
+        return (false, None);
+    };
+    if let Ok(mut sock) = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)) {
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+        let mut buf = [0u8; 32];
+        if let Ok(n) = sock.read(&mut buf) {
+            if n >= 4 && &buf[..4] == b"SSH-" {
+                let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+                return (true, Some(ms));
+            }
+        }
+    }
+    (false, None)
+}
+
+fn ping_pc(ip: &str, timeout_s: u32) -> (bool, Option<f64>) {
+    let t0 = Instant::now();
+    let ok = Command::new("/system/bin/ping")
+        .args(["-c", "1", "-W", &timeout_s.to_string(), ip])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+        (true, Some(ms))
+    } else {
+        (false, None)
+    }
+}
+
+fn get_storage_info() -> Value {
+    let path = if Path::new(NAS_ROOT).exists() {
+        NAS_ROOT
+    } else {
+        "/storage/emulated/0"
+    };
+    let Ok(cpath) = CString::new(path) else {
+        return json!({"path": NAS_ROOT, "total_gb": 0, "used_gb": 0, "free_gb": 0, "percent": 0});
+    };
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(cpath.as_ptr(), &mut st) == 0 {
+            let frsize = st.f_frsize as f64;
+            let total = (st.f_blocks as f64) * frsize;
+            let free = (st.f_bavail as f64) * frsize;
+            let used = (total - free).max(0.0);
+            let gb = 1024.0 * 1024.0 * 1024.0;
+            let total_gb = (total / gb * 10.0).round() / 10.0;
+            let used_gb = (used / gb * 10.0).round() / 10.0;
+            let free_gb = (free / gb * 10.0).round() / 10.0;
+            let pct = if total > 0.0 {
+                (used * 100.0 / total * 10.0).round() / 10.0
+            } else {
+                0.0
+            };
+            return json!({
+                "path": NAS_ROOT,
+                "total_gb": total_gb,
+                "used_gb": used_gb,
+                "free_gb": free_gb,
+                "percent": pct
+            });
+        }
+    }
+    json!({"path": NAS_ROOT, "total_gb": 0, "used_gb": 0, "free_gb": 0, "percent": 0})
+}
+
+fn get_battery_info() -> Value {
+    if let Ok(raw) = fs::read_to_string(BATTERY_STATE_FILE) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            return v;
+        }
+    }
+    json!({"capacity": null, "temp_c": null, "status": "Unknown", "guard_action": "unknown"})
+}
+
+fn find_pc_mac(env: &HashMap<String, String>) -> Option<String> {
+    if let Some(m) = env.get("PC_MAC") {
+        if !m.trim().is_empty() {
+            return Some(m.trim().to_string());
+        }
+    }
+    // 兼容历史 ~/wol.py 中已配置的 MAC
+    let wol_py = PathBuf::from(HOME_DIR).join("wol.py");
+    if let Ok(raw) = fs::read_to_string(wol_py) {
+        let re = Regex::new(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}").unwrap();
+        if let Some(m) = re.find(&raw) {
+            return Some(m.as_str().to_string());
+        }
+    }
+    None
+}
+
+/// 纯 Rust 原生 UDP 广播 WoL 魔术包（彻底摆脱 python wol.py）
+fn send_wol_burst(env: &HashMap<String, String>, times: usize) -> bool {
+    let Some(mac_str) = find_pc_mac(env) else {
+        return false;
+    };
+    let hex_clean: String = mac_str.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex_clean.len() != 12 {
+        return false;
+    }
+    let mut mac = [0u8; 6];
+    for i in 0..6 {
+        let Ok(b) = u8::from_str_radix(&hex_clean[i * 2..i * 2 + 2], 16) else {
+            return false;
+        };
+        mac[i] = b;
+    }
+    let mut packet = [0u8; 102];
+    packet[..6].fill(0xFF);
+    for i in 0..16 {
+        packet[6 + i * 6..6 + (i + 1) * 6].copy_from_slice(&mac);
+    }
+    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+        return false;
+    };
+    let _ = sock.set_broadcast(true);
+    let mut sent = false;
+    let pc_ip = env.get("PC_LAN_IP").cloned().unwrap_or_default();
+    let subnet_bcast = pc_ip
+        .rsplit_once('.')
+        .map(|(prefix, _)| format!("{prefix}.255:9"));
+
+    for i in 0..times {
+        if sock.send_to(&packet, "255.255.255.255:9").is_ok() {
+            sent = true;
+        }
+        if let Some(ref sb) = subnet_bcast {
+            if sock.send_to(&packet, sb).is_ok() {
+                sent = true;
+            }
+        }
+        if i + 1 < times {
+            std::thread::sleep(Duration::from_millis(280));
+        }
+    }
+    sent
+}
+
+fn detect_root_charge_node() -> (bool, String) {
+    let check_cmd = CHARGE_NODE_CANDIDATES
+        .iter()
+        .map(|p| format!("if [ -f '{p}' ]; then echo '{p}'; exit 0; fi"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if let Ok(out) = Command::new("su").args(["-c", &check_cmd]).output() {
+        if out.status.success() {
+            let found = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return (true, found);
+        }
+    }
+    (false, String::new())
+}
+
+fn read_battery_policy_state() -> Value {
+    let mut policy = json!({
+        "enabled": true,
+        "min_cap": 45,
+        "max_cap": 60,
+        "max_temp_c": 41.0
+    });
+    if let Ok(raw) = fs::read_to_string(BATTERY_POLICY_FILE) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let (Some(dst), Some(src)) = (policy.as_object_mut(), v.as_object()) {
+                for (k, val) in src {
+                    dst.insert(k.clone(), val.clone());
+                }
+            }
+        }
+    }
+    let live = get_battery_info();
+    let (has_root, node) = detect_root_charge_node();
+    json!({
+        "ok": true,
+        "root_supported": has_root && !node.is_empty(),
+        "has_root": has_root,
+        "charge_node": node,
+        "policy": policy,
+        "live_battery": live
+    })
+}
+
+fn save_battery_policy(body: &Value) -> Value {
+    let (has_root, node) = detect_root_charge_node();
+    if !has_root || node.is_empty() {
+        return json!({
+            "ok": false,
+            "root_supported": false,
+            "error": "当前设备未获得 Root 权限或不支持充电控制节点"
+        });
+    }
+    let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let min_cap = body.get("min_cap").and_then(|v| v.as_i64()).unwrap_or(45).clamp(20, 85);
+    let max_cap = body
+        .get("max_cap")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(60)
+        .clamp((min_cap + 5).min(95), 100);
+    let max_temp = body
+        .get("max_temp_c")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(41.0)
+        .clamp(35.0, 48.0);
+    let max_temp = (max_temp * 10.0).round() / 10.0;
+
+    let policy = json!({
+        "enabled": enabled,
+        "min_cap": min_cap,
+        "max_cap": max_cap,
+        "max_temp_c": max_temp,
+        "updated_at": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    });
+    let serialized = serde_json::to_string(&policy).unwrap_or_default();
+    let mut sync_cmd = format!(
+        "printf '%s\\n' '{}' > '{}' && chmod 644 '{}'",
+        serialized.replace('\'', "'\\''"),
+        BATTERY_POLICY_FILE,
+        BATTERY_POLICY_FILE
+    );
+    if !enabled {
+        sync_cmd.push_str(&format!(" && echo 1 > '{node}'"));
+    } else {
+        let cap = get_battery_info()
+            .get("capacity")
+            .and_then(|v| v.as_i64());
+        if let Some(c) = cap {
+            if c >= max_cap {
+                sync_cmd.push_str(&format!(" && echo 0 > '{node}'"));
+            } else if c <= min_cap {
+                sync_cmd.push_str(&format!(" && echo 1 > '{node}'"));
+            }
+        }
+    }
+    match Command::new("su").args(["-c", &sync_cmd]).status() {
+        Ok(s) if s.success() => {
+            let mut st = read_battery_policy_state();
+            if let Some(o) = st.as_object_mut() {
+                o.insert("saved".into(), json!(true));
+            }
+            st
+        }
+        _ => json!({"ok": false, "error": "写入 Root 电池策略失败"}),
+    }
+}
+
+async fn get_ping() -> impl IntoResponse {
+    Json(json!({"ok": true, "service": "grammer-hub-rs", "engine": "rust_static_aarch64"}))
+}
+
+async fn get_status(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let res = tokio::task::spawn_blocking(|| {
+        let env = load_env();
+        let ip = env
+            .get("PC_LAN_IP")
+            .cloned()
+            .unwrap_or_else(|| "192.168.1.10".to_string());
+        let port = env
+            .get("PC_SSH_PORT")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(22);
+
+        let (ssh_ok, tcp_ms) = check_ssh_banner(&ip, port, 1200);
+        let (pc_state, ping_ok, ping_ms) = if ssh_ok {
+            ("ONLINE", true, tcp_ms)
+        } else {
+            let (p_ok, p_ms) = ping_pc(&ip, 1);
+            (if p_ok { "BOOTING" } else { "OFFLINE" }, p_ok, p_ms)
+        };
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        json!({
+            "pc_ip": ip,
+            "pc_state": pc_state,
+            "ping_ok": ping_ok,
+            "ping_ms": ping_ms,
+            "ssh_ready": ssh_ok,
+            "battery": get_battery_info(),
+            "storage": get_storage_info(),
+            "services": {
+                "wol_sshd_8022": is_local_port_open(8022),
+                "sftp_sshd_8023": is_local_port_open(8023),
+                "openlist_5244": is_local_port_open(5244),
+                "home_hub_5245": true
+            },
+            "engine": "rust_static_aarch64",
+            "timestamp": ts
+        })
+    })
+    .await
+    .unwrap_or_else(|e| json!({"error": e.to_string()}));
+
+    Json(res).into_response()
+}
+
+async fn get_stream(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let action = q.get("action").cloned().unwrap_or_default();
+    if action != "wake-wait" && action != "sleep-wait" {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid action"}))).into_response();
+    }
+
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(32);
+    std::thread::spawn(move || {
+        let send = |line: String| {
+            let _ = tx.blocking_send(Ok(Event::default().data(line)));
+        };
+        let env = load_env();
+        let ip = env
+            .get("PC_LAN_IP")
+            .cloned()
+            .unwrap_or_else(|| "192.168.1.10".to_string());
+        let port = env
+            .get("PC_SSH_PORT")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(22);
+
+        if action == "wake-wait" {
+            let uu_buf = env
+                .get("UU_BUFFER_SEC")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(3);
+            let (ssh_ok, tcp_ms) = check_ssh_banner(&ip, port, 1000);
+            if ssh_ok {
+                send(format!("STAGE:ALREADY_ONLINE|0|{}", tcp_ms.unwrap_or(0.0)));
+                send("DONE".to_string());
+                return;
+            }
+            let t0 = Instant::now();
+            if !send_wol_burst(&env, 3) {
+                send("STAGE:WOL_ERROR|0|failed_to_send_wol".to_string());
+                send("DONE".to_string());
+                return;
+            }
+            send("STAGE:WOL_SENT|0|3_packets".to_string());
+            let mut ping_seen = false;
+            let mut resent = false;
+            loop {
+                let elapsed = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+                if elapsed > 65.0 {
+                    send(format!("STAGE:TIMEOUT|{elapsed}|no_response"));
+                    break;
+                }
+                let (s_ok, s_ms) = check_ssh_banner(&ip, port, 1200);
+                if s_ok {
+                    let ms = s_ms.unwrap_or(0.0);
+                    send(format!("STAGE:SSH_READY|{elapsed}|{ms}"));
+                    if uu_buf > 0 {
+                        std::thread::sleep(Duration::from_secs(uu_buf));
+                    }
+                    let total_sec = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+                    send(format!("STAGE:UU_READY|{total_sec}|{ms}"));
+                    break;
+                }
+                let (p_ok, p_ms) = ping_pc(&ip, 1);
+                if p_ok && !ping_seen {
+                    ping_seen = true;
+                    send(format!("STAGE:PING_UP|{elapsed}|{}", p_ms.unwrap_or(0.0)));
+                } else if !p_ok && !resent && elapsed >= 20.0 {
+                    resent = true;
+                    let _ = send_wol_burst(&env, 2);
+                    send(format!("STAGE:WOL_RETRY|{elapsed}|2_packets"));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        } else {
+            let user = env
+                .get("PC_SLEEP_USER")
+                .cloned()
+                .unwrap_or_else(|| "pc-sleep".to_string());
+            let (s_ok, _) = check_ssh_banner(&ip, port, 1000);
+            let (p_ok, _) = ping_pc(&ip, 1);
+            if !s_ok && !p_ok {
+                send("STAGE:ALREADY_ASLEEP|0|offline".to_string());
+                send("DONE".to_string());
+                return;
+            }
+            let t0 = Instant::now();
+            send("STAGE:SLEEP_SENT|0|triggering".to_string());
+            let sleep_key = PathBuf::from(HOME_DIR)
+                .join(".ssh")
+                .join("id_ed25519_sleep_pc");
+            let mut ssh_child = Command::new(PathBuf::from(BIN_DIR).join("ssh"))
+                .args([
+                    "-T",
+                    "-n",
+                    "-i",
+                    &sleep_key.to_string_lossy(),
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    "ConnectTimeout=10",
+                    &format!("{user}@{ip}"),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok();
+            let mut down_streak = 0u32;
+            loop {
+                let elapsed = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+                if elapsed > 30.0 {
+                    if let Some(ref mut c) = ssh_child {
+                        let _ = c.kill();
+                    }
+                    send(format!("STAGE:STILL_AWAKE|{elapsed}|pc_did_not_suspend"));
+                    break;
+                }
+                let (s_ok, _) = check_ssh_banner(&ip, port, 800);
+                let p_ok = if s_ok { true } else { ping_pc(&ip, 1).0 };
+                if !s_ok && !p_ok {
+                    down_streak += 1;
+                    if down_streak >= 3 {
+                        if let Some(ref mut c) = ssh_child {
+                            let _ = c.kill();
+                        }
+                        send(format!("STAGE:ASLEEP|{elapsed}|confirmed_offline"));
+                        break;
+                    }
+                } else {
+                    down_streak = 0;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        send("DONE".to_string());
+    });
+
+    let stream = ReceiverStream::new(rx);
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn get_offline_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    Json(st.offline.list_tasks()).into_response()
+}
+
+#[derive(Deserialize)]
+struct OfflineAddReq {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    target_dir: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn post_offline_add(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<OfflineAddReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match st.offline.add_task(&body.url, &body.target_dir, &body.name) {
+        Ok(task) => Json(json!({"ok": true, "task": task})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OfflineCancelReq {
+    #[serde(default)]
+    id: String,
+}
+
+async fn post_offline_cancel(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<OfflineCancelReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    Json(st.offline.cancel_task(&body.id)).into_response()
+}
+
+async fn get_search(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let query_s = q.get("q").cloned().unwrap_or_default();
+    let dir_s = q.get("dir").cloned().unwrap_or_else(|| "/".to_string());
+    match tokio::task::spawn_blocking(move || nas_ops::search_files(&query_s, &dir_s, 120)).await {
+        Ok(Ok(items)) => Json(json!({"ok": true, "items": items})).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_stats(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let path_s = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
+    match tokio::task::spawn_blocking(move || nas_ops::get_path_stats(&path_s)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_thumb(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let path_s = q.get("path").cloned().unwrap_or_default();
+    match nas_ops::get_or_create_thumb(&path_s, st.thumb_sem.clone()).await {
+        Ok((bytes, ctype)) => {
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExtractReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    target_dir: String,
+}
+
+async fn post_extract(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<ExtractReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || nas_ops::extract_archive(&body.path, &body.target_dir)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompressReq {
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    output_name: String,
+}
+
+async fn post_compress(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<CompressReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || {
+        nas_ops::compress_items(&body.dir, &body.names, &body.output_name)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_battery_policy(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let res = tokio::task::spawn_blocking(read_battery_policy_state)
+        .await
+        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+    Json(res).into_response()
+}
+
+async fn post_battery_policy(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let res = tokio::task::spawn_blocking(move || save_battery_policy(&body))
+        .await
+        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+    let code = if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (code, Json(res)).into_response()
+}
+
+async fn get_suite_status(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let res = tokio::task::spawn_blocking(suite::get_suite_status)
+        .await
+        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+    Json(res).into_response()
+}
+
+#[derive(Deserialize)]
+struct SuiteToggleReq {
+    #[serde(default)]
+    id: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn post_suite_toggle(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<SuiteToggleReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let res = tokio::task::spawn_blocking(move || suite::toggle_service(body.id.trim(), body.enabled))
+        .await
+        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+    let code = if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (code, Json(res)).into_response()
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("ensure-suite") {
+        suite::ensure_enabled_services();
+        println!("{}", suite::get_suite_status());
+        return;
+    }
+
+    // 启动时后台异步拉起全部已启用的家庭微服套件，并每 60 秒自愈巡检（0 额外看门狗进程开销）
+    tokio::spawn(async {
+        let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
+        }
+    });
+
+    let state = AppState {
+        offline: OfflineManager::new(),
+        thumb_sem: Arc::new(Semaphore::new(3)),
+    };
+
+    let app = Router::new()
+        .route("/api/ping", get(get_ping))
+        .route("/api/status", get(get_status))
+        .route("/api/stream", get(get_stream))
+        .route("/api/nas/offline/list", get(get_offline_list))
+        .route("/api/nas/offline/add", post(post_offline_add))
+        .route("/api/nas/offline/cancel", post(post_offline_cancel))
+        .route("/api/nas/search", get(get_search))
+        .route("/api/nas/stats", get(get_stats))
+        .route("/api/nas/thumb", get(get_thumb))
+        .route("/api/nas/archive/extract", post(post_extract))
+        .route("/api/nas/archive/compress", post(post_compress))
+        .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
+        .route("/api/suite/status", get(get_suite_status))
+        .route("/api/suite/toggle", post(post_suite_toggle))
+        .with_state(state);
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], PORT));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("bind 0.0.0.0:5245");
+    println!("grammer-hub-server (Rust static aarch64) listening on 0.0.0.0:{PORT}");
+    let _ = axum::serve(listener, app).await;
+}
