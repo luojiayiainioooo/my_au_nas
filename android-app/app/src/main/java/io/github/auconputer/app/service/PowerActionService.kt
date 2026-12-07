@@ -107,6 +107,11 @@ class PowerActionService : Service() {
                         finishWithResult("✅ 电脑本来就已开机在线", "延迟 ${ev.extra}ms，可直接连接远控", true)
                         if (!BuildConfig.IS_HUB_EDITION && cfg.autoLaunchOnReady) launchRemoteApp(applicationContext, cfg.autoLaunchPkg)
                     }
+                    "STAGE:WOL_ERROR" -> {
+                        completed = true
+                        vibrateError()
+                        finishWithResult("❌ 唤醒包发送失败", "请检查终端 nas.env 是否已配置正确的 PC_MAC", false)
+                    }
                     "STAGE:WOL_SENT" -> updateLive(0.30f, "⚡ [1/3] 唤醒包已送达", "${cfg.terminalName} 已连发 3 次魔术包，等待主板通电...")
                     "STAGE:WOL_RETRY" -> updateLive(0.45f, "🔁 正在补发唤醒包 (${ev.seconds}s)", "电脑尚未响应，终端已自动补发 WoL...")
                     "STAGE:PING_UP" -> updateLive(0.65f, "🔄 [2/3] 电脑主板已通电！", "耗时 ${ev.seconds}s，正在启动 Windows 系统服务...")

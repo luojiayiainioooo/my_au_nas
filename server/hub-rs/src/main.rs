@@ -193,12 +193,19 @@ fn find_pc_mac(env: &HashMap<String, String>) -> Option<String> {
             return Some(m.trim().to_string());
         }
     }
-    // 兼容历史 ~/wol.py 中已配置的 MAC
+    // 兼容历史 ~/wol.py 中已配置的 MAC（支持带分隔符或纯 12 位十六进制）
     let wol_py = PathBuf::from(HOME_DIR).join("wol.py");
     if let Ok(raw) = fs::read_to_string(wol_py) {
-        let re = Regex::new(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}").unwrap();
-        if let Some(m) = re.find(&raw) {
+        let re_sep = Regex::new(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}").unwrap();
+        if let Some(m) = re_sep.find(&raw) {
             return Some(m.as_str().to_string());
+        }
+        let re_plain = Regex::new(r"\b[0-9A-Fa-f]{12}\b").unwrap();
+        for m in re_plain.find_iter(&raw) {
+            let s = m.as_str();
+            if !s.eq_ignore_ascii_case("FFFFFFFFFFFF") {
+                return Some(s.to_string());
+            }
         }
     }
     None

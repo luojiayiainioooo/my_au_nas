@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent 协助部署</a> | <a href="./CHANGELOG.md">更新日志 (CHANGELOG)</a>
+  <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./docs/DEPLOY_GUIDE.md">📘 零基础保姆部署教程（国内直连）</a> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent 协助部署</a> | <a href="./CHANGELOG.md">更新日志 (CHANGELOG)</a>
 </p>
 
 <p align="center">

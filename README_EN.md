@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent Deploy Guide</a> | <a href="./CHANGELOG.md">Changelog</a>
+  <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./docs/DEPLOY_GUIDE.md">📘 Beginner Deploy Guide (CN Mirrors)</a> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent Deploy Guide</a> | <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
