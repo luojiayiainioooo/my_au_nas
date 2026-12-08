@@ -6,8 +6,8 @@ import io.github.auconputer.app.edition.BleController
 import io.github.auconputer.app.edition.BleDiscoveredDevice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import io.github.auconputer.app.data.SharedHttpPool
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -35,7 +35,7 @@ class BleBridgeClient(private val context: Context) : BleController {
         }
     }
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttpPool.baseClient.newBuilder()
         .connectTimeout(1500, TimeUnit.MILLISECONDS)
         .readTimeout(8000, TimeUnit.MILLISECONDS)
         .writeTimeout(3000, TimeUnit.MILLISECONDS)

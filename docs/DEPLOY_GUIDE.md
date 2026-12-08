@@ -173,6 +173,13 @@ curl -sI --max-time 5 https://mirrors.tuna.tsinghua.edu.cn | head -n 1
 
 继续在旧手机的 **Termux** 里操作。
 
+> **⚡ 懒人全自动入口（推荐，适配小米/HyperOS、OPPO/一加/ColorOS、vivo/OriginOS、华为/荣耀、三星 One UI 与原生 Android）**：
+> 如果不想手动逐条敲命令，直接把下面这一行贴进 Termux 回车即可全自动完成（内置 4 路国内镜像、自动识别 Root/免 Root 与手机品牌保活清单）：
+> ```bash
+> curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/auto-setup-android.sh | bash
+> ```
+> 若想了解每一步细节或手动排障，继续看下方 2.1 逐步教程：
+
 ### 2.1 加载「国内多线路自动测速下载」神助手
 为了保证你在国内**任何运营商（电信/联通/移动）**下都能飞速拉取 GitHub 文件不卡死，先复制下面这段函数贴进 Termux 回车（它会自动依次尝试 4 条国内线路，哪条通走哪条，还会校验文件是否损坏）：
 

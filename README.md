@@ -118,7 +118,8 @@ my_au_nas/
 │       ├── client/               # 客户端专属 (Coil RGB_565 限额 / ExoPlayer 超级岛 / 户外 Tailscale)
 │       └── main/                 # 双端共享基础层 (液态玻璃 UI / 配置 / 传输 / 电源控制)
 ├── server/
-│   ├── install-noroot.sh         # 旧手机 Termux 免 Root 一键部署脚本 (v2.4.0 纯 Rust 版)
+│   ├── auto-setup-android.sh     # 【推荐】全品牌主流安卓通用一键自动配置脚本 (国内多镜像 + Root/免 Root 自适应)
+│   ├── install-noroot.sh         # 旧版免 Root 一键部署脚本 (保留兼容)
 │   ├── hub-rs/                   # 纯静态 aarch64 Rust 控制中枢源码 (:5245)
 │   ├── termux/
 │   │   ├── nas-watchdog.sh       # 统一看门狗脚本 (含 OpenList GOMEMLIMIT)
@@ -142,13 +143,14 @@ my_au_nas/
 本项目完全开放并鼓励你使用自己的本地 AI Agent（**Antigravity / Claude Code / Cursor / Codex / Cline** 等），通过 ADB / SSH / Termux 像搭档一样一键替你完成部署、双端预配、去广告验收与排障。  
 👉 完整提示词模板与 Agent 执行避坑规范请直接查看：**[AGENT_DEPLOY.md](./AGENT_DEPLOY.md)**
 
-### 手动方式一：闲置安卓手机服务端一键部署（免 Root，约 1–2 分钟）
-1. 在闲置手机安装 **Termux**（建议从 F-Droid / GitHub Release 获取；需异地访问再装 **Tailscale**）。
-2. 打开 Termux 运行：
+### 手动方式一：全品牌主流安卓一键自动配置服务端（支持小米/OPPO/一加/vivo/华为/荣耀/三星/原生，约 1–2 分钟）
+1. 在闲置手机安装 **Termux**（推荐从清华 TUNA F-Droid 镜像安装；需异地访问再装 **Tailscale**）。
+2. 打开 Termux 运行以下**国内高速一键脚本**（自动识别机型 ROM、CPU 架构、Root/免 Root 状态并内置 4 路国内镜像）：
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/install-noroot.sh | bash
+   curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/auto-setup-android.sh | bash
    ```
-3. 脚本会自动配置 OpenList（`:5244`）、下载预编译静态 Rust 中枢（`:5245`）、生成随机高强度 Token 与密码，并打印一段配置 JSON。
+   > 也可使用直连：`curl -fsSL https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/auto-setup-android.sh | bash`
+3. 脚本会自动配置 OpenList（`:5244` + 低内存限流）、下载纯静态 Rust 中枢（`:5245`）、配置 SFTP（`:8023`）、生成随机高强度 Token 与密码，并输出对应手机品牌的防杀后台指南。
 
 ### 第二步：安装双端 App
 前往 [GitHub Releases](https://github.com/luojiayiainioooo/my_au_nas/releases) 下载对应安装包：

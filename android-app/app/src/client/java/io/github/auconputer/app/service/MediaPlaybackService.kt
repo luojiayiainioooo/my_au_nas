@@ -184,12 +184,12 @@ class MediaPlaybackService : Service() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                10_000, // minBufferMs
-                25_000, // maxBufferMs（防止高码率视频预缓冲暴涨占用 100+ MB）
-                1_500,  // bufferForPlaybackMs
-                3_000   // bufferForPlaybackAfterRebufferMs
+                8_000,  // minBufferMs
+                30_000, // maxBufferMs（户外弱网更抗抖动，受下方 12MB 内存红线严格约束）
+                900,    // bufferForPlaybackMs（加快户外首帧起播）
+                2_000   // bufferForPlaybackAfterRebufferMs（拖动进度条更快恢复）
             )
-            .setTargetBufferBytes(24 * 1024 * 1024)
+            .setTargetBufferBytes(12 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 

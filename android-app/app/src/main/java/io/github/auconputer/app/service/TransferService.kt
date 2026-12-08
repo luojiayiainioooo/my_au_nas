@@ -19,26 +19,31 @@ import io.github.auconputer.app.MainActivity
 import io.github.auconputer.app.R
 import io.github.auconputer.app.data.OpenListClient
 import io.github.auconputer.app.data.ServerConfigStore
+import io.github.auconputer.app.data.SharedHttpPool
 import io.github.auconputer.app.data.SmartEndpointResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 import java.util.Locale
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class TransferLiveState(
     val active: Boolean = false,
@@ -164,11 +169,7 @@ class TransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentJob: Job? = null
     private val openList = OpenListClient()
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .writeTimeout(600, TimeUnit.SECONDS)
-        .build()
+    private val http = SharedHttpPool.newClient(connectSec = 12, readSec = 180, writeSec = 600)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -373,6 +374,21 @@ class TransferService : Service() {
         }
     }
 
+    private fun probeRangeTotalBytes(rawUrl: String, tok: String): Long {
+        val probeReq = Request.Builder()
+            .url(rawUrl)
+            .header("Authorization", tok)
+            .header("Range", "bytes=0-0")
+            .build()
+        return runCatching {
+            http.newCall(probeReq).execute().use { resp ->
+                if (resp.code != 206) return@use -1L
+                val cr = resp.header("Content-Range") ?: return@use -1L
+                cr.substringAfterLast("/", "").trim().toLongOrNull() ?: -1L
+            }
+        }.getOrDefault(-1L)
+    }
+
     private suspend fun downloadSingleFile(
         host: String,
         nasPort: Int,
@@ -385,54 +401,109 @@ class TransferService : Service() {
         idxLabel: String
     ) {
         val rawUrl = openList.getDownloadUrl(host, nasPort, nasUser, nasPass, fullPath).getOrThrow()
-        val req = Request.Builder().url(rawUrl).header("Authorization", tok).build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val body = resp.body ?: error("空文件流")
-            val totalBytes = body.contentLength()
+        val subClean = relativeSubDir.trim('/').replace("\\", "/")
+        val relPath = if (subClean.isBlank()) {
+            "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer/$subClean"
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val dstUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("无法创建下载文件")
 
-            val subClean = relativeSubDir.trim('/').replace("\\", "/")
-            val relPath = if (subClean.isBlank()) {
-                "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer"
+        val startMs = System.currentTimeMillis()
+        try {
+            val rangeTotal = probeRangeTotalBytes(rawUrl, tok)
+            if (rangeTotal >= 4L * 1024L * 1024L) {
+                // 大文件 (>=4MB) 启用 4 线程 HTTP Range 并发分片直写（FileChannel 按偏移线程安全写入，总临时缓冲仅 256KB）
+                val pfd = contentResolver.openFileDescriptor(dstUri, "rw")
+                    ?: error("无法打开并发写入句柄")
+                pfd.use { fd ->
+                    FileOutputStream(fd.fileDescriptor).channel.use { channel ->
+                        val copied = AtomicLong(0L)
+                        val lastUiMs = AtomicLong(0L)
+                        val threadCount = 4
+                        val chunkSize = (rangeTotal + threadCount - 1) / threadCount
+                        coroutineScope {
+                            (0 until threadCount).map { partIdx ->
+                                val start = partIdx * chunkSize
+                                val end = minOf(rangeTotal - 1, start + chunkSize - 1)
+                                async(Dispatchers.IO) {
+                                    if (start > end) return@async
+                                    val partReq = Request.Builder()
+                                        .url(rawUrl)
+                                        .header("Authorization", tok)
+                                        .header("Range", "bytes=$start-$end")
+                                        .build()
+                                    http.newCall(partReq).execute().use { resp ->
+                                        if (resp.code != 206 && !resp.isSuccessful) error("分片 #$partIdx HTTP ${resp.code}")
+                                        val input = resp.body?.byteStream() ?: error("分片 #$partIdx 空流")
+                                        input.use { stream ->
+                                            val buf = ByteArray(64 * 1024)
+                                            var writePos = start
+                                            while (true) {
+                                                if (currentJob?.isCancelled == true) throw CancellationException("User canceled")
+                                                val r = stream.read(buf)
+                                                if (r <= 0) break
+                                                val bb = ByteBuffer.wrap(buf, 0, r)
+                                                while (bb.hasRemaining()) {
+                                                    val w = channel.write(bb, writePos)
+                                                    if (w <= 0) error("写入文件失败")
+                                                    writePos += w
+                                                }
+                                                val totalDone = copied.addAndGet(r.toLong())
+                                                val now = System.currentTimeMillis()
+                                                val prev = lastUiMs.get()
+                                                if ((now - prev >= 300 || totalDone >= rangeTotal) && lastUiMs.compareAndSet(prev, now)) {
+                                                    publishProgress(false, fileName, idxLabel, totalDone, rangeTotal, startMs, now)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                        channel.force(false)
+                    }
+                }
             } else {
-                "${Environment.DIRECTORY_DOWNLOADS}/my_au_conputer/$subClean"
-            }
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val dstUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("无法创建下载文件")
-
-            val startMs = System.currentTimeMillis()
-            var lastUiMs = 0L
-            try {
-                contentResolver.openOutputStream(dstUri)?.use { out ->
-                    body.byteStream().use { input ->
-                        val buf = ByteArray(64 * 1024)
-                        var copied = 0L
-                        while (true) {
-                            if (currentJob?.isCancelled == true) throw CancellationException("User canceled")
-                            val r = input.read(buf)
-                            if (r <= 0) break
-                            out.write(buf, 0, r)
-                            copied += r
-                            val now = System.currentTimeMillis()
-                            if (now - lastUiMs >= 350 || (totalBytes > 0 && copied >= totalBytes)) {
-                                lastUiMs = now
-                                publishProgress(false, fileName, idxLabel, copied, totalBytes, startMs, now)
+                // 小文件 (<4MB) 或不支持 Range：保持单线程流式直写
+                val req = Request.Builder().url(rawUrl).header("Authorization", tok).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val body = resp.body ?: error("空文件流")
+                    val totalBytes = body.contentLength()
+                    var lastUiMs = 0L
+                    contentResolver.openOutputStream(dstUri)?.use { out ->
+                        body.byteStream().use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            var copied = 0L
+                            while (true) {
+                                if (currentJob?.isCancelled == true) throw CancellationException("User canceled")
+                                val r = input.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                copied += r
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiMs >= 350 || (totalBytes > 0 && copied >= totalBytes)) {
+                                    lastUiMs = now
+                                    publishProgress(false, fileName, idxLabel, copied, totalBytes, startMs, now)
+                                }
                             }
                         }
-                    }
-                } ?: error("输出流打开失败")
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                contentResolver.update(dstUri, values, null, null)
-            } catch (e: Exception) {
-                contentResolver.delete(dstUri, null, null)
-                throw e
+                    } ?: error("输出流打开失败")
+                }
             }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(dstUri, values, null, null)
+        } catch (e: Exception) {
+            contentResolver.delete(dstUri, null, null)
+            throw e
         }
     }
 

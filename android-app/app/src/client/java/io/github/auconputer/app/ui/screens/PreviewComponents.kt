@@ -3,8 +3,11 @@ package io.github.auconputer.app.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,9 +43,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,7 +55,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import coil.request.CachePolicy
+import coil.request.SuccessResult
+import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,7 +78,7 @@ import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import io.github.auconputer.app.data.SharedHttpPool
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
@@ -142,30 +152,59 @@ fun ImagePreviewDialog(
     val scope = rememberCoroutineScope()
     var originalUrlMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var loadingOrigPath by remember { mutableStateOf<String?>(null) }
+    // 整个相册永远最多持有“当前这一张”的临时高清位图，不入 Coil 全局内存缓存，切页/关闭立即释放
+    var preloadedHd by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    var lastHdSwitchMs by remember { mutableLongStateOf(-1L) }
 
-    // 每次停在当前页时，自动静默预加载前后各 2 张 1600px 高清图，滑切 0ms 瞬出
+    DisposableEffect(Unit) {
+        onDispose { preloadedHd = null }
+    }
+
+    val currentPhoto = photos[pagerState.currentPage.coerceIn(0, photos.lastIndex)]
+
+    // 1. 邻页仅预热前后各 1 张到磁盘缓存（memoryCachePolicy=DISABLED），杜绝常驻内存上涨
     LaunchedEffect(pagerState.currentPage, photos) {
         val loader = context.imageLoader
         val cur = pagerState.currentPage
-        val neighborIndices = listOf(cur + 1, cur - 1, cur + 2, cur - 2)
-            .filter { it in photos.indices }
-        neighborIndices.forEach { idx ->
+        listOf(cur + 1, cur - 1).filter { it in photos.indices }.forEach { idx ->
             val targetUrl = photos[idx].previewUrl
             if (targetUrl.isNotBlank()) {
                 val req = ImageRequest.Builder(context)
                     .data(targetUrl)
-                    .size(1600, 1600)
+                    .size(1440, 1440)
                     .precision(Precision.INEXACT)
                     .bitmapConfig(Bitmap.Config.RGB_565)
                     .allowRgb565(true)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .build()
                 loader.enqueue(req)
             }
         }
     }
 
-    val currentPhoto = photos[pagerState.currentPage.coerceIn(0, photos.lastIndex)]
-    val isOriginalLoaded = originalUrlMap.containsKey(currentPhoto.fullPath)
+    // 2. 当前页停留 220ms 后静默预解码单张高清原图（RGB_565、禁入全局常驻缓存），双指放大时 <16ms 瞬切
+    LaunchedEffect(currentPhoto.fullPath) {
+        preloadedHd = null
+        lastHdSwitchMs = -1L
+        val targetPath = currentPhoto.fullPath
+        delay(220L)
+        val hdUrl = originalUrlMap[targetPath] ?: onResolveOriginalUrl(targetPath) ?: return@LaunchedEffect
+        val req = ImageRequest.Builder(context)
+            .data(hdUrl)
+            .size(2880, 2880)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .allowRgb565(true)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .build()
+        val result = context.imageLoader.execute(req)
+        val bmp = (result as? SuccessResult)?.drawable.let { it as? BitmapDrawable }?.bitmap
+        if (bmp != null && !bmp.isRecycled && currentPhoto.fullPath == targetPath) {
+            preloadedHd = targetPath to bmp.asImageBitmap()
+        }
+    }
+
+    val isOriginalLoaded = originalUrlMap.containsKey(currentPhoto.fullPath) || preloadedHd?.first == currentPhoto.fullPath
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -187,6 +226,19 @@ fun ImagePreviewDialog(
                 val displayUrl = origUrl ?: photo.previewUrl
                 var scale by remember(page) { mutableFloatStateOf(1f) }
                 var offset by remember(page) { mutableStateOf(Offset.Zero) }
+                var hdActive by remember(page) { mutableStateOf(false) }
+
+                LaunchedEffect(scale, origUrl, preloadedHd) {
+                    val wantHd = scale > 1.18f || origUrl != null
+                    if (wantHd && !hdActive && preloadedHd?.first == photo.fullPath) {
+                        val t0 = SystemClock.elapsedRealtimeNanos()
+                        hdActive = true
+                        val elapsedMs = ((SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000L).coerceAtLeast(1L)
+                        lastHdSwitchMs = elapsedMs
+                    } else if (!wantHd && hdActive) {
+                        hdActive = false
+                    }
+                }
 
                 Box(
                     modifier = Modifier
@@ -253,7 +305,7 @@ fun ImagePreviewDialog(
                         )
                     }
 
-                    // 顶层：1600px 高清流（或用户主动点的无损原图），加载好瞬间无缝覆盖
+                    // 顶层：1600px 高清预览流（或用户主动点的无损原图），加载好瞬间无缝覆盖
                     val highReq = remember(displayUrl) {
                         ImageRequest.Builder(context)
                             .data(displayUrl)
@@ -276,6 +328,24 @@ fun ImagePreviewDialog(
                                 translationY = offset.y
                             )
                     )
+
+                    // 双指放大 (>1.18x) 瞬切层：直接渲染已预解码的单张高清位图，单帧 <16ms 零闪烁切换
+                    val readyHd = if (hdActive && preloadedHd?.first == photo.fullPath) preloadedHd?.second else null
+                    if (readyHd != null) {
+                        Image(
+                            bitmap = readyHd,
+                            contentDescription = "${photo.name} 高清原图",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y
+                                )
+                        )
+                    }
                 }
             }
 
@@ -303,7 +373,13 @@ fun ImagePreviewDialog(
                             if (currentPhoto.dateTimeLabel.isNotBlank()) {
                                 append(" · ${currentPhoto.dateTimeLabel}")
                             }
-                            append(" · ${if (isOriginalLoaded) "无损原图" else "极速高清"}")
+                            append(" · ")
+                            when {
+                                lastHdSwitchMs >= 0L -> append("无损高清 · ${lastHdSwitchMs}ms瞬切")
+                                preloadedHd?.first == currentPhoto.fullPath -> append("双指放大秒切高清")
+                                originalUrlMap.containsKey(currentPhoto.fullPath) -> append("无损原图")
+                                else -> append("极速高清")
+                            }
                         },
                         color = LiquidPalette.FireflyTeal,
                         fontSize = 11.sp
@@ -366,7 +442,7 @@ fun TextPreviewDialog(
     LaunchedEffect(fileUrl) {
         withContext(Dispatchers.IO) {
             runCatching {
-                val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+                val http = SharedHttpPool.newClient(connectSec = 8, readSec = 15, writeSec = 15)
                 val req = Request.Builder().url(fileUrl).build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")

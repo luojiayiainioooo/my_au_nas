@@ -67,7 +67,7 @@ import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidPillBadge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import io.github.auconputer.app.data.SharedHttpPool
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -87,10 +87,7 @@ private suspend fun fetchToDocCache(context: Context, fileUrl: String, fileName:
         val dst = File(dir, safe)
         if (dst.exists() && dst.length() > 0L) return@withContext dst
 
-        val http = OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
+        val http = SharedHttpPool.newClient(connectSec = 12, readSec = 60, writeSec = 30)
         val req = Request.Builder().url(fileUrl).build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("下载文档失败 HTTP ${resp.code}")
@@ -204,8 +201,15 @@ fun PdfPreviewDialog(
                                 .graphicsLayer(scaleX = zoomScale, scaleY = zoomScale),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val isZoomedHd = zoomScale > 1.35f
                             items(pageCount) { index ->
-                                PdfPageBitmapItem(renderer = renderer, pageIndex = index, totalPages = pageCount, lock = renderLock)
+                                PdfPageBitmapItem(
+                                    renderer = renderer,
+                                    pageIndex = index,
+                                    totalPages = pageCount,
+                                    lock = renderLock,
+                                    highRes = isZoomedHd
+                                )
                             }
                         }
                     }
@@ -220,16 +224,26 @@ private fun PdfPageBitmapItem(
     renderer: PdfRenderer,
     pageIndex: Int,
     totalPages: Int,
-    lock: Any
+    lock: Any,
+    highRes: Boolean = false
 ) {
     var bmp by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(pageIndex) {
+    DisposableEffect(pageIndex) {
+        onDispose {
+            val old = bmp
+            bmp = null
+            if (old != null && !old.isRecycled) old.recycle()
+        }
+    }
+
+    LaunchedEffect(pageIndex, highRes) {
+        val targetW = if (highRes) 2200 else 1200
+        if (bmp != null && (bmp?.width ?: 0) >= targetW) return@LaunchedEffect
         val rendered = withContext(Dispatchers.IO) {
             synchronized(lock) {
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
-                        val targetW = 1240
                         val targetH = ((targetW.toFloat() / page.width.coerceAtLeast(1)) * page.height).toInt().coerceAtLeast(100)
                         val b = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         Canvas(b).drawColor(AndroidColor.WHITE)
@@ -239,7 +253,11 @@ private fun PdfPageBitmapItem(
                 }.getOrNull()
             }
         }
-        bmp = rendered
+        if (rendered != null) {
+            val prev = bmp
+            bmp = rendered
+            if (prev != null && prev !== rendered && !prev.isRecycled) prev.recycle()
+        }
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {

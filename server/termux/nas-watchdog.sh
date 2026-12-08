@@ -45,7 +45,7 @@ ensure_openlist() {
         OPENLIST_BIN="$BIN_DIR/openlist"
     fi
     if [ -x "$OPENLIST_BIN" ] && ! pgrep -f "openlist server" >/dev/null 2>&1; then
-        GOGC=40 GOMEMLIMIT=40MiB nohup "$OPENLIST_BIN" server --data "$NAS_DIR/openlist-data" >> "$LOG_DIR/openlist.log" 2>&1 &
+        GOGC=30 GOMEMLIMIT=24MiB nohup "$OPENLIST_BIN" server --data "$NAS_DIR/openlist-data" >> "$LOG_DIR/openlist.log" 2>&1 &
     fi
 }
 

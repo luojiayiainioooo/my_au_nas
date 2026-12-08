@@ -124,6 +124,7 @@ import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.NasFileItem
 import io.github.auconputer.app.data.OpenListClient
 import io.github.auconputer.app.data.ServerConfig
+import io.github.auconputer.app.data.RouteType
 import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.service.MediaPlaybackService
 import io.github.auconputer.app.service.MediaQueueItem
@@ -295,6 +296,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     val extrasStore = remember { NasExtrasStore(context) }
 
     var activeHost by remember { mutableStateOf("") }
+    var activeRouteType by remember { mutableStateOf(RouteType.NONE) }
     var currentPath by remember { mutableStateOf("/") }
     var files by remember { mutableStateOf<List<NasFileItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -373,6 +375,32 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         }
     }
 
+    suspend fun resolveDirectOrFetchUrl(item: NasFileItem, fullPath: String): Result<String> {
+        OpenListClient.buildDirectUrl(activeHost, config.nasPort, fullPath, item.sign)?.let {
+            return Result.success(it)
+        }
+        return client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
+    }
+
+    fun applyDirListing(host: String, routeType: RouteType, path: String, list: List<NasFileItem>) {
+        files = if (path == "/") list.filter { it.name != ".Trash" } else list
+        currentPath = path
+        errorMsg = null
+        selectedNames = emptySet()
+        globalSearchResults = null
+        val fileOnly = list.filter { !it.isDir }
+        val imgCount = fileOnly.count { detectPreviewKind(it.name) == PreviewKind.IMAGE }
+        if (imgCount > 0) {
+            if (viewMode == FileViewMode.LIST && fileOnly.size >= 3 && imgCount * 10 >= fileOnly.size * 7) {
+                viewMode = FileViewMode.TIMELINE
+            }
+            // 仅局域网触发全目录服务端预热，避免户外弱网抢占前景带宽
+            if (routeType == RouteType.LAN) {
+                scope.launch { hubClient.warmupDirThumbs(host, config.hubPort, config.hubToken, path) }
+            }
+        }
+    }
+
     suspend fun loadDir(path: String = currentPath, forceRefresh: Boolean = false) {
         if (!config.isConfigured) {
             errorMsg = "请先在「设置」页填写服务器 IP 与网盘密码"
@@ -384,51 +412,49 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             privateEnterTarget = lockedRoot to path
             return
         }
-        loading = true
-        val ep = SmartEndpointResolver.resolve(config)
+        val ep = SmartEndpointResolver.resolve(config, forceRefresh = forceRefresh)
         activeHost = ep.host
+        activeRouteType = ep.routeType
         if (ep.host.isBlank()) {
             errorMsg = "无法连接服务器"
             loading = false
             return
         }
-        // 同步服务端隐私文件夹列表（极轻量 <2ms）
-        hubClient.fetchPrivateFolders(ep.host, config.hubPort, config.hubToken)
-            .onSuccess { latest ->
-                privatePaths = latest
-            }
-        val lockedAfterSync = findLockedPrivateRoot(path)
-        if (lockedAfterSync != null) {
+        // SWR 目录秒开：命中内存缓存立即渲染 0ms 出列表，后台静默拉取最新列表
+        val cachedList = if (!forceRefresh) OpenListClient.getCachedDir(ep.host, config.nasPort, path) else null
+        if (cachedList != null) {
+            applyDirListing(ep.host, ep.routeType, path, cachedList)
             loading = false
-            privateEnterPwd = ""
-            privateEnterTarget = lockedAfterSync to path
-            return
+        } else {
+            loading = true
+        }
+        // 隐私目录列表改为缓存 + 后台并发同步，不再阻塞主路径
+        HomeHubClient.getCachedPrivateFolders(ep.host, config.hubPort)?.let { privatePaths = it }
+        scope.launch {
+            hubClient.fetchPrivateFolders(ep.host, config.hubPort, config.hubToken, forceRefresh = forceRefresh)
+                .onSuccess { latest ->
+                    privatePaths = latest
+                    val newlyLocked = findLockedPrivateRoot(currentPath)
+                    if (newlyLocked != null) {
+                        files = emptyList()
+                        privateEnterPwd = ""
+                        privateEnterTarget = newlyLocked to currentPath
+                    }
+                }
         }
         if (path == TRASH_DIR) {
             client.mkdir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, TRASH_DIR)
         }
         client.listDir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, path, forceRefresh)
             .onSuccess { list ->
-                // 正常根目录隐藏 .Trash，通过顶部回收站按钮进入
-                files = if (path == "/") list.filter { it.name != ".Trash" } else list
-                currentPath = path
-                errorMsg = null
-                selectedNames = emptySet()
-                globalSearchResults = null
-                // 异步通知服务端预热本目录缩略图（EXIF 0.5ms 秒提，不阻塞 UI）
-                val fileOnly = list.filter { !it.isDir }
-                val imgCount = fileOnly.count { detectPreviewKind(it.name) == PreviewKind.IMAGE }
-                if (imgCount > 0) {
-                    // 进入纯照片相册目录时，自动优先切到「时间轴」按天分组浏览
-                    if (viewMode == FileViewMode.LIST && fileOnly.size >= 3 && imgCount * 10 >= fileOnly.size * 7) {
-                        viewMode = FileViewMode.TIMELINE
-                    }
-                    scope.launch {
-                        hubClient.warmupDirThumbs(ep.host, config.hubPort, config.hubToken, path)
-                    }
+                if (cachedList == null || cachedList != list || currentPath != path) {
+                    applyDirListing(ep.host, ep.routeType, path, list)
                 }
             }
-            .onFailure { errorMsg = it.message ?: "读取目录失败" }
+            .onFailure {
+                SmartEndpointResolver.invalidate()
+                if (cachedList == null) errorMsg = it.message ?: "读取目录失败"
+            }
         loading = false
     }
 
@@ -489,25 +515,35 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             .onFailure { Toast.makeText(context, "还原失败: ${it.message}", Toast.LENGTH_LONG).show() }
     }
 
-    /** 启动同目录播放列表连播 + 自动断点续播 */
+    /** 启动同目录播放列表连播 + 自动断点续播（优先 0 RTT 本地 sign 直链，零串行等待） */
     fun playMediaWithDirQueue(clickedItem: NasFileItem, isVideo: Boolean, orderedList: List<NasFileItem>) {
         val sameKind = orderedList.filter { !it.isDir && detectPreviewKind(it.name) == if (isVideo) PreviewKind.VIDEO else PreviewKind.AUDIO }
         val targetList = if (sameKind.any { it.name == clickedItem.name }) sameKind else listOf(clickedItem)
         val startIdx = targetList.indexOfFirst { it.name == clickedItem.name }.coerceAtLeast(0)
+        // 若全部已有 sign，0ms 本地同步拼完直接起播，无需转圈
+        val instantQueue = targetList.mapNotNull { f ->
+            val fp = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}"
+            OpenListClient.buildDirectUrl(activeHost, config.nasPort, fp, f.sign)?.let { url ->
+                MediaQueueItem(remotePath = fp, title = f.name, url = url, isVideo = isVideo)
+            }
+        }
+        if (instantQueue.size == targetList.size && instantQueue.isNotEmpty()) {
+            MediaPlaybackService.playQueue(context, instantQueue, startIdx.coerceIn(0, instantQueue.lastIndex))
+            showMediaPlayer = true
+            return
+        }
         busyLabel = "正在加载播放列表..."
         scope.launch {
             val queue = mutableListOf<MediaQueueItem>()
             for (f in targetList) {
                 val fp = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}"
-                val urlRes = client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fp)
-                urlRes.onSuccess { url ->
+                resolveDirectOrFetchUrl(f, fp).onSuccess { url ->
                     queue += MediaQueueItem(remotePath = fp, title = f.name, url = url, isVideo = isVideo)
                 }
             }
             busyLabel = null
             if (queue.isNotEmpty()) {
-                val safeIdx = startIdx.coerceIn(0, queue.lastIndex)
-                MediaPlaybackService.playQueue(context, queue, safeIdx)
+                MediaPlaybackService.playQueue(context, queue, startIdx.coerceIn(0, queue.lastIndex))
                 showMediaPlayer = true
             } else {
                 Toast.makeText(context, "获取播放链接失败", Toast.LENGTH_SHORT).show()
@@ -532,7 +568,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 val full = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}"
                 val res = client.downloadToShareCache(
                     context, activeHost, config.nasPort, config.nasUsername, config.nasPassword,
-                    full, f.name
+                    full, f.name, f.sign
                 ) { pct ->
                     busyLabel = "正在拉取 (${idx + 1}/${onlyFiles.size}) ${f.name} (${(pct * 100).toInt()}%)"
                 }
@@ -1091,11 +1127,13 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         val items = imgs.map { img ->
             val fp = if (currentPath == "/") "/${img.name}" else "${currentPath.trimEnd('/')}/${img.name}"
             val dateInfo = extractPhotoDateInfo(img.name, img.modified)
+            val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
+            val previewW = if (activeRouteType == RouteType.TAILSCALE) 1200 else 1600
             GalleryPhotoItem(
                 name = img.name,
                 fullPath = fp,
-                thumbUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, 360),
-                previewUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, 1600),
+                thumbUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, thumbW),
+                previewUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, previewW),
                 dateTimeLabel = dateInfo.displayDateTime
             )
         }
@@ -1108,7 +1146,15 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             photos = galleryItems,
             initialIndex = startIdx,
             onResolveOriginalUrl = { fullPath ->
-                client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath).getOrNull()
+                val matched = files.firstOrNull { f ->
+                    val fp = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}"
+                    fp == fullPath
+                }
+                if (matched != null) {
+                    resolveDirectOrFetchUrl(matched, fullPath).getOrNull()
+                } else {
+                    client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath).getOrNull()
+                }
             },
             onDownload = { photo ->
                 TransferService.startDownload(context, photo.fullPath, photo.name)
@@ -1438,7 +1484,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                         playMediaWithDirQueue(item, kind == PreviewKind.VIDEO, displayedFiles)
                                     } else {
                                         scope.launch {
-                                            client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
+                                            resolveDirectOrFetchUrl(item, fullPath)
                                                 .onSuccess { url ->
                                                     when (kind) {
                                                         PreviewKind.TEXT -> previewText = item.name to url
@@ -1490,7 +1536,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                 onClick = {
                                     selectedItem = null
                                     scope.launch {
-                                        client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
+                                        resolveDirectOrFetchUrl(item, fullPath)
                                             .onSuccess { url -> openStreamInExternalApp(context, url, kind, item.name) }
                                     }
                                 }
@@ -1526,7 +1572,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                             onClick = {
                                 selectedItem = null
                                 scope.launch {
-                                    client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
+                                    resolveDirectOrFetchUrl(item, fullPath)
                                         .onSuccess { url ->
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             cm.setPrimaryClip(ClipData.newPlainText("url", url))
@@ -2266,8 +2312,9 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                             val isChecked = item.name in selectedNames
                             val kind = detectPreviewKind(item.name)
                             val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                            val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
                             val tUrl = if (kind == PreviewKind.IMAGE || kind == PreviewKind.VIDEO) {
-                                buildThumbUrl(activeHost, config.hubPort, config.hubToken, full)
+                                buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
                             } else ""
                             GridMediaTile(
                                 item = item,
@@ -2298,8 +2345,9 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         val isChecked = item.name in selectedNames
                         val kind = detectPreviewKind(item.name)
                         val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                        val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
                         val tUrl = if (kind == PreviewKind.IMAGE || kind == PreviewKind.VIDEO) {
-                            buildThumbUrl(activeHost, config.hubPort, config.hubToken, full)
+                            buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
                         } else ""
                         GridMediaTile(
                             item = item,
@@ -2346,8 +2394,9 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                     val isChecked = item.name in selectedNames
                     val kind = detectPreviewKind(item.name)
                     val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                    val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
                     val thumbUrl = if (!item.isDir && (kind == PreviewKind.IMAGE || kind == PreviewKind.VIDEO)) {
-                        buildThumbUrl(activeHost, config.hubPort, config.hubToken, full)
+                        buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
                     } else ""
                     LiquidGlassCard(
                         cornerRadius = 18.dp,
