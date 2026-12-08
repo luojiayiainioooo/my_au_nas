@@ -154,8 +154,8 @@ my_au_nas/
 
 ### 第二步：安装双端 App
 前往 [GitHub Releases](https://github.com/luojiayiainioooo/my_au_nas/releases) 下载对应安装包：
-- **闲置服务器手机**：安装 `my_au_nas-hub-v2.6.0.apk`（约 `3.0 MB`），粘贴配置 JSON；如需控制蓝牙灯带，点一次「扫描附近设备」绑定你自己的灯带后即可划掉界面后台静默运行。
-- **日常随身手机 / 平板**：安装 `my_au_nas-client-v2.6.0.apk`（约 `5.2 MB`），打开 **设置 → 粘贴导入** 刚才生成的 JSON 即可秒连。
+- **闲置服务器手机**：安装 `my_au_nas-hub-v2.7.0.apk`（约 `3.0 MB`），粘贴配置 JSON；如需控制蓝牙灯带，点一次「扫描附近设备」绑定你自己的灯带后即可划掉界面后台静默运行。
+- **日常随身手机 / 平板**：安装 `my_au_nas-client-v2.7.0.apk`（约 `5.3 MB`），打开 **设置 → 粘贴导入** 刚才生成的 JSON 即可秒连。
 
 ### 第三步（可选）：全屋与外出免广告 DNS
 - 若闲置手机已 Root，将 `AdGuardHome` 放入 `~/nas-service/suite/bin/AdGuardHome` 并在 Hub 看板一键开启，即监听 `:53` DNS 与 `:3000` 管理面板。

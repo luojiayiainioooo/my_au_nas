@@ -1,6 +1,33 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.6.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.7.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v2.7.0] - 2026-12-08 — 户外网盘极速引擎 · 4 线程分片下载 · 双指放大 <16ms 瞬切高清 · 全安卓一键脚本
+
+### 中文更新说明
+- **⚡ 户外网盘交互提速 15～20 倍（彻底拆除串行瀑布流）**：
+  - **并发竞速 + 会话缓存选路（`SmartEndpointResolver`）**：告别户外每次切目录白等 `800ms` 局域网超时；引入 `45s` 端点缓存（缓存命中 `0ms`）与 `350ms` Happy Eyeballs 并发探测，连接失败自动失效重探。
+  - **60 目录 SWR 0ms 秒开（`OpenListClient` + `FilesScreen`）**：切进子目录、返回上级、切 Tab 立即 `0ms` 渲染内存缓存，后台静默复用长连接刷新；隐私目录列表同步移至 30s 缓存 + 后台并发，不再阻塞主路径。
+  - **0 RTT 直链播放列表**：修复多视频/音频目录逐个串行请求 `/api/fs/get` 的卡顿，直接利用 `item.sign` 本地 `0ms` 拼完播放列表瞬间起播；户外 Tailscale 路由下九宫格缩略图自动切换 `220px` 轻量档并跳过后台全目录预热。
+- **🚀 大文件 4 线程 HTTP Range 并发分片下载（`TransferService`）**：
+  - 对 `≥ 4 MB` 且支持 `HTTP 206 Partial Content` 的文件自动启用 **4 线程并发分片下载**，通过 `FileChannel` 按偏移直写 `MediaStore`（零双倍磁盘空间、总临时缓冲仅 `256 KB`），局域网 20 MB 实测从 `8.54 MB/s` 提速至 **`13.59 MB/s`（+59.1%）**，户外 5G 跑满家庭宽带上行极限；小文件或不支持 Range 自动回退单线程。
+- **🔍 双指放大 `<16ms` 瞬切无损高清（零新增依赖、不涨常驻内存）**：
+  - 照片预览停留在当前页 `220ms` 后后台静默预解码“仅当前这一张”高清原图（`2880px / RGB_565`，强制 `CachePolicy.DISABLED` 不入全局常驻缓存），双指放大（`>1.18x`）或双击放大单帧 `<16ms` 无缝瞬切并在顶部实时展示瞬切毫秒，切页/关闭立即释放；PDF 双指放大（`>1.35x`）自动切换 `2200px` 高清重绘并在离开页面时主动 `recycle()`。
+- **🪶 全 App 内存与代码深度瘦身**：
+  - 新增 `SharedHttpPool` 全局唯一连接池与线程池，收编原分散在 7 处的独立 `OkHttpClient`；Coil 内存上限砍半（`12% → 6%`，磁盘 `160MB → 64MB`），ExoPlayer 缓冲上限砍半（`24MB → 12MB`，起播缓冲 `1500ms → 900ms`）；客户端 APK 稳定维持 **`5.33 MB`**，真机静默常驻 PSS 仅 **`62–67 MB`**。
+  - 清理 `HomeHubClient.kt` 中 500+ 行零调用历史死代码并重构公共 JSON 引擎（单文件从 `1,531` 行精简至 `462` 行，`-69.8%`）；OPPO 服务端 `openlist` 内存限流收紧至 `GOGC=30 GOMEMLIMIT=24MiB`。
+- **📱 全品牌主流安卓通用一键自动配置脚本 & 小白教程**：
+  - 新增 `server/auto-setup-android.sh`（适配小米/HyperOS、OPPO/一加/ColorOS、vivo/OriginOS、华为/荣耀、三星 One UI 与原生 Android），内置清华 TUNA + 4 路国内 GitHub 镜像自动故障转移、自动识别 CPU 架构与 Root/免 Root 状态、Android 12+ 幽灵进程处理与全端口健康自检。
+  - 新增零基础保姆级部署教程 `docs/DEPLOY_GUIDE.md`；修复旧版 `wol.py` 无冒号 12 位 MAC 兼容及 `STAGE:WOL_ERROR` 客户端错误提示。
+
+### English Summary
+- **15–20x Faster Outdoor NAS Browsing**: Upgraded `SmartEndpointResolver` with 45s endpoint caching (0 ms hit) + 350 ms Happy-Eyeballs concurrent probing; added 60-dir SWR memory cache for instant 0 ms folder navigation; moved private-folder sync off the critical path; switched media playlists and previews to 0-RTT local `item.sign` direct URLs; added adaptive `220px` thumbnails on Tailscale routes.
+- **4-Thread HTTP Range Chunked Downloads**: `TransferService` now splits `≥4 MB` HTTP 206 files into 4 concurrent streams writing directly to `MediaStore` via `FileChannel` (256 KB total temp buffer, +59.1% measured LAN throughput from `8.54` to `13.59 MB/s`), with automatic single-stream fallback.
+- **<16 ms Pinch-to-Zoom HD Switch (Zero Persistent RAM Growth)**: Silently pre-decodes only the current photo (`2880px / RGB_565`, `CachePolicy.DISABLED`) after 220 ms dwell for single-frame `<16 ms` HD switch on pinch/double-tap zoom, immediately releasing on page change/dismiss; PDF zoom (`>1.35x`) re-renders at `2200px` and recycles bitmaps on exit.
+- **Memory & Codebase Slimming**: Unified 7 separate `OkHttpClient` instances into `SharedHttpPool`, halved Coil (`12%→6%`) and ExoPlayer (`24MB→12MB`) memory caps, pruned 1,069 lines of dead/boilerplate code in `HomeHubClient.kt`, and tightened OpenList `GOMEMLIMIT=24MiB`.
+- **Universal Android Auto-Setup Script & CN-Mirror Beginner Guide**: Added `server/auto-setup-android.sh` (Xiaomi/OPPO/OnePlus/vivo/Huawei/Honor/Samsung/AOSP, Root/No-Root auto-detect, multi-mirror fallback, Android 12+ phantom-process handling), `docs/DEPLOY_GUIDE.md`, and WoL 12-hex MAC fallback / error notification fixes.
 
 ---
 

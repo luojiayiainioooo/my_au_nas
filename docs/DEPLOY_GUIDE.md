@@ -1,6 +1,6 @@
 # 📘 my_au_nas 终极傻瓜保姆级部署手册（中国大陆零梯子高速直连版）
 
-> **适用版本**：`v2.6.0` 及以上  
+> **适用版本**：`v2.7.0` 及以上  
 > **阅读前提**：**不需要懂任何代码，不需要科学上网（全程中国大陆高速直连镜像），不需要自己编译程序。**  
 > **预计耗时**：基础私有网盘 + 户外远程约 **20 分钟**；全套（含远程开机 + 远程控灯 + 全屋去广告）约 **45 分钟**。
 
@@ -54,8 +54,8 @@ flowchart LR
 | 2 | **Termux** + **Termux:Boot** | 旧手机 | 运行 NAS 服务端与开机自启 | 通过配好清华源的 F-Droid 秒下，或通过国内 GitHub 加速链接直下 |
 | 3 | **Rust 中枢 (`grammer-hub-server`)** | 旧手机 Termux | 核心大脑（`:5245`） | 第 2 章用内置的**多线路自动测速命令**一键高速下载 |
 | 4 | **OpenList 网盘** | 旧手机 Termux | 网盘文件与视频引擎（`:5244`） | 第 2 章用内置的**多线路自动测速命令**一键高速下载 |
-| 5 | **`my_au_nas-client-v2.6.0.apk`** | **主力手机 / 平板** | 你平时操作用的客户端 App | 国内加速直链（把版本号按需替换）：<br>`https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.6.0/my_au_nas-client-v2.6.0.apk` |
-| 6 | **`my_au_nas-hub-v2.6.0.apk`** | **旧手机**（仅控蓝牙灯需要） | 旧手机蓝牙中继桥 | 国内加速直链：<br>`https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.6.0/my_au_nas-hub-v2.6.0.apk` |
+| 5 | **`my_au_nas-client-v2.7.0.apk`** | **主力手机 / 平板** | 你平时操作用的客户端 App | 国内加速直链（把版本号按需替换）：<br>`https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.7.0/my_au_nas-client-v2.7.0.apk` |
+| 6 | **`my_au_nas-hub-v2.7.0.apk`** | **旧手机**（仅控蓝牙灯需要） | 旧手机蓝牙中继桥 | 国内加速直链：<br>`https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.7.0/my_au_nas-hub-v2.7.0.apk` |
 | 7 | **Tailscale Android APK** | **旧手机 + 主力手机** | 户外 4G/5G 免费加密回家 | 官方国内直连页：`https://pkgs.tailscale.com/stable/`（展开 `Android` 下 `universal` APK） |
 
 > [!NOTE]
@@ -217,7 +217,7 @@ mkdir -p ~/nas-service/logs ~/.local/bin
 ### 2.3 高速下载纯静态 Rust 中枢 (`grammer-hub-server`)
 直接复制粘贴（自动走国内高速线路，约 5~8MB，几秒下完）：
 ```bash
-cn_dl "https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.6.0/my_au_nas-hub-server-aarch64-v2.6.0" ~/nas-service/grammer-hub-server 1000000
+cn_dl "https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.7.0/my_au_nas-hub-server-aarch64-v2.7.0" ~/nas-service/grammer-hub-server 1000000
 chmod +x ~/nas-service/grammer-hub-server
 ```
 > **成功标志**：看到 `✅ 下载成功！文件大小: ... -> /data/data/com.termux/files/home/nas-service/grammer-hub-server`。
@@ -316,7 +316,7 @@ curl -sI http://127.0.0.1:5244 | head -n 1
 
 ### 3.1 国内高速下载并安装客户端
 1. 用主力手机浏览器打开国内高速直链（如果第一条慢，把 `gh-proxy.com` 换成 `ghproxy.net`）：  
-   `https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.6.0/my_au_nas-client-v2.6.0.apk`
+   `https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.7.0/my_au_nas-client-v2.7.0.apk`
 2. 下载完点击安装（系统提示未知来源就点「允许/继续安装」）。
 3. 打开桌面新出现的 **my_au_nas** App，弹出通知权限时点 **「允许」**（用来显示远程开机进度条和相册备份进度）。
 
@@ -449,7 +449,7 @@ PC_MAC=AA:BB:CC:DD:EE:FF
 
 1. **在旧手机上安装 Hub 服务端 App**：
    - 用**旧手机**浏览器打开国内高速直链下载安装（注意是 **`hub`** 结尾的包！）：  
-     `https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.6.0/my_au_nas-hub-v2.6.0.apk`
+     `https://gh-proxy.com/https://github.com/luojiayiainioooo/my_au_nas/releases/download/v2.7.0/my_au_nas-hub-v2.7.0.apk`
 2. **给旧手机 Hub App 授权与防冻结**：
    - 打开旧手机上的 **my_au_nas Hub** App，弹出「附近设备 / 蓝牙权限」和「通知权限」全部点 **允许**。
    - 确保**旧手机的蓝牙开关始终打开**。
