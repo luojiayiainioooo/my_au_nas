@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/badge/release-v2.8.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
 [![Rust Hub](https://img.shields.io/badge/hub-Rust%20%2B%20TLS%201.3-dea584?style=flat-square)](server/hub-rs/)
-[![License](https://img.shields.io/badge/license-MIT-8957e5?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](LICENSE)
 
 [部署指南](./docs/DEPLOY_GUIDE.md) · [Agent 部署](./AGENT_DEPLOY.md) · [更新日志](./CHANGELOG.md)
 
@@ -195,7 +195,7 @@ cd android/client && ./gradlew assembleRelease
 
 ## 许可
 
-[MIT](./LICENSE) © my_au_nas contributors
+[GNU General Public License v3.0 (GPL-3.0)](./LICENSE) © my_au_nas contributors
 
 <div align="center">
 <a href="./docs/DEPLOY_GUIDE.md">部署指南</a> · <a href="./AGENT_DEPLOY.md">Agent 部署</a> · <a href="./CHANGELOG.md">更新日志</a>

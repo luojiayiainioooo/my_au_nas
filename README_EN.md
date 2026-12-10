@@ -10,7 +10,7 @@
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84.svg?logo=android&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-hub--rs-DEA584.svg?logo=rust&logoColor=white)](#)
 [![Root](https://img.shields.io/badge/root-optional-success.svg)](#)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](#)
+[![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](./LICENSE)
 
 [DEPLOY_GUIDE.md](./docs/DEPLOY_GUIDE.md) · [AGENT_DEPLOY.md](./AGENT_DEPLOY.md) · [CHANGELOG.md](./CHANGELOG.md)
 
@@ -186,4 +186,4 @@ my_au_nas/
 
 See [CHANGELOG.md](./CHANGELOG.md) for the full v2.8.0 diff and every prior release.
 
-Released under the MIT License. Use it on hardware you own, on networks you are authorized to expose.
+Released under the [GNU General Public License v3.0 (GPL-3.0)](./LICENSE). Use it on hardware you own and on networks you are authorized to expose.
