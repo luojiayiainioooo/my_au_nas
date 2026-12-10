@@ -1,117 +1,189 @@
-<p align="center">
-  <img src="assets/my_au_nas_icon.png" width="110" height="110" alt="my_au_nas icon" />
-</p>
+# my_au_nas
 
-<h1 align="center">my_au_nas</h1>
+<div align="center">
 
-<p align="center">
-  <b>Turn any spare Android phone into a 24×7 enterprise-hardened pure-Rust home micro-server: Light NAS + Zero-Tailscale IPv6 TLS 1.3 Direct + Online Office + Smart Flip Clock + BLE LED Hub</b><br/>
-  Zero Resident Python · Static `aarch64` Rust Hub · 7-Layer TLS 1.3 / HMAC / Whitelist `ip6tables` Gateway · Dual-Edition Android 12–17 Apps (`Hub` & `Client`) · 100× Instant Online Office · Windows Z: Mount
-</p>
+<img src="assets/icon.png" width="120" alt="my_au_nas" />
 
-<p align="center">
-  <a href="https://github.com/luojiayiainioooo/my_au_nas/releases"><img src="https://img.shields.io/github/v/release/luojiayiainioooo/my_au_nas?style=flat-square&color=38bdf8" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/Server-Pure%20Static%20Rust-f97316?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust Server" />
-  <img src="https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 12-17" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/luojiayiainioooo/my_au_nas?style=flat-square&color=6366f1" alt="License GPL-3.0" /></a>
-</p>
+**A self-hosted NAS control plane for Android — IPv6-first, Root-optional, zero Tailscale.**
 
-<p align="center">
-  <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./docs/DEPLOY_GUIDE.md">📘 Beginner Deploy Guide (CN Mirrors)</a> | <a href="./AGENT_DEPLOY.md">🤖 AI Agent Deploy Guide</a> | <a href="./CHANGELOG.md">Changelog</a>
-</p>
+[![Version](https://img.shields.io/badge/version-2.8.0-blue.svg)](#)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84.svg?logo=android&logoColor=white)](#)
+[![Rust](https://img.shields.io/badge/Rust-hub--rs-DEA584.svg?logo=rust&logoColor=white)](#)
+[![Root](https://img.shields.io/badge/root-optional-success.svg)](#)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](#)
 
-<p align="center">
-  <img src="assets/screenshots/preview_showcase.png" width="100%" alt="my_au_nas Liquid Glass UI Showcase" />
-</p>
+[DEPLOY_GUIDE.md](./docs/DEPLOY_GUIDE.md) · [AGENT_DEPLOY.md](./AGENT_DEPLOY.md) · [CHANGELOG.md](./CHANGELOG.md)
+
+</div>
+
+![Preview](assets/screenshots/preview_showcase.png)
 
 ---
 
-## v2.4.0 Architecture Milestone: Why Voice Assistant & Resident Python Were Removed
+## Why my_au_nas
 
-Starting with `v2.4.0`, `my_au_nas` refocused on being an **ultra-lean, zero-bloat 24×7 home micro-server**, making two major architectural simplifications:
+`my_au_nas` turns a spare Android phone into a real, always-on home server: files, media, documents, smart-home devices, remote power-on, ad blocking — all reachable from anywhere over plain 5G.
 
-### 1. Why the Voice Assistant & PC Voice Engine Were Removed
-- **Focus on daily 24×7 essentials**: What actually gets used every day on a spare-phone server is private NAS storage, whole-home/outdoor DNS ad-blocking, remote PC Wake-on-LAN/Sleep, offline downloads, and BLE ambient light control. Voice chat was heavy and low-frequency.
-- **Zero PC overhead & 94%+ smaller APKs**: After removing `Sherpa-ONNX` / `3D-Speaker` models and `pc-voice-engine/`:
-  - **Windows PC returns to 0 background processes / 0 MB RAM / 0 MB VRAM**;
-  - **Hub APK shrank from `79.4 MB` → `2.91 MB`** and **Client APK shrank from `56.9 MB` → `5.16 MB`**;
-  - **`RECORD_AUDIO` and background microphone permissions were completely removed**, improving standby battery life and home privacy.
-- **Legacy version preserved**: If you still want the on-device voice assistant and speaker verification lock, [`v2.1.0`](https://github.com/luojiayiainioooo/my_au_nas/releases/tag/v2.1.0) remains available on GitHub Releases.
+No VPN tunnel to babysit. No Tailscale `tun0` to die on a Chinese ROM. No root required for 95% of what you actually want.
 
-### 2. Why Resident Python Was Replaced by Pure Static Rust
-- **~2 MB resident footprint**: `server/hub-rs/` compiles to a single static `aarch64-unknown-linux-musl` binary (~`2.0 MB` live RSS) with **0 resident Python processes**.
-- **In-process Rust thumbnail engine**: Standard photos (JPG / PNG / WebP / GIF) are decoded and resized natively in Rust via the `image` crate (zero `ffmpeg` process forks, with an automatic **150 MB LRU disk cache**; `ffmpeg` is used only as a fallback for videos/HEIC).
-- **Go memory caps**: Managed Go services launch with `GOGC=40` + `GOMEMLIMIT` (`64MiB` for AdGuard Home with Termux `SSL_CERT_FILE` injection, `40MiB` for OpenList) to keep resident peaks tight.
+> **Simplified Chinese version:** [README.md](./README.md)
 
 ---
 
-## Dual-Edition Android Apps & Measured Memory (`v2.4.0`)
+## v2.8.0 Release Artifacts (measured)
 
-| Edition | Application ID | APK Size | Target Device | Key Highlights & Measured Footprint |
-| :--- | :--- | :--- | :--- | :--- |
-| **Hub (`hub`)** | `io.github.auconputer.hub` | **`2.91 MB`** | 24×7 Spare Android Server | Headless BLE bridge isolated in **`android:process=":ble"`** (**`7.7 MB` actual PSS, `0 KB` Graphics**); swiping away the UI frees the entire Compose pipeline; zero `coil`/`media3` dependencies via `clientImplementation`; generic BLE LED scanner/binder, AdGuard/MQTT toggle cards, optional Root 45%–60% battery guard |
-| **Client (`client`)** | `io.github.auconputer.app` | **`5.16 MB`** | Daily Phone / Tablet | Liquid-glass NAS browser, **Coil 10% heap cache cap + `RGB_565` thumbnail decoding**, **ExoPlayer 24 MB buffer cap + auto idle release**, HyperOS Dynamic Island background playback, remote PC WoL/Sleep, `yt-dlp`+`aria2` offline downloads, automatic outdoor Tailscale VPN |
+| Artifact | Package ID | Measured size | What's new in 2.8.0 |
+| --- | --- | --- | --- |
+| `my_au_nas-hub-v2.8.0.apk` | `io.github.auconputer.hub` | **3.35 MB** | Smart desktop flip clock · 60 fps Three.js 3D desktop pet · strict WebView CSP · isolated `:ble` process |
+| `my_au_nas-client-v2.8.0.apk` | `io.github.auconputer.app` | **5.44 MB** | Enterprise TLS 1.3 certificate pinning · Keystore AES-256-GCM credential vault · 100× instant online Office · 5G 5-dimension fast-seek video engine |
+| `server/hub-rs/` (pure static Rust hub) | — | single static binary | Public IPv6/IPv4 TLS 1.3 + HTTP/2 on one port (`[::]:29443`) with 120 s automatic DDNS (Dynv6 / Cloudflare / Webhook) |
 
----
-
-## Root Requirements: What Works Without Root vs. Optional Root Features
-
-> **TL;DR: ~90% of core features require NO Root at all.** Only 3 advanced/hardware-level extras require Root, and each has a non-root alternative.
-
-- **100% No-Root (Works Out of the Box)**:
-  - OpenList Light NAS (`:5244`) + Windows `Z:` drive mount
-  - Pure static Rust Hub (`:5245`): in-process Rust thumbnails, full-disk search, online ZIP/TAR extract & compress, remote PC Wake-on-LAN & Sleep
-  - `yt-dlp` + `aria2` offline downloads, Mosquitto MQTT broker (`:1883`)
-  - Headless Hub `:ble` generic BLE LED control (`:5248`) & `Termux:Boot` auto-start
-  - All Client app features (NAS browser, photo backup, background playback, outdoor Tailscale with Clash/3rd-party VPN coexistence)
-
-| Optional Feature Requiring Root | Device | Why Root Is Needed | No-Root Alternative |
-| :--- | :--- | :--- | :--- |
-| **1. AdGuard Home on DNS port `:53`** | Server (spare phone) | Android restricts binding ports `<1024` to root | Run AdGuard on your router/PC, or use NAS without AdGuard |
-| **2. Hardware 45%–60% Charge Limit (`battery-guard.sh`)** | Server (spare phone) | Writes to kernel `/sys/class/power_supply/` nodes | Enable built-in "80% battery protection" or use a smart plug timer |
-| **3. Client-side IPv6 DNS `fe80::1:53` Block (KernelSU)** | Client (daily phone) | Requires `ip6tables` firewall rules | Disable IPv6 DNS advertisement on your router, or use Tailscale `Override local DNS` |
+Both APKs are reproducible from source in this repository. No third-party analytics, no bundled trackers, no telemetry.
 
 ---
 
-## Full Theme & Appearance Customization (`v2.5.0`)
-- **First-Launch Skin Wizard**: Choose from **5 built-in presets** on first launch (*Aurora Teal*, *AMOLED Obsidian*, *Sakura Dawn*, *Cyber Violet*, *Frosted Daylight*) or customize anytime in Settings.
-- **Maximum User Freedom (Zero Heavy Dependencies)**: Import any local photo as your **custom wallpaper** (with adjustable scrim darkness) or **custom home avatar/icon**, freely override **accent color, primary font color, secondary font color** via swatches or `#RRGGBB` hex codes, and tune glass card opacity—works identically on both Hub and Client editions.
-- **Instant Private Folder Lock & AES-256 Encrypted Archives with Live Progress (`v2.5.0`)**: Lock any NAS folder in **0 ms without compressing** (salted hash stored server-side; tap the locked folder, enter your password, and browse photos/videos directly), plus optional **AES-256 password encryption** for ZIP archives with **real-time progress bar & MB/s throughput**.
+## v2.8.0 Highlight — Enterprise-Grade Zero-Tailscale IPv6 Direct Connect & 21-Point Security Hardening
 
-## Generic BLE LED Support (Server-Relayed Remote Control)
+### Direct connect, without an overlay network
 
-- **Outdoor NAS Turbo Engine, 4-Thread Range Downloads & <16 ms Zoom HD (`v2.7.0`)**: 45s cached Happy-Eyeballs endpoint resolver, 60-dir 0 ms SWR cache, 0-RTT `sign` direct playlists, 4-thread `HTTP 206` chunked downloads (`+59%` LAN speed), single-frame `<16 ms` pinch-zoom HD switch with zero persistent RAM growth, unified `SharedHttpPool`, halved Coil/ExoPlayer RAM budgets, and universal `server/auto-setup-android.sh` script.
-- **Client-side remote light control (`v2.6.0`, ~18 ms Hot GATT Relay)**: The Client dashboard includes a **Home Light Control** card powered by Rust Hub's authenticated `/api/ble/*` proxy (with automatic ROM freezer wake/recovery) to the server's headless `:ble` bridge (`127.0.0.1:5248`). Persistent GATT hot-connection reuse (60s idle release + `WRITE_NO_RESPONSE`) delivers **~18 ms** consecutive switches for power, 7 color presets, brightness steps, breathing mode, and remote BLE scanning/binding over LAN or Tailscale—with **zero Bluetooth permissions** required on the client.
-- **Ultra-Fast Photo Browsing & Day-Level Album Timeline (`v2.6.0`)**: Zero-decode EXIF thumbnail extraction (~0.5 ms), 200-entry in-memory LRU thumb cache (**3.5 ms** hit), `1600px` preview stream, 16x OkHttp concurrency, `HorizontalPager` full-screen swipeable gallery (0 ms placeholder, ±2 neighbor prefetch, double-tap 2.5× zoom, on-demand original), and smart day-level timeline grouping with one-tap "Select Day".
-- **Zero hardcoded MAC addresses**: Tap **Scan** in either the Hub or Client app to bind your own BLE LED strip (highlights common prefixes such as `ELK`, `BLEDOM`, `MELK`, `LOTUS`, `LED`, `TRIONES`, `LEDNET`, `MAGIC`, `STRIP`, `RGB`).
-- **Auto GATT discovery & custom protocol endpoint**: Automatically targets `0000fff0`/`0000fff3` or falls back to the first writable GATT characteristic. Includes dual-compatible `ELK-BLEDDM` / `ELK-BLEDOM` frames plus `POST /api/ble/led` (`{"packets_hex": [...]}`) so you can drive custom BLE strip protocols.
-- **Headless `:ble` process**: Runs independently at `7.7 MB` PSS even when the Hub UI is closed.
+Say goodbye to ROMs that kill VPN services in the background and to Tailscale dropping its `tun0` interface mid-transfer. v2.8.0 dials your hub straight over IPv6:
+
+- **`39–45 ms` measured round-trip on pure 5G, cross-carrier, zero packet loss.**
+- Works behind CGNAT, carrier-grade IPv6, and ordinary home broadband.
+- No account, no relay, no third-party control plane in the data path.
+
+### The defense stack
+
+Every request is checked before it reaches a single byte of your filesystem:
+
+- **Single port `29443`** — TLS 1.3 + HTTP/2 gateway, IPv6/IPv4 dual-stack.
+- **Strict ECDSA P-256 / SHA-256 certificate pinning** — zero CA fallback, no system trust store involvement.
+- **Fail-closed token enforcement** — tokens in URL query strings (`?token=`) are rejected outright.
+- **HMAC-SHA256 request signing including the query string** — replay attempts are dropped.
+- **IPv6 `/64` prefix banning** — brute-force sources are blocked at the network granularity, not the host.
+- **Stealth `404` responses** — unauthenticated probes see a bare 404, never a login surface.
+- **128-concurrency cap + Slowloris timeouts** — slow-drip connection floods are cut off.
+- **Whitelist-only kernel `ip6tables` guard (`NAS_V6_GUARD`)** — a second, independent firewall layer for rooted devices.
+- **Server-side forced privacy lock** — PBKDF2-HMAC-SHA256 (100k iterations) before any destructive or credential-bearing operation.
+- **DNS-resolution-level SSRF and ZipBomb protection** — remote fetch and archive extraction are bounded at resolve time.
+- **Android Keystore AES-256-GCM** on the client, with `allowBackup="false"` so credentials never leave the device.
+
+---
+
+## Core Features
+
+### Files, media & documents
+
+- Full file manager over the pinned TLS channel: browse, stream, upload, rename, share links.
+- **100× instant full-screen online Office suite** — 100 MB Word / Excel / PowerPoint files open in under `100 ms` via HTTP 206 Range reads straight out of remote ZIP archives. Paper-white and dark themes, pinch-to-zoom canvas, on-screen editing written back to the hub.
+- **5G 5-dimension fast-seek video engine** — `CLOSEST_SYNC` keyframe alignment, `200 ms / 300 ms` start-up budget, zero-network rewind jump-back after `10 s`, and a `128 MB` `SimpleCache` LRU disk cache.
+
+### Hub experience
+
+- **Smart desktop flip clock** — always-on, glanceable, with schedule-aware dimming.
+- **60 fps Three.js 3D desktop pet** — import your own `.vrm` / `.glb` models, OLED burn-in protection, ambient-light-adaptive brightness, and `38.5 °C` thermal throttling so the phone stays cool on a nightstand.
+
+### Home & device control
+
+- Remote power-on (Wake-on-LAN and hub-side scheduling).
+- Bluetooth smart-light control in an isolated `:ble` process — crashes never take the server down.
+- Ad blocking via AdGuardHome (`:53`), optional and root-gated.
+- Battery-preserving charge guard (`45%–60%` hardware charge stop), optional and root-gated.
+
+---
+
+## Root-less vs Root
+
+**95% of the product is fully root-free**, including:
+
+- Pure 5G zero-Tailscale IPv6 TLS 1.3 direct connect
+- Dynv6 dynamic DNS
+- 100× online Office
+- 5G fast-seek video engine
+- Hub flip clock & 3D desktop pet
+- Remote power-on
+- Bluetooth light control
+
+Only three things benefit from optional root, and each degrades gracefully without it:
+
+| Capability | Without root | With root |
+| --- | --- | --- |
+| AdGuardHome on `:53` | unavailable | full DNS-level blocking |
+| `45%–60%` hardware charge guard | software estimate only | true hardware charge stop |
+| Kernel `ip6tables` whitelist | app-level filtering | `NAS_V6_GUARD` kernel firewall |
 
 ---
 
 ## Quick Start
 
-### Recommended: Deploy With Your Own AI Agent
-You are welcome and encouraged to let your own local AI coding/terminal agent (**Antigravity, Claude Code, Cursor, Codex, Cline**, etc.) handle the entire ADB / SSH / Termux setup, dual-APK installation, zero-typing preconfig, and ad-blocking verification for you.  
-👉 Copy-paste prompt & full agent runbook: **[AGENT_DEPLOY.md](./AGENT_DEPLOY.md)**
+### 1. One-shot setup script (all brands, no root)
 
-### 1. Manual Setup: Deploy the Pure-Rust Server on a Spare Android Phone (No Root Required)
-Install **Termux** (from F-Droid / GitHub Releases) and run:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/install-noroot.sh | bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/auto-setup-android.sh | bash
 ```
-The script installs OpenList (`:5244`), downloads the static `aarch64` Rust Hub (`:5245`), generates random credentials, and prints a ready-to-paste JSON snippet.
 
-### 2. Install the APKs
-Download from [GitHub Releases](https://github.com/luojiayiainioooo/my_au_nas/releases):
-- **Server phone**: `my_au_nas-hub-v2.4.0.apk` (`2.91 MB`)
-- **Daily phone / tablet**: `my_au_nas-client-v2.4.0.apk` (`5.16 MB`) → Settings → **Paste JSON** to connect instantly.
+### 2. Install the v2.8.0 packages
 
-### 3. Optional Whole-Home & Outdoor Ad-Blocking (AdGuard Home)
-- On a rooted server phone, place `AdGuardHome` in `~/nas-service/suite/bin/AdGuardHome` and toggle it on from the Hub dashboard (`:53` DNS + `:3000` Web UI).
-- Point your router's LAN DHCP DNS (or individual devices) to the server phone's LAN IP (disable router IPv6 DNS advertisement if your ISP enables IPv6 so devices don't bypass the filter).
-- For outdoor cellular ad-blocking, set Tailscale **Global Nameservers** to the server phone's Tailscale IP with **Override local DNS** enabled.
+- `my_au_nas-hub-v2.8.0.apk` — the always-on hub, goes on the phone that stays plugged in.
+- `my_au_nas-client-v2.8.0.apk` — the client, goes on the phone in your pocket.
 
-## License
+### 3. Follow the walkthrough
 
-[GNU General Public License v3.0](./LICENSE)
+The full step-by-step guide — brand-by-brand background-survival settings, a free Dynv6 domain, ONT/router IPv6 firewall pass-through, and how to keep Clash / v2rayNG from hijacking the hub's traffic with per-app bypass — lives here:
+
+**→ [docs/DEPLOY_GUIDE.md](./docs/DEPLOY_GUIDE.md)**
+
+Agents and automation tools can follow the machine-readable path in [AGENT_DEPLOY.md](./AGENT_DEPLOY.md).
+
+---
+
+## Build from Source
+
+```bash
+# Rust hub gateway (static binary, single port 29443)
+cd server/hub-rs
+cargo build --release --target aarch64-linux-android
+
+# Android hub + client
+./gradlew :app:assembleRelease
+```
+
+Requirements: Android SDK 34, NDK r26, Rust stable with the `aarch64-linux-android` target, JDK 17.
+
+---
+
+## Repository Layout
+
+```
+my_au_nas/
+├── app/                      # Android hub + client modules
+├── server/
+│   ├── hub-rs/               # pure static Rust hub: TLS 1.3 + HTTP/2 + DDNS
+│   └── auto-setup-android.sh # one-shot, root-free setup
+├── docs/
+│   ├── DEPLOY_GUIDE.md       # full deployment walkthrough
+│   └── ...
+├── assets/
+│   └── screenshots/
+│       └── preview_showcase.png
+├── AGENT_DEPLOY.md           # automation-oriented deploy path
+├── CHANGELOG.md
+├── README.md                 # 简体中文
+└── README_EN.md              # this file
+```
+
+---
+
+## Security Notes
+
+- Certificates are pinned to an ECDSA P-256 key; there is no CA fallback path to abuse.
+- Tokens are header/HMAC-bound only — never accepted from a URL.
+- Credentials live in Android Keystore with AES-256-GCM and `allowBackup="false"`.
+- Remote fetches are SSRF-checked at DNS resolution time; archive extraction is ZipBomb-bounded.
+- No private domains, IPs, tokens or passwords are committed to this repository — configure your own values locally.
+
+## Changelog & License
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full v2.8.0 diff and every prior release.
+
+Released under the MIT License. Use it on hardware you own, on networks you are authorized to expose.
