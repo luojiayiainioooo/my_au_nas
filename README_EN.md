@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="assets/icon.png" width="120" alt="my_au_nas" />
+<img src="assets/my_au_nas_icon.png" width="110" height="110" alt="my_au_nas" />
 
 **A self-hosted NAS control plane for Android — IPv6-first, Root-optional, zero Tailscale.**
 

@@ -7,7 +7,7 @@
 **在 Android 上跑一个自己的私人 NAS —— 5G 直连，零 Tailscale，全程 TLS 1.3。**
 
 [![Release](https://img.shields.io/badge/release-v2.8.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
-[![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
+[![Platform](https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
 [![Rust Hub](https://img.shields.io/badge/hub-Rust%20%2B%20TLS%201.3-dea584?style=flat-square)](server/hub-rs/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](LICENSE)
 
