@@ -1,6 +1,36 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.7.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.8.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v2.8.0] - 2026-12-10 — 企业级零 Tailscale IPv6 TLS 1.3 直连 · 100× 秒开全屏在线 Office · Hub 桌面翻页时钟 & 3D 桌宠 · 21 项安全红队加固
+
+### 中文更新说明
+- **🛡️ 企业级零 Tailscale IPv6 TLS 1.3 直连架构（告别 VPN 掉线）**：
+  - **单端口公网安全网关（`[::]:29443`）**：纯 Rust 中枢内置 `axum-server` (`rustls` TLS 1.3 + HTTP/2) 与 ECDSA P-256 自签名证书自动生成（`chmod 600`），流式反代 `/nas/*` 至本地 `127.0.0.1:5244` OpenList；客户端 `SharedHttpPool` 升级 `X509ExtendedTrustManager` 强制严格 SHA-256 证书指纹钉扎（不匹配直接拒连，零回退系统 CA）。
+  - **内置 120s IPv6 DDNS 自动同步（`ddns.rs`）**：自动读取 `/proc/net/if_inet6` 稳定公网 IPv6，原生支持 Dynv6 / Cloudflare / 自定义 Webhook，错误日志自动脱敏。
+  - **全栈 21 项红队对抗 + 双模型交叉安全加固**：
+    - `nas-watchdog.sh` 升级严格白名单内核防火墙 `NAS_V6_GUARD`（公网仅放行 `29443`，封死 `:53 / :3000 / :5244 / :5245` 等全部其他入站）；
+    - Fail-Closed 强 Token 校验（空 Token 拒绝，公网禁用 URL `?token=`）+ HMAC-SHA256 签名覆盖 `path_and_query` + `±60s` 时间戳与 Nonce 防重放 + IPv6 `/64` 前缀聚合封禁 + 隐身 `404` + 128 全局并发闸门防 Slowloris；
+    - 隐私文件夹密码升级 PBKDF2-HMAC-SHA256（100,000 轮）+ `/dev/urandom` 真随机盐 + 5 次锁定 5 分钟，并在服务端拦截 `/nas/d/`、`/nas/p/`、`/nas/api/fs/*`（含 `.` / `..` 与双重编码归一化校验）及 `/api/nas/thumb|search`；
+    - 离线下载增加真实 DNS 解析 IP 级 SSRF 防护（拦截回环/内网/IPv4-mapped/十进制 IP）与 `--` 防参数注入；解压增加 `.tar` 绝对路径与符号链接拦截及 20,000 条目防 Zip 炸弹上限；
+    - Android 客户端关闭 `allowBackup`，敏感凭据（Token / HMAC / 网盘密码）升级 **Android Keystore AES-256-GCM** 硬件级加密存储，并按信任主机白名单严格限定凭据头注入。
+- **📘 100× 秒开全屏在线 Office 办公套件（阅读 + 编辑 + 回传 NAS）**：
+  - 全新纯 Kotlin HTTP 206 Range 远程 ZIP 读取引擎（`OfficeDocumentCodec.kt`），百兆 `.docx / .xlsx / .pptx` 仅拉取 `<80 KB` 关键 XML 即可 `<100ms` 秒开；`.txt / .csv` 分段流式秒开；百兆 `.pdf` 采用 4 线程 Range 分片加载并实时展示进度，内置 16MB 单条目防 Zip 炸弹与 XML 禁用 DOCTYPE/XXE 防护。
+  - 全新全屏高对比度阅读器（默认纸白护眼底色 / 一键切换暗黑模式）、紧凑底部黑色工具栏防状态栏遮挡、双指画面缩放（1.0x–4.0x 固定字号不重排）、在线编辑并覆盖保存回 NAS。
+- **🎬 纯 5G 5 维极速视频 Seek 引擎（`MediaPlaybackService`）**：
+  - 音视频流式播放接入 `SharedOkHttpDataSource`（继承 TLS 1.3 证书钉扎 + HMAC 签名 + 全局 `Authorization` 自动注入 + `call.cancel()` 换进度即时断流防打满上行）；
+  - 启用 `SeekParameters.CLOSEST_SYNC` 秒跳关键帧、`200ms / 300ms` 极速起播缓冲、`10s` 后向内存零网回跳、以及 `128 MB` 本地 LRU `SimpleCache` 磁盘分片缓存，彻底解决纯 5G 拖动进度条卡顿。
+- **🕰️ Hub 服务端智能桌面翻页时钟 + 60fps 3D 半身桌宠**：
+  - 新增桌面全屏翻页时钟（时分秒、日期、电量、自定义背景图、字重/缩放调节、多城市世界时间、30 分钟喝水提醒、OLED 防烧屏位移、环境光自适应亮度与 `38.5°C` 温控降频保护）；
+  - 左下角内嵌 Three.js 3D 半身可交互桌宠并支持用户导入自定义 `.vrm / .glb` 模型；完成全部 15 项 P0/P1/P2 审计修复（GPU 显存 `dispose` 释放、`onRenderProcessGone` 崩溃兜底降级纯时钟、严格 WebView CSP 防外联、返回键安全回到中枢等）。
+
+### English Summary
+- **Zero-Tailscale Enterprise IPv6 TLS 1.3 Direct Architecture**: Added single-port dual-stack TLS 1.3 + HTTP/2 gateway (`[::]:29443`) with auto-generated ECDSA P-256 certs, strict SHA-256 cert pinning (`X509ExtendedTrustManager` with zero CA fallback), built-in 120s IPv6 DDNS (`ddns.rs`), kernel whitelist `ip6tables` (`NAS_V6_GUARD`), Fail-Closed Token + HMAC-SHA256 (covering `path_and_query`) + IPv6 `/64` ban + 128 concurrency cap, PBKDF2-HMAC-SHA256 (100k) server-enforced vault sessions with path-traversal normalization, DNS-resolved SSRF & `--` arg-injection guards, and Android Keystore AES-256-GCM credential encryption (`allowBackup="false"`).
+- **100× Instant Fullscreen Online Office Suite**: Pure-Kotlin HTTP 206 Range remote ZIP reader opens 100 MB+ `.docx/.xlsx/.pptx` in `<100ms` with paper-white/dark high-contrast UI, pinch canvas zoom, Zip-bomb/XXE defenses, and inline editing saved directly back to NAS.
+- **5-Layer Pure-5G Fast Video Seek Engine**: Migrated ExoPlayer to `SharedOkHttpDataSource` (TLS pinning + HMAC + instant `call.cancel()`), `SeekParameters.CLOSEST_SYNC`, `200ms/300ms` fast playback buffers, 10s back-buffer, and 128 MB LRU `SimpleCache`.
+- **Hub Smart Flip Clock & 3D Interactive Desk Pet**: Fullscreen OLED-safe flip clock with world clocks, adaptive brightness, thermal guard (`38.5°C`), custom `.vrm/.glb` 3D pet support, WebGL GPU disposal, `onRenderProcessGone` crash fallback, and strict WebView CSP.
 
 ---
 

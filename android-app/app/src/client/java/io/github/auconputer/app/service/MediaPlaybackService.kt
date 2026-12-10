@@ -20,16 +20,33 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import android.net.Uri
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import io.github.auconputer.app.MainActivity
 import io.github.auconputer.app.R
 import io.github.auconputer.app.data.NasExtrasStore
+import io.github.auconputer.app.data.SharedHttpPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,6 +102,22 @@ class MediaPlaybackService : Service() {
         @Volatile
         var sharedPlayer: ExoPlayer? = null
             private set
+
+        @Volatile
+        private var mediaSimpleCache: SimpleCache? = null
+
+        @OptIn(UnstableApi::class)
+        private fun getOrCreateCache(ctx: Context): SimpleCache {
+            mediaSimpleCache?.let { return it }
+            return synchronized(this) {
+                mediaSimpleCache ?: run {
+                    val dir = File(ctx.applicationContext.cacheDir, "media_stream_cache").apply { mkdirs() }
+                    val evictor = LeastRecentlyUsedCacheEvictor(128L * 1024L * 1024L)
+                    val db = StandaloneDatabaseProvider(ctx.applicationContext)
+                    SimpleCache(dir, evictor, db).also { mediaSimpleCache = it }
+                }
+            }
+        }
 
         @Volatile
         private var pendingQueue: List<MediaQueueItem> = emptyList()
@@ -172,10 +205,14 @@ class MediaPlaybackService : Service() {
             }
         }
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
+        val mediaHttpClient = SharedHttpPool.newClient(connectSec = 10, readSec = 30, writeSec = 15)
+        val upstreamFactory = DataSource.Factory { SharedOkHttpDataSource(mediaHttpClient) }
+        val httpFactory = runCatching {
+            CacheDataSource.Factory()
+                .setCache(getOrCreateCache(this))
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        }.getOrElse { upstreamFactory }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -184,22 +221,30 @@ class MediaPlaybackService : Service() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                8_000,  // minBufferMs
-                30_000, // maxBufferMs（户外弱网更抗抖动，受下方 12MB 内存红线严格约束）
-                900,    // bufferForPlaybackMs（加快户外首帧起播）
-                2_000   // bufferForPlaybackAfterRebufferMs（拖动进度条更快恢复）
+                4_000,  // minBufferMs
+                25_000, // maxBufferMs
+                200,    // bufferForPlaybackMs（极速首帧起播，原 900ms -> 200ms）
+                300     // bufferForPlaybackAfterRebufferMs（拖动进度条极速出画，原 2000ms -> 300ms）
             )
+            .setBackBuffer(10_000, true) // 保留 10s 后向缓冲，往回微调 0ms 零网络瞬跳
             .setTargetBufferBytes(12 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+            .apply {
+                // 拖动进度条直跳最近关键帧，免去下载与空解 5-10 秒废帧
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            }
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -550,5 +595,120 @@ class MediaPlaybackService : Service() {
         artworkBytes = null
         _uiState.value = MediaPlaybackUiState()
         super.onDestroy()
+    }
+}
+
+/**
+ * 复用 SharedHttpPool 的轻量流式 DataSource：
+ * 自动继承全局 TLS 1.3 证书 SHA-256 指纹钉扎与 HMAC-SHA256 防重放签名，
+ * 并原生支持 HTTP Range 拖动进度条，确保纯 5G 直连流畅播音视频。
+ */
+@OptIn(UnstableApi::class)
+private class SharedOkHttpDataSource(
+    private val client: OkHttpClient
+) : BaseDataSource(/* isNetwork = */ true) {
+    private var currentUri: Uri? = null
+    private var currentCall: okhttp3.Call? = null
+    private var response: Response? = null
+    private var inputStream: InputStream? = null
+    private var bytesToRead: Long = C.LENGTH_UNSET.toLong()
+    private var opened = false
+
+    override fun getResponseHeaders(): Map<String, List<String>> {
+        return response?.headers?.toMultimap() ?: emptyMap()
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        currentUri = dataSpec.uri
+        transferInitializing(dataSpec)
+        val reqBuilder = Request.Builder()
+            .url(dataSpec.uri.toString())
+            .header("Accept-Encoding", "identity")
+        for ((k, v) in dataSpec.httpRequestHeaders) {
+            reqBuilder.header(k, v)
+        }
+        val pos = dataSpec.position
+        val len = dataSpec.length
+        if (pos > 0L || len != C.LENGTH_UNSET.toLong()) {
+            val end = if (len != C.LENGTH_UNSET.toLong()) (pos + len - 1L).toString() else ""
+            reqBuilder.header("Range", "bytes=$pos-$end")
+        }
+        val call = client.newCall(reqBuilder.build())
+        currentCall = call
+        val resp = call.execute()
+        response = resp
+        if (!resp.isSuccessful) {
+            val code = resp.code
+            closeQuietly()
+            throw IOException("HTTP $code")
+        }
+        val body = resp.body ?: run {
+            closeQuietly()
+            throw IOException("Empty media body")
+        }
+        val stream = BufferedInputStream(body.byteStream(), 262_144)
+        // 若服务端忽略 Range 返回 200 且请求偏移 > 0，安全跳过前 pos 字节避免解码错位
+        if (resp.code == 200 && pos > 0L) {
+            var remaining = pos
+            val skipBuf = ByteArray(8192)
+            while (remaining > 0L) {
+                val read = stream.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remaining).toInt())
+                if (read == -1) {
+                    closeQuietly()
+                    throw IOException("Unexpected EOF while skipping to position $pos")
+                }
+                remaining -= read.toLong()
+            }
+        }
+        inputStream = stream
+        val contentLen = body.contentLength()
+        bytesToRead = when {
+            len != C.LENGTH_UNSET.toLong() -> len
+            contentLen >= 0L && resp.code == 200 && pos > 0L -> (contentLen - pos).coerceAtLeast(0L)
+            contentLen >= 0L -> contentLen
+            else -> C.LENGTH_UNSET.toLong()
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return bytesToRead
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesToRead == 0L) return C.RESULT_END_OF_INPUT
+        val stream = inputStream ?: return C.RESULT_END_OF_INPUT
+        val toRead = if (bytesToRead == C.LENGTH_UNSET.toLong()) {
+            length
+        } else {
+            minOf(length.toLong(), bytesToRead).toInt()
+        }
+        val n = stream.read(buffer, offset, toRead)
+        if (n == -1) return C.RESULT_END_OF_INPUT
+        if (bytesToRead != C.LENGTH_UNSET.toLong()) {
+            bytesToRead -= n.toLong()
+        }
+        bytesTransferred(n)
+        return n
+    }
+
+    override fun getUri(): Uri? = currentUri
+
+    override fun close() {
+        closeQuietly()
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
+        currentUri = null
+    }
+
+    private fun closeQuietly() {
+        // 先 cancel Call 立即斩断未读完的大文件 TCP 流，避免 OkHttp 排空连接打满上行带宽
+        runCatching { currentCall?.cancel() }
+        currentCall = null
+        runCatching { inputStream?.close() }
+        inputStream = null
+        runCatching { response?.close() }
+        response = null
     }
 }

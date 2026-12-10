@@ -39,7 +39,32 @@ ensure_nas_sshd() {
     fi
 }
 
+ensure_ipv6_firewall() {
+    if [ -f "$NAS_DIR/nas.env" ] && grep -q '^OPENLIST_LOCAL_ONLY=1' "$NAS_DIR/nas.env" 2>/dev/null; then
+        TLS_PORT=$(grep -E '^HUB_TLS_PORT=' "$NAS_DIR/nas.env" 2>/dev/null | tail -n 1 | cut -d= -f2 | tr -dc '0-9')
+        [ -z "$TLS_PORT" ] && TLS_PORT=29443
+        su -c "
+            ip6tables -N NAS_V6_GUARD 2>/dev/null || ip6tables -F NAS_V6_GUARD
+            ip6tables -A NAS_V6_GUARD -i lo -j RETURN
+            ip6tables -A NAS_V6_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+            ip6tables -A NAS_V6_GUARD -p ipv6-icmp -j RETURN
+            ip6tables -A NAS_V6_GUARD -s fe80::/10 -j RETURN
+            ip6tables -A NAS_V6_GUARD -s fc00::/7 -j RETURN
+            ip6tables -A NAS_V6_GUARD -p tcp --dport $TLS_PORT -j RETURN
+            ip6tables -A NAS_V6_GUARD -j DROP
+            ip6tables -C INPUT -j NAS_V6_GUARD 2>/dev/null || ip6tables -I INPUT 1 -j NAS_V6_GUARD
+        " 2>/dev/null || true
+    fi
+}
+
 ensure_openlist() {
+    [ -f "$NAS_DIR/nas.env" ] && chmod 600 "$NAS_DIR/nas.env" 2>/dev/null || true
+    if [ -f "$NAS_DIR/nas.env" ] && grep -q '^OPENLIST_LOCAL_ONLY=1' "$NAS_DIR/nas.env" 2>/dev/null; then
+        OL_CFG="$NAS_DIR/openlist-data/config.json"
+        if [ -f "$OL_CFG" ] && grep -q '"address":[[:space:]]*"0.0.0.0"' "$OL_CFG" 2>/dev/null; then
+            sed -i 's/"address":[[:space:]]*"0.0.0.0"/"address": "127.0.0.1"/g' "$OL_CFG" 2>/dev/null || true
+        fi
+    fi
     OPENLIST_BIN="$HOME_DIR/.local/bin/openlist"
     if [ ! -x "$OPENLIST_BIN" ] && [ -x "$BIN_DIR/openlist" ]; then
         OPENLIST_BIN="$BIN_DIR/openlist"
@@ -72,6 +97,7 @@ ensure_suite_services() {
 while true; do
     ensure_wol_sshd
     ensure_nas_sshd
+    ensure_ipv6_firewall
     ensure_openlist
     ensure_home_hub
     ensure_suite_services

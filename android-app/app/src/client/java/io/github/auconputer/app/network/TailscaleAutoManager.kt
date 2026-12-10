@@ -87,6 +87,22 @@ object TailscaleAutoManager : TailscaleController {
             return@withContext st
         }
 
+        // 企业级 IPv6 TLS 直连可达时，无需 Tailscale，直接隐藏户外提示横幅
+        val directPort = config.directTlsPort.takeIf { it in 1..65535 } ?: 29443
+        val directIpv6Reachable = config.directHost.isNotBlank() && probeTcp(config.directHost, directPort, 1200)
+        if (directIpv6Reachable) {
+            val st = TailscaleNetState(
+                label = "🔒 IPv6 TLS 直连",
+                isOutdoor = false,
+                vpnActive = tailscaleUp,
+                needsManualLaunch = false,
+                tailscaleInstalled = installed,
+                detail = "已通过 TLS 1.3 加密直连 ${config.directHost}:$directPort（免 Tailscale）"
+            )
+            _state.value = st
+            return@withContext st
+        }
+
         // 未直连家庭局域网：要么是蜂窝 4G/5G，要么是外部 Wi-Fi（公司/公共 Wi-Fi）
         val isOutdoor = onCellular || !onWifi || (onWifi && config.lanHost.isNotBlank())
         if (!isOutdoor) {

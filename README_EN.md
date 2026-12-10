@@ -5,8 +5,8 @@
 <h1 align="center">my_au_nas</h1>
 
 <p align="center">
-  <b>Turn any spare Android phone into a 24×7 pure-Rust home micro-server: Light NAS + Whole-Home Ad-Blocking DNS + Remote PC Power + Generic BLE LED Hub</b><br/>
-  Zero Resident Python · Static `aarch64` Rust Hub (~2 MB RSS) · Dual-Edition Android 12–17 Apps (`Hub` 2.91 MB / `Client` 5.16 MB) · Auto Outdoor Tailscale · Windows Z: Mount
+  <b>Turn any spare Android phone into a 24×7 enterprise-hardened pure-Rust home micro-server: Light NAS + Zero-Tailscale IPv6 TLS 1.3 Direct + Online Office + Smart Flip Clock + BLE LED Hub</b><br/>
+  Zero Resident Python · Static `aarch64` Rust Hub · 7-Layer TLS 1.3 / HMAC / Whitelist `ip6tables` Gateway · Dual-Edition Android 12–17 Apps (`Hub` & `Client`) · 100× Instant Online Office · Windows Z: Mount
 </p>
 
 <p align="center">

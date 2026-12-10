@@ -111,6 +111,12 @@ class MainActivity : ComponentActivity() {
                 val pendingShare by incomingShareFlow.collectAsState()
                 val reqTab by requestedTabFlow.collectAsState()
                 var selectedTab by remember { mutableIntStateOf(0) }
+                var hubClockMode by remember { androidx.compose.runtime.mutableStateOf(BuildConfig.IS_HUB_EDITION) }
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    if (BuildConfig.IS_HUB_EDITION) {
+                        hubClockMode = EditionRuntime.shouldDefaultLaunchClock(applicationContext)
+                    }
+                }
                 var tunnelRefreshTick by remember { mutableIntStateOf(0) }
                 val scope = rememberCoroutineScope()
 
@@ -148,72 +154,86 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    AuroraMeshBackground()
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                    ) {
-                        if (!BuildConfig.IS_HUB_EDITION) {
-                            EditionRuntime.RenderClientOutdoorBanner(
-                                config = config,
-                                onTunnelReady = { tunnelRefreshTick++ }
-                            )
+                    if (BuildConfig.IS_HUB_EDITION && hubClockMode) {
+                        BackHandler(enabled = true) {
+                            hubClockMode = false
+                            selectedTab = 0
                         }
-                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                            if (BuildConfig.IS_HUB_EDITION) {
-                                when (selectedTab) {
-                                    0 -> EditionRuntime.RenderHubHomeScreen(
-                                        config = config,
-                                        onOpenSettings = { selectedTab = 1 }
-                                    )
-                                    1 -> {
-                                        BackHandler(enabled = true) { selectedTab = 0 }
-                                        EditionRuntime.RenderHubSettingsScreen(
+                        EditionRuntime.RenderHubClockScreen(
+                            onOpenDashboard = {
+                                hubClockMode = false
+                                selectedTab = 0
+                            }
+                        )
+                    } else {
+                        AuroraMeshBackground()
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                        ) {
+                            if (!BuildConfig.IS_HUB_EDITION) {
+                                EditionRuntime.RenderClientOutdoorBanner(
+                                    config = config,
+                                    onTunnelReady = { tunnelRefreshTick++ }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                if (BuildConfig.IS_HUB_EDITION) {
+                                    when (selectedTab) {
+                                        0 -> EditionRuntime.RenderHubHomeScreen(
                                             config = config,
-                                            onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                            onOpenSettings = { selectedTab = 1 },
+                                            onOpenClock = { hubClockMode = true }
                                         )
-                                    }
-                                }
-                            } else {
-                                when (selectedTab) {
-                                    0 -> DashboardScreen(
-                                        config = config,
-                                        onOpenSettings = { selectedTab = 2 },
-                                        onOpenFiles = { selectedTab = 1 },
-                                        onUpdatePcName = { newName ->
-                                            scope.launch { configStore.save(config.copy(pcName = newName)) }
+                                        1 -> {
+                                            BackHandler(enabled = true) { selectedTab = 0 }
+                                            EditionRuntime.RenderHubSettingsScreen(
+                                                config = config,
+                                                onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                            )
                                         }
-                                    )
-                                    1 -> EditionRuntime.RenderClientFilesScreen(
-                                        config = config,
-                                        onBackToHome = { selectedTab = 0 }
-                                    )
-                                    2 -> {
-                                        BackHandler(enabled = true) { selectedTab = 0 }
-                                        SettingsScreen(
+                                    }
+                                } else {
+                                    when (selectedTab) {
+                                        0 -> DashboardScreen(
                                             config = config,
-                                            onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                            onOpenSettings = { selectedTab = 2 },
+                                            onOpenFiles = { selectedTab = 1 },
+                                            onUpdatePcName = { newName ->
+                                                scope.launch { configStore.save(config.copy(pcName = newName)) }
+                                            }
                                         )
+                                        1 -> EditionRuntime.RenderClientFilesScreen(
+                                            config = config,
+                                            onBackToHome = { selectedTab = 0 }
+                                        )
+                                        2 -> {
+                                            BackHandler(enabled = true) { selectedTab = 0 }
+                                            SettingsScreen(
+                                                config = config,
+                                                onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        LiquidGlassDock(
+                            items = tabs,
+                            selectedIndex = selectedTab,
+                            onSelect = { selectedTab = it },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 14.dp)
+                        )
                     }
 
-                    LiquidGlassDock(
-                        items = tabs,
-                        selectedIndex = selectedTab,
-                        onSelect = { selectedTab = it },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 14.dp)
-                    )
-
-                    // 首次启动弹出皮肤与个性化向导（随时可在设置页重新自定义）
-                    if (appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin) {
+                    // 首次启动弹出皮肤与个性化向导（全屏时钟模式下延后到中枢页再展示）
+                    if (appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin && !(BuildConfig.IS_HUB_EDITION && hubClockMode)) {
                         ThemeStudioDialog(
                             current = appearanceLoaded!!,
                             isFirstLaunch = true,

@@ -211,7 +211,7 @@ dns:
     - 0.0.0.0
   port: {dns_port}
   anonymize_client_ip: false
-  ratelimit: 0
+  ratelimit: 60
   refuse_any: true
   upstream_dns:
     - 223.5.5.5
@@ -227,7 +227,14 @@ dns:
     - 114.114.114.114
   upstream_mode: parallel
   fastest_timeout: 1s
-  allowed_clients: []
+  allowed_clients:
+    - 127.0.0.0/8
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - ::1/128
+    - fe80::/10
+    - fc00::/7
   disallowed_clients: []
   blocked_hosts:
     - version.bind

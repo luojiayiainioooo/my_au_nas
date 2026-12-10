@@ -285,7 +285,7 @@ class TransferService : Service() {
                 }
 
                 val req = Request.Builder()
-                    .url("http://${ep.host}:${cfg.nasPort}/api/fs/put")
+                    .url("${SharedHttpPool.buildUrlFor(ep.host, cfg.nasPort, isNas = true)}/api/fs/put")
                     .header("Authorization", tok)
                     .header("File-Path", encodedPath)
                     .header("As-Task", "false")
@@ -350,7 +350,7 @@ class TransferService : Service() {
                 }
 
                 val req = Request.Builder()
-                    .url("http://${ep.host}:${cfg.nasPort}/api/fs/put")
+                    .url("${SharedHttpPool.buildUrlFor(ep.host, cfg.nasPort, isNas = true)}/api/fs/put")
                     .header("Authorization", tok)
                     .header("File-Path", encodedPath)
                     .header("As-Task", "false")

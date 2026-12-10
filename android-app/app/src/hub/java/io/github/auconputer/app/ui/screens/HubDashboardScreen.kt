@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothSearching
@@ -85,7 +86,8 @@ private val HUB_LED_PRESETS = listOf(
 @Composable
 fun HubDashboardScreen(
     config: ServerConfig,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenClock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,6 +167,9 @@ fun HubDashboardScreen(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenClock) {
+                    Icon(Icons.Rounded.AccessTime, contentDescription = "桌面翻页时钟", tint = LiquidPalette.FireflyGold)
+                }
                 IconButton(onClick = { scope.launch { refreshAll() } }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = LiquidPalette.FireflyTeal)
                 }

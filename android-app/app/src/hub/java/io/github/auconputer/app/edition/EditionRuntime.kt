@@ -2,9 +2,12 @@ package io.github.auconputer.app.edition
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import io.github.auconputer.app.data.HubClockStore
 import io.github.auconputer.app.data.ServerConfig
+import kotlinx.coroutines.flow.first
 import io.github.auconputer.app.service.BleBridgeClient
 import io.github.auconputer.app.ui.screens.HubDashboardScreen
+import io.github.auconputer.app.ui.screens.HubFlipClockScreen
 import io.github.auconputer.app.ui.screens.HubSettingsScreen
 
 /**
@@ -17,14 +20,26 @@ object EditionRuntime {
 
     fun getTailscaleController(): TailscaleController? = null
 
+    suspend fun shouldDefaultLaunchClock(context: Context): Boolean =
+        HubClockStore(context).configFlow.first().defaultLaunchClock
+
     @Composable
     fun RenderClientFilesScreen(config: ServerConfig, onBackToHome: () -> Unit) {
         // 服务端不集成客户端网盘浏览器与图库/播放器重依赖
     }
 
     @Composable
-    fun RenderHubHomeScreen(config: ServerConfig, onOpenSettings: () -> Unit) {
-        HubDashboardScreen(config = config, onOpenSettings = onOpenSettings)
+    fun RenderHubClockScreen(onOpenDashboard: () -> Unit) {
+        HubFlipClockScreen(onOpenDashboard = onOpenDashboard)
+    }
+
+    @Composable
+    fun RenderHubHomeScreen(
+        config: ServerConfig,
+        onOpenSettings: () -> Unit,
+        onOpenClock: () -> Unit = {}
+    ) {
+        HubDashboardScreen(config = config, onOpenSettings = onOpenSettings, onOpenClock = onOpenClock)
     }
 
     @Composable

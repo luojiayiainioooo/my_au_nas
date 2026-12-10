@@ -123,6 +123,7 @@ import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.NasFileItem
 import io.github.auconputer.app.data.OpenListClient
+import io.github.auconputer.app.data.SharedHttpPool
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.RouteType
 import io.github.auconputer.app.data.SmartEndpointResolver
@@ -173,7 +174,7 @@ private fun buildThumbUrl(host: String, hubPort: Int, token: String, fullPath: S
     val pEnc = URLEncoder.encode(fullPath, "UTF-8")
     val tEnc = URLEncoder.encode(token, "UTF-8")
     return buildString {
-        append("http://$host:$hubPort/api/nas/thumb?path=$pEnc")
+        append("${SharedHttpPool.buildUrlFor(host, hubPort, isNas = false)}/api/nas/thumb?path=$pEnc")
         if (maxWidth != 360) append("&w=$maxWidth")
         if (token.isNotBlank()) append("&token=$tEnc")
     }
@@ -357,7 +358,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     var archiveProgress by remember { mutableStateOf<ArchiveProgressResult?>(null) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var previewGallery by remember { mutableStateOf<Pair<List<GalleryPhotoItem>, Int>?>(null) }
-    var previewText by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var previewText by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var previewPdf by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var previewOffice by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
@@ -1164,8 +1165,29 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         )
     }
 
-    previewText?.let { (name, url) ->
-        TextPreviewDialog(fileName = name, fileUrl = url, onDismiss = { previewText = null })
+    suspend fun saveEditedFileToNas(fullPath: String, fileName: String, editedFile: java.io.File): Result<Unit> {
+        val parentDir = fullPath.substringBeforeLast('/', "").ifBlank { "/" }
+        return client.uploadFile(
+            context = context,
+            host = activeHost,
+            port = config.nasPort,
+            user = config.nasUsername,
+            pass = config.nasPassword,
+            remoteDir = parentDir,
+            fileName = fileName,
+            uri = Uri.fromFile(editedFile),
+            totalBytes = editedFile.length(),
+            onProgress = {}
+        ).onSuccess { loadDir(currentPath, forceRefresh = true) }
+    }
+
+    previewText?.let { (name, url, fullPath) ->
+        TextPreviewDialog(
+            fileName = name,
+            fileUrl = url,
+            onSaveToNas = { editedFile -> saveEditedFileToNas(fullPath, name, editedFile) },
+            onDismiss = { previewText = null }
+        )
     }
 
     previewPdf?.let { (name, url, fullPath) ->
@@ -1196,6 +1218,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             onOpenExternal = {
                 openStreamInExternalApp(context, url, PreviewKind.OFFICE, name)
             },
+            onSaveToNas = { editedFile -> saveEditedFileToNas(fullPath, name, editedFile) },
             onDismiss = { previewOffice = null }
         )
     }
@@ -1487,7 +1510,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                             resolveDirectOrFetchUrl(item, fullPath)
                                                 .onSuccess { url ->
                                                     when (kind) {
-                                                        PreviewKind.TEXT -> previewText = item.name to url
+                                                        PreviewKind.TEXT -> previewText = Triple(item.name, url, fullPath)
                                                         PreviewKind.PDF -> previewPdf = Triple(item.name, url, fullPath)
                                                         PreviewKind.OFFICE -> previewOffice = Triple(item.name, url, fullPath)
                                                         else -> openStreamInExternalApp(context, url, kind, item.name)

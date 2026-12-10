@@ -125,6 +125,9 @@ fun DashboardScreen(
             errorMsg = "尚未配置服务器 IP，请先前往「设置」填写"
             return
         }
+        if (errorMsg?.startsWith("尚未配置") == true) {
+            errorMsg = null
+        }
         loading = true
         val ep = SmartEndpointResolver.resolve(config)
         endpoint = ep
@@ -264,6 +267,7 @@ fun DashboardScreen(
                     )
                     val routeLabel = when (endpoint.routeType) {
                         RouteType.LAN -> "局域网直连 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "已连接"}"
+                        RouteType.DIRECT_IPV6 -> "🔒 IPv6 TLS 直连 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "已连接"}"
                         RouteType.TAILSCALE -> "Tailscale 加密 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "已连接"}"
                         RouteType.NONE -> "未配置终端地址"
                     }

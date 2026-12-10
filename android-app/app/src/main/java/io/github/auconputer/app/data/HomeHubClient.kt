@@ -196,7 +196,7 @@ class HomeHubClient {
         checkOk: Boolean = true,
         defaultErr: String = "请求失败"
     ): JSONObject = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url("http://$host:$port$path")
+        val builder = Request.Builder().url("${SharedHttpPool.buildUrlFor(host, port, isNas = false)}$path")
         if (token.isNotBlank()) builder.header("X-Hub-Token", token)
         if (postBody != null) {
             builder.post(postBody.toString().toRequestBody(JSON_TYPE))
@@ -226,7 +226,7 @@ class HomeHubClient {
         runCatching {
             val encodedTok = URLEncoder.encode(token, "UTF-8")
             val url = buildString {
-                append("http://$host:$port/api/stream?action=$action")
+                append("${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/stream?action=$action")
                 if (token.isNotBlank()) append("&token=$encodedTok")
             }
             val req = Request.Builder()
@@ -308,7 +308,7 @@ class HomeHubClient {
                 if (password.isNotEmpty()) put("password", password)
             }
             val req = Request.Builder()
-                .url("http://$host:$port/api/nas/archive/extract")
+                .url("${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/nas/archive/extract")
                 .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
                 .post(body.toString().toRequestBody(JSON_TYPE))
                 .build()
@@ -381,7 +381,10 @@ class HomeHubClient {
     suspend fun verifyPrivateFolder(host: String, port: Int, token: String, relPath: String, password: String): Result<Boolean> =
         runCatching {
             val body = JSONObject().put("path", relPath).put("password", password)
-            requestJson(opsHttp, host, port, "/api/nas/private/verify", token, body, defaultErr = "隐私密码错误")
+            val j = requestJson(opsHttp, host, port, "/api/nas/private/verify", token, body, defaultErr = "隐私密码错误")
+            j.optString("vault_token").takeIf { it.isNotBlank() }?.let {
+                SharedHttpPool.addVaultSession(it)
+            }
             true
         }
 
@@ -559,7 +562,7 @@ class HomeHubClient {
     suspend fun warmupDirThumbs(host: String, port: Int, token: String, relDir: String) = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url("http://$host:$port/api/nas/thumb/warmup")
+                .url("${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/nas/thumb/warmup")
                 .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
                 .post(JSONObject().put("path", relDir).toString().toRequestBody(JSON_TYPE))
                 .build()

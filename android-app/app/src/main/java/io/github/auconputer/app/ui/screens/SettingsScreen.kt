@@ -79,6 +79,10 @@ fun SettingsScreen(
     var terminalName by remember { mutableStateOf(config.terminalName) }
     var pcName by remember { mutableStateOf(config.pcName) }
     var lanHost by remember { mutableStateOf(config.lanHost) }
+    var directHost by remember { mutableStateOf(config.directHost) }
+    var directTlsPort by remember { mutableStateOf(config.directTlsPort.toString()) }
+    var directTlsPin by remember { mutableStateOf(config.directTlsPinSha256) }
+    var hmacSecret by remember { mutableStateOf(config.hmacSecret) }
     var tailscaleHost by remember { mutableStateOf(config.tailscaleHost) }
     var hubPort by remember { mutableStateOf(config.hubPort.toString()) }
     var hubToken by remember { mutableStateOf(config.hubToken) }
@@ -97,6 +101,10 @@ fun SettingsScreen(
         terminalName = config.terminalName
         pcName = config.pcName
         lanHost = config.lanHost
+        directHost = config.directHost
+        directTlsPort = config.directTlsPort.toString()
+        directTlsPin = config.directTlsPinSha256
+        hmacSecret = config.hmacSecret
         tailscaleHost = config.tailscaleHost
         hubPort = config.hubPort.toString()
         hubToken = config.hubToken
@@ -107,10 +115,14 @@ fun SettingsScreen(
         autoLaunch = config.autoLaunchOnReady
     }
 
-    fun buildEdited() = ServerConfig(
+    fun buildEdited() = config.copy(
         terminalName = terminalName.trim().ifBlank { "My Home Terminal" },
         pcName = pcName.trim().ifBlank { "Windows 电脑" },
         lanHost = lanHost.trim(),
+        directHost = directHost.trim(),
+        directTlsPort = directTlsPort.toIntOrNull() ?: 29443,
+        directTlsPinSha256 = directTlsPin.trim().lowercase().replace(":", ""),
+        hmacSecret = hmacSecret.trim(),
         tailscaleHost = tailscaleHost.trim(),
         hubPort = hubPort.toIntOrNull() ?: 5245,
         hubToken = hubToken.trim(),
@@ -184,7 +196,16 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             GlassInput("家庭局域网 IP（在家优先直连）", lanHost, { lanHost = it }, "例如：192.168.1.100", isSecret = !showSecrets)
             Spacer(Modifier.height(8.dp))
-            GlassInput("Tailscale / 远程 IP（户外自动切换）", tailscaleHost, { tailscaleHost = it }, "例如：100.x.x.x", isSecret = !showSecrets)
+            GlassInput("⚡ 企业级 IPv6 / Dynv6 直连域名（免 Tailscale）", directHost, { directHost = it }, "例如：your-home.dynv6.net", isSecret = !showSecrets)
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassInput("TLS 安全网关端口", directTlsPort, { directTlsPort = it }, "29443", Modifier.weight(1f))
+                GlassInput("Tailscale 兜底（可选）", tailscaleHost, { tailscaleHost = it }, "留空即完全弃用", Modifier.weight(1f), isSecret = !showSecrets)
+            }
+            Spacer(Modifier.height(8.dp))
+            GlassInput("TLS 证书 SHA-256 指纹（防中间人钉扎）", directTlsPin, { directTlsPin = it }, "64 位小写十六进制指纹", isSecret = !showSecrets)
+            Spacer(Modifier.height(8.dp))
+            GlassInput("HMAC 防重放密钥（留空复用 Hub Token）", hmacSecret, { hmacSecret = it }, "建议 32+ 字符随机密钥", isSecret = !showSecrets)
         }
 
         LiquidGlassCard {

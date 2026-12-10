@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' https://appassets.androidplatform.net blob: data:; script-src 'self' 'unsafe-inline' https://appassets.androidplatform.net; style-src 'self' 'unsafe-inline'; connect-src 'self' https://appassets.androidplatform.net blob: data:; img-src 'self' https://appassets.androidplatform.net blob: data:;" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: transparent !important;
+    touch-action: manipulation; user-select: none; -webkit-user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; background: transparent !important; }
+</style>
+</head>
+<body>
+<script src="three.min.js"></script>
+<script src="GLTFLoader.js"></script>
+<script>
+(function() {
+  try {
+  const scene = new THREE.Scene();
+  // 半身特写镜头：固定聚焦胸口到头顶，脸部表情与动作清晰可见
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
+  camera.position.set(0, 1.38, 1.72);
+  camera.lookAt(0, 1.30, 0);
+
+  const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'default' });
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  document.body.appendChild(renderer.domElement);
+
+  let userScale = 1.0;
+  let targetFps = 60;
+  let state = 'IDLE'; // IDLE | SMILE | SHAKE | WAVE | REMIND
+  let stateTimer = 2.4;
+  let blinkTimer = 2.2;
+  let blinkPhase = 0;
+
+  let lastW = 0, lastH = 0;
+  function syncViewportSize() {
+    const w = Math.max(window.innerWidth, document.documentElement.clientWidth || 0);
+    const h = Math.max(window.innerHeight, document.documentElement.clientHeight || 0);
+    if (w > 4 && h > 4 && (w !== lastW || h !== lastH)) {
+      lastW = w; lastH = h;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+  }
+  syncViewportSize();
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(syncViewportSize).observe(document.documentElement);
+  }
+  window.addEventListener('resize', syncViewportSize);
+
+  // 柔和明亮的二次元三点光
+  scene.add(new THREE.HemisphereLight(0xf0fffe, 0x334155, 1.35));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
+  keyLight.position.set(1.8, 3.2, 3.5);
+  scene.add(keyLight);
+  const rimLight = new THREE.DirectionalLight(0x2dd4bf, 0.9);
+  rimLight.position.set(-2.2, 2.0, -1.5);
+  scene.add(rimLight);
+
+  const petRoot = new THREE.Group();
+  scene.add(petRoot);
+
+  // 环绕半身的流萤青光点粒子
+  const PARTICLE_COUNT = 14;
+  const pPos = new Float32Array(PARTICLE_COUNT * 3);
+  const pSeeds = [];
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    pSeeds.push({ a: Math.random() * Math.PI * 2, r: 0.36 + Math.random() * 0.32, y: 1.02 + Math.random() * 0.72, spd: 0.7 + Math.random() * 0.8 });
+  }
+  const pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  const pMat = new THREE.PointsMaterial({ color: 0x5eead4, size: 0.045, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+  petRoot.add(new THREE.Points(pGeo, pMat));
+
+  // 默认内置原创 Q 版流萤半身小人（供未导入 VRM 时使用）
+  function buildChibiBust() {
+    const root = new THREE.Group();
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe8dc, roughness: 0.6 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0xe6eef6, roughness: 0.45 });
+    const tealMat = new THREE.MeshStandardMaterial({ color: 0x2dd4bf, roughness: 0.35, emissive: 0x0d9488, emissiveIntensity: 0.25 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 });
+
+    const bodyPivot = new THREE.Group();
+    bodyPivot.position.y = 0.86;
+    root.add(bodyPivot);
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 0.40, 18), darkMat);
+    torso.position.y = 0.16;
+    bodyPivot.add(torso);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.028, 10, 22), tealMat);
+    collar.rotation.x = Math.PI / 2; collar.position.y = 0.33;
+    bodyPivot.add(collar);
+
+    const headPivot = new THREE.Group();
+    headPivot.position.y = 0.38;
+    bodyPivot.add(headPivot);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 28, 24), skinMat);
+    head.position.y = 0.24;
+    headPivot.add(head);
+
+    const hairTop = new THREE.Mesh(new THREE.SphereGeometry(0.30, 24, 20, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+    hairTop.position.y = 0.26;
+    headPivot.add(hairTop);
+
+    const headband = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.026, 10, 24, Math.PI * 1.15), tealMat);
+    headband.position.set(0, 0.28, 0.03);
+    headPivot.add(headband);
+
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f766e });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+    const glossMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const blushMat = new THREE.MeshBasicMaterial({ color: 0xfda4af, transparent: true, opacity: 0.65 });
+
+    function makeEye(x) {
+      const g = new THREE.Group();
+      g.position.set(x, 0.22, 0.255);
+      const iris = new THREE.Mesh(new THREE.CircleGeometry(0.055, 16), eyeMat);
+      const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.03, 12), pupilMat);
+      pupil.position.z = 0.004;
+      const gloss = new THREE.Mesh(new THREE.CircleGeometry(0.015, 10), glossMat);
+      gloss.position.set(0.018, 0.02, 0.008);
+      g.add(iris, pupil, gloss);
+      return g;
+    }
+    const leftEye = makeEye(-0.105);
+    const rightEye = makeEye(0.105);
+    headPivot.add(leftEye, rightEye);
+
+    const blushL = new THREE.Mesh(new THREE.CircleGeometry(0.04, 12), blushMat);
+    blushL.position.set(-0.17, 0.15, 0.24); blushL.rotation.y = -0.35;
+    const blushR = new THREE.Mesh(new THREE.CircleGeometry(0.04, 12), blushMat);
+    blushR.position.set(0.17, 0.15, 0.24); blushR.rotation.y = 0.35;
+    headPivot.add(blushL, blushR);
+
+    const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.009, 6, 14, Math.PI), new THREE.MeshBasicMaterial({ color: 0xe11d48 }));
+    mouth.rotation.z = Math.PI;
+    mouth.position.set(0, 0.135, 0.268);
+    headPivot.add(mouth);
+
+    function makeArm(x) {
+      const p = new THREE.Group();
+      p.position.set(x, 0.30, 0);
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.18, 6, 10), skinMat);
+      arm.position.y = -0.12;
+      p.add(arm);
+      return p;
+    }
+    const leftArm = makeArm(-0.20);
+    const rightArm = makeArm(0.20);
+    bodyPivot.add(leftArm, rightArm);
+
+    return { root, bodyPivot, headPivot, leftArm, rightArm, leftEye, rightEye, mouth };
+  }
+
+  let chibi = buildChibiBust();
+  let customModel = null;
+  let customBones = null;
+  let rightLowerArmRestZ = 0;
+  let morphTargets = { smile: [], blink: [] };
+  let mixer = null;
+  petRoot.add(chibi.root);
+
+  function disposeObject3D(root) {
+    if (!root) return;
+    root.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+      mats.forEach(m => {
+        for (const k in m) {
+          if (m[k] && m[k].isTexture) m[k].dispose();
+        }
+        if (m.dispose) m.dispose();
+      });
+    });
+  }
+
+  function findHumanoidAndMorphs(root) {
+    const bones = {};
+    const morphs = { smile: [], blink: [] };
+    const matchers = {
+      spine: /upperchest|chest|spine/i,
+      neck: /neck/i,
+      head: /head$/i,
+      leftUpperArm: /(l_?upperarm|left_?upper_?arm|leftarm|l_?arm|upperarm_?l)/i,
+      rightUpperArm: /(r_?upperarm|right_?upper_?arm|rightarm|r_?arm|upperarm_?r)/i,
+      leftLowerArm: /(l_?lowerarm|left_?lower_?arm|leftforearm|l_?forearm)/i,
+      rightLowerArm: /(r_?lowerarm|right_?lower_?arm|rightforearm|r_?forearm)/i
+    };
+    root.traverse(obj => {
+      if (obj.isBone || obj.type === 'Bone') {
+        const n = obj.name || '';
+        for (const k in matchers) {
+          if (!bones[k] && matchers[k].test(n)) bones[k] = obj;
+        }
+      }
+      if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+        const dict = obj.morphTargetDictionary;
+        for (const key in dict) {
+          const idx = dict[key];
+          if (/joy|happy|smile|fun|laugh/i.test(key)) {
+            morphs.smile.push({ mesh: obj, idx });
+          } else if (/blink|eye_?close/i.test(key) && !/left|right|_l|_r/i.test(key)) {
+            morphs.blink.push({ mesh: obj, idx });
+          }
+        }
+      }
+    });
+    return { bones: (bones.head || bones.leftUpperArm || bones.rightUpperArm) ? bones : null, morphs };
+  }
+
+  function applyMorph(list, val) {
+    for (let i = 0; i < list.length; i++) {
+      list[i].mesh.morphTargetInfluences[list[i].idx] = val;
+    }
+  }
+
+  function pickNextState() {
+    const r = Math.random();
+    if (r < 0.38) { state = 'SMILE'; stateTimer = 3.2; }
+    else if (r < 0.72) { state = 'SHAKE'; stateTimer = 3.0; }
+    else if (r < 0.88) { state = 'WAVE'; stateTimer = 2.6; }
+    else { state = 'IDLE'; stateTimer = 2.4; }
+  }
+
+  function triggerHappyInteraction(isRemind) {
+    state = isRemind ? 'REMIND' : (Math.random() < 0.5 ? 'WAVE' : 'SMILE');
+    stateTimer = isRemind ? 6.0 : 3.2;
+  }
+
+  // 任何时候点击都立刻响应（微笑 + 摇头 + 挥手 + 通知原生气泡）
+  window.addEventListener('pointerdown', () => {
+    triggerHappyInteraction(false);
+    if (window.AndroidPetBridge && window.AndroidPetBridge.onPetTapped) {
+      window.AndroidPetBridge.onPetTapped(state);
+    }
+  });
+
+  window.triggerRemindAction = function() {
+    triggerHappyInteraction(true);
+  };
+
+  window.setPetConfig = function(cfgJson) {
+    try {
+      const c = typeof cfgJson === 'string' ? JSON.parse(cfgJson) : cfgJson;
+      if (typeof c.scale === 'number') userScale = Math.max(0.65, Math.min(1.45, c.scale));
+      if (typeof c.fps === 'number') targetFps = Math.max(15, Math.min(60, c.fps));
+    } catch (e) {}
+  };
+
+  window.resetDefaultPet = function() {
+    if (customModel) { petRoot.remove(customModel); disposeObject3D(customModel); customModel = null; }
+    customBones = null; rightLowerArmRestZ = 0; morphTargets = { smile: [], blink: [] }; mixer = null;
+    if (!chibi) { chibi = buildChibiBust(); petRoot.add(chibi.root); }
+    else chibi.root.visible = true;
+    camera.position.set(0, 1.38, 1.72);
+    camera.lookAt(0, 1.30, 0);
+  };
+
+  window.loadCustomModel = function(url) {
+    if (!url) { window.resetDefaultPet(); return; }
+    const loader = new THREE.GLTFLoader();
+    const isVrm = /\.vrm(\?|$)/i.test(url);
+    loader.load(url, function(gltf) {
+      if (customModel) { petRoot.remove(customModel); disposeObject3D(customModel); }
+      if (chibi) chibi.root.visible = false;
+      const model = gltf.scene || gltf.scenes[0];
+      if (isVrm) model.rotation.y = Math.PI;
+      model.updateMatrixWorld(true);
+
+      const box = new THREE.Box3().setFromObject(model);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const normScale = 1.72 / maxDim;
+      model.scale.setScalar(normScale);
+      model.position.set(-center.x * normScale, -box.min.y * normScale, -center.z * normScale);
+
+      const info = findHumanoidAndMorphs(model);
+      customBones = info.bones;
+      rightLowerArmRestZ = (customBones && customBones.rightLowerArm) ? customBones.rightLowerArm.rotation.z : 0;
+      morphTargets = info.morphs;
+      // 轻微 Q 版萌化（头部放大 1.24 倍，让半身更 Q 萌可爱！）
+      if (customBones && customBones.head) {
+        customBones.head.scale.setScalar(1.24);
+      }
+
+      customModel = new THREE.Group();
+      customModel.add(model);
+      petRoot.add(customModel);
+
+      // 依据头部骨骼实际世界坐标精准对准“胸口到头顶”半身特写，确保脸部与微笑表情完整居中
+      model.updateMatrixWorld(true);
+      let headY = 1.48;
+      if (customBones && customBones.head) {
+        const hp = new THREE.Vector3();
+        customBones.head.getWorldPosition(hp);
+        if (hp.y > 0.5) headY = hp.y;
+      }
+      camera.position.set(0, headY + 0.04, 1.28);
+      camera.lookAt(0, headY + 0.01, 0);
+
+      mixer = null;
+      if (window.AndroidPetBridge && window.AndroidPetBridge.onModelLoaded) {
+        window.AndroidPetBridge.onModelLoaded(true, '');
+      }
+    }, undefined, function(err) {
+      window.resetDefaultPet();
+      if (window.AndroidPetBridge && window.AndroidPetBridge.onModelLoaded) {
+        window.AndroidPetBridge.onModelLoaded(false, String(err && err.message ? err.message : err));
+      }
+    });
+  };
+
+  let lastFrameMs = performance.now();
+  let accTime = 0;
+  let smileWeight = 0;
+
+  function animate(nowMs) {
+    requestAnimationFrame(animate);
+    syncViewportSize();
+    if (lastW <= 4 || lastH <= 4) return;
+    const minInterval = 1000 / targetFps;
+    const rawDeltaMs = nowMs - lastFrameMs;
+    if (rawDeltaMs < minInterval * 0.80) return;
+    lastFrameMs = nowMs;
+    const dt = Math.min(rawDeltaMs / 1000, 0.05);
+    accTime += dt;
+
+    stateTimer -= dt;
+    if (stateTimer <= 0) pickNextState();
+
+    // 固定在左下角半身框内，不再跑出画面
+    petRoot.scale.setScalar(userScale);
+
+    // 萤火虫粒子环绕半身飘动
+    const arr = pGeo.attributes.position.array;
+    const fastP = (state === 'WAVE' || state === 'REMIND' || state === 'SMILE');
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const s = pSeeds[i];
+      const ang = s.a + accTime * s.spd * (fastP ? 1.8 : 1.0);
+      arr[i * 3]     = Math.cos(ang) * s.r;
+      arr[i * 3 + 1] = s.y + Math.sin(accTime * 1.8 + i) * 0.08;
+      arr[i * 3 + 2] = Math.sin(ang) * s.r;
+    }
+    pGeo.attributes.position.needsUpdate = true;
+
+    // 眨眼计时
+    blinkTimer -= dt;
+    if (blinkTimer <= 0) { blinkPhase = 0.16; blinkTimer = 2.0 + Math.random() * 2.5; }
+    if (blinkPhase > 0) blinkPhase = Math.max(0, blinkPhase - dt);
+
+    // 微笑权重平滑插值
+    const wantSmile = (state === 'SMILE' || state === 'WAVE' || state === 'REMIND') ? 0.92 : 0.22;
+    smileWeight += (wantSmile - smileWeight) * Math.min(1, dt * 6);
+
+    // 1. 驱动内置原创 Q 版流萤半身
+    if (chibi && chibi.root.visible) {
+      const eyeY = (blinkPhase > 0) ? 0.12 : (smileWeight > 0.6 ? 0.42 : 1.0);
+      chibi.leftEye.scale.y = eyeY;
+      chibi.rightEye.scale.y = eyeY;
+      chibi.mouth.scale.setScalar(0.85 + smileWeight * 0.55);
+      chibi.bodyPivot.position.y = 0.86 + Math.sin(accTime * 2.6) * 0.018;
+
+      // 温柔左右摇头 + 歪头卖萌
+      const shakeAmp = (state === 'SHAKE' || state === 'REMIND') ? 0.28 : 0.14;
+      chibi.headPivot.rotation.y = Math.sin(accTime * 2.4) * shakeAmp;
+      chibi.headPivot.rotation.z = Math.sin(accTime * 1.9) * (shakeAmp * 0.65);
+
+      if (state === 'WAVE' || state === 'REMIND') {
+        chibi.rightArm.rotation.z = -2.25 + Math.sin(accTime * 10.5) * 0.35;
+        chibi.leftArm.rotation.z = 0.2;
+      } else {
+        chibi.rightArm.rotation.z = -0.2 - Math.sin(accTime * 2.2) * 0.05;
+        chibi.leftArm.rotation.z = 0.2 + Math.sin(accTime * 2.2) * 0.05;
+      }
+    }
+
+    // 2. 驱动星铁流萤 Firefly.vrm 等自定义半身模型（微笑 + 摇头 + 挥手）
+    if (customModel) {
+      customModel.position.y = Math.sin(accTime * 2.5) * 0.014;
+      applyMorph(morphTargets.smile, smileWeight);
+      applyMorph(morphTargets.blink, (blinkPhase > 0 && smileWeight < 0.6) ? 1.0 : 0.0);
+
+      if (customBones) {
+        const b = customBones;
+        const relaxZ = 1.22; // 自然垂放双臂
+        if (b.leftUpperArm) {
+          b.leftUpperArm.rotation.z = relaxZ + Math.sin(accTime * 2.2) * 0.04;
+          b.leftUpperArm.rotation.x = 0.06;
+        }
+        if (b.rightUpperArm) {
+          if (state === 'WAVE' || state === 'REMIND') {
+            b.rightUpperArm.rotation.z = 0.52 + Math.sin(accTime * 9.0) * 0.22;
+            b.rightUpperArm.rotation.x = -0.35;
+            if (b.rightLowerArm) b.rightLowerArm.rotation.z = 0.45 + Math.sin(accTime * 9.0) * 0.25;
+          } else {
+            b.rightUpperArm.rotation.z = -relaxZ - Math.sin(accTime * 2.2) * 0.04;
+            b.rightUpperArm.rotation.x = 0.06;
+            if (b.rightLowerArm) b.rightLowerArm.rotation.z += (rightLowerArmRestZ - b.rightLowerArm.rotation.z) * 0.15;
+          }
+        }
+        // 核心动作：始终有温柔可爱的左右摇头与歪头
+        if (b.head) {
+          const shakeAmp = (state === 'SHAKE' || state === 'REMIND') ? 0.26 : 0.14;
+          b.head.rotation.y = Math.sin(accTime * 2.3) * shakeAmp;
+          b.head.rotation.z = Math.sin(accTime * 1.7) * (shakeAmp * 0.65);
+          b.head.rotation.x = (state === 'SMILE' || state === 'REMIND') ? -0.06 + Math.sin(accTime * 4.5) * 0.05 : Math.sin(accTime * 1.4) * 0.04;
+        }
+        if (b.spine) {
+          b.spine.rotation.z = Math.sin(accTime * 1.7) * 0.045;
+        }
+      } else {
+        customModel.rotation.y = Math.sin(accTime * 2.2) * 0.22;
+        customModel.rotation.z = Math.sin(accTime * 1.6) * 0.06;
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(animate);
+  } catch (e) {
+    if (window.AndroidPetBridge && window.AndroidPetBridge.onModelLoaded) {
+      window.AndroidPetBridge.onModelLoaded(false, 'WebGL 初始化失败: ' + String(e && e.message ? e.message : e));
+    }
+  }
+})();
+</script>
+</body>
+</html>

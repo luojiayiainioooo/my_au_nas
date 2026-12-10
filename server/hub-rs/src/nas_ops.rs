@@ -3,7 +3,9 @@ use flate2::read::GzDecoder;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use hmac::{Hmac, Mac};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -67,7 +69,25 @@ fn save_private_map(map: &HashMap<String, String>) -> Result<(), String> {
     fs::write(&p, text).map_err(|e| e.to_string())
 }
 
-fn hash_private_password(salt: &str, password: &str) -> String {
+fn csprng_hex(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    } else {
+        let now_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let fallback = Sha256::digest(format!("{now_ns}:{}", std::process::id()).as_bytes());
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = fallback[i % fallback.len()];
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 兼容旧版 SHA-1（仅用于验证旧密码并在验证成功后自动升级为 v2 PBKDF2-HMAC-SHA256）
+fn hash_private_password_v1_legacy(salt: &str, password: &str) -> String {
     let mut cur = format!("{salt}:{password}").into_bytes();
     for _ in 0..4096 {
         let mut h = Sha1::new();
@@ -76,6 +96,141 @@ fn hash_private_password(salt: &str, password: &str) -> String {
         cur = h.finalize().to_vec();
     }
     cur.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 强抗爆破 PBKDF2-HMAC-SHA256 (100,000 轮)
+fn hash_private_password_v2(salt_hex: &str, password: &str) -> String {
+    type HmacSha256 = Hmac<Sha256>;
+    let mut u_block = Vec::with_capacity(salt_hex.len() + 4);
+    u_block.extend_from_slice(salt_hex.as_bytes());
+    u_block.extend_from_slice(&1u32.to_be_bytes());
+
+    let mut mac = HmacSha256::new_from_slice(password.as_bytes()).expect("hmac key");
+    mac.update(&u_block);
+    let mut u = mac.finalize().into_bytes();
+    let mut dk = u;
+    for _ in 1..100_000u32 {
+        let mut m = HmacSha256::new_from_slice(password.as_bytes()).expect("hmac key");
+        m.update(&u);
+        u = m.finalize().into_bytes();
+        for (a, b) in dk.iter_mut().zip(u.iter()) {
+            *a ^= *b;
+        }
+    }
+    dk.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+struct VaultSessionState {
+    // token -> (root_path, expire_epoch_sec)
+    sessions: HashMap<String, (String, u64)>,
+    // path -> (fail_count, locked_until_epoch_sec)
+    fail_guard: HashMap<String, (u32, u64)>,
+}
+
+static VAULT_SESSIONS: OnceLock<Mutex<VaultSessionState>> = OnceLock::new();
+
+fn vault_sessions() -> &'static Mutex<VaultSessionState> {
+    VAULT_SESSIONS.get_or_init(|| {
+        Mutex::new(VaultSessionState {
+            sessions: HashMap::new(),
+            fail_guard: HashMap::new(),
+        })
+    })
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn issue_vault_session(norm_root: &str) -> String {
+    let tok = csprng_hex(24);
+    let now = now_epoch_secs();
+    let mut st = vault_sessions().lock().unwrap();
+    st.sessions.retain(|_, (_, exp)| *exp > now);
+    if st.sessions.len() >= 128 {
+        st.sessions.clear();
+    }
+    st.sessions.insert(tok.clone(), (norm_root.to_string(), now + 1800));
+    tok
+}
+
+/// 循环 percent-decode（最多 2 轮防双重编码）并严格按路径段消解 `.` 与 `..`；若 `..` 试图越过根目录返回 None
+fn normalize_logical_rel_path(raw: &str) -> Option<String> {
+    fn decode_once(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let Ok(hex_s) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                    if let Ok(v) = u8::from_str_radix(hex_s, 16) {
+                        out.push(v);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    let mut cur = raw.replace('\\', "/");
+    for _ in 0..2 {
+        let next = decode_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in cur.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                if stack.pop().is_none() {
+                    return None;
+                }
+            }
+            _ => stack.push(seg),
+        }
+    }
+    Some(format!("/{}", stack.join("/")))
+}
+
+/// 服务端强制隐私路径鉴权：若 rel_path 命中任一隐私目录且请求未携带对应有效 X-Vault-Session，返回 true（拦截）
+pub fn is_private_path_blocked(rel_path: &str, vault_session_header: Option<&str>) -> bool {
+    let map = load_private_map();
+    if map.is_empty() {
+        return false;
+    }
+    // 路径越界（如 ../ 逃逸根目录）直接拦截
+    let Some(clean) = normalize_logical_rel_path(rel_path) else {
+        return true;
+    };
+    let matched_root = map.keys().find(|locked| {
+        let l = locked.trim_end_matches('/');
+        clean == l || clean.starts_with(&format!("{l}/"))
+    });
+    let Some(locked_root) = matched_root else {
+        return false;
+    };
+    let Some(tok) = vault_session_header.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let now = now_epoch_secs();
+    let st = vault_sessions().lock().unwrap();
+    for part in tok.split(',') {
+        if let Some((root, exp)) = st.sessions.get(part.trim()) {
+            if *exp > now && root == locked_root {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub fn list_private_folders() -> Value {
@@ -101,14 +256,10 @@ pub fn set_private_folder(rel_path: &str, password: &str) -> Result<Value, Strin
         return Err("目标文件夹不存在".to_string());
     }
     let norm = normalize_nas_rel(rel_path)?;
-    let now_ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let salt = format!("{:x}{:x}", now_ns, std::process::id());
-    let digest = hash_private_password(&salt, password);
+    let salt = csprng_hex(16);
+    let digest = hash_private_password_v2(&salt, password);
     let mut map = load_private_map();
-    map.insert(norm.clone(), format!("{salt}:{digest}"));
+    map.insert(norm.clone(), format!("v2:{salt}:{digest}"));
     save_private_map(&map)?;
     Ok(json!({
         "ok": true,
@@ -121,19 +272,65 @@ pub fn verify_private_folder(rel_path: &str, password: &str) -> Result<Value, St
         return Err("请输入隐私密码".to_string());
     }
     let norm = normalize_nas_rel(rel_path)?;
-    let map = load_private_map();
-    let Some(stored) = map.get(&norm) else {
+    let now = now_epoch_secs();
+    {
+        let st = vault_sessions().lock().unwrap();
+        if let Some((_, locked_until)) = st.fail_guard.get(&norm) {
+            if *locked_until > now {
+                return Err(format!("隐私密码连续输错过多，请 {} 秒后再试", locked_until - now));
+            }
+        }
+    }
+    let mut map = load_private_map();
+    let Some(stored) = map.get(&norm).cloned() else {
         return Ok(json!({"ok": true, "path": norm, "protected": false}));
     };
-    let Some((salt, expected_hex)) = stored.split_once(':') else {
-        return Err("隐私锁数据损坏".to_string());
-    };
-    let actual_hex = hash_private_password(salt, password);
-    if actual_hex.len() == expected_hex.len()
-        && actual_hex.bytes().zip(expected_hex.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
-    {
-        Ok(json!({"ok": true, "path": norm, "protected": true}))
+
+    let (ok, need_upgrade) = if let Some(rest) = stored.strip_prefix("v2:") {
+        let Some((salt, expected_hex)) = rest.split_once(':') else {
+            return Err("隐私锁数据损坏".to_string());
+        };
+        let actual_hex = hash_private_password_v2(salt, password);
+        let eq = actual_hex.len() == expected_hex.len()
+            && actual_hex.bytes().zip(expected_hex.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+        (eq, false)
     } else {
+        let Some((salt, expected_hex)) = stored.split_once(':') else {
+            return Err("隐私锁数据损坏".to_string());
+        };
+        let actual_hex = hash_private_password_v1_legacy(salt, password);
+        let eq = actual_hex.len() == expected_hex.len()
+            && actual_hex.bytes().zip(expected_hex.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+        (eq, eq)
+    };
+
+    if ok {
+        {
+            let mut st = vault_sessions().lock().unwrap();
+            st.fail_guard.remove(&norm);
+        }
+        if need_upgrade {
+            let new_salt = csprng_hex(16);
+            let new_digest = hash_private_password_v2(&new_salt, password);
+            map.insert(norm.clone(), format!("v2:{new_salt}:{new_digest}"));
+            let _ = save_private_map(&map);
+        }
+        let vault_token = issue_vault_session(&norm);
+        Ok(json!({
+            "ok": true,
+            "path": norm,
+            "protected": true,
+            "vault_token": vault_token
+        }))
+    } else {
+        let mut st = vault_sessions().lock().unwrap();
+        let entry = st.fail_guard.entry(norm).or_insert((0, 0));
+        entry.0 += 1;
+        if entry.0 >= 5 {
+            entry.0 = 0;
+            entry.1 = now + 300;
+            return Err("隐私密码连续错误 5 次，已临时锁定 5 分钟".to_string());
+        }
         Err("隐私密码错误，请重新输入".to_string())
     }
 }
@@ -587,6 +784,13 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
                     return Err(msg);
                 }
             };
+            if count >= 20_000 {
+                end_archive_progress();
+                if created_fresh {
+                    let _ = fs::remove_dir_all(&out_root);
+                }
+                return Err("压缩包条目数超过安全上限（20,000）".to_string());
+            }
             let Some(enclosed) = file.enclosed_name() else { continue };
             let name_s = enclosed.to_string_lossy();
             if name_s.starts_with("__MACOSX/") {
@@ -623,11 +827,20 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
         let mut ar = Archive::new(dec);
         for entry in ar.entries().map_err(|e| e.to_string())? {
             let mut entry = entry.map_err(|e| e.to_string())?;
+            let etype = entry.header().entry_type();
+            if etype.is_symlink() || etype.is_hard_link() {
+                continue;
+            }
             let path = entry.path().map_err(|e| e.to_string())?.into_owned();
-            if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            if path.is_absolute()
+                || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            {
                 continue;
             }
             let dest = out_root.join(&path);
+            if !dest.starts_with(&out_root) {
+                continue;
+            }
             if let Some(par) = dest.parent() {
                 let _ = fs::create_dir_all(par);
             }
@@ -640,11 +853,20 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
         let mut ar = Archive::new(f);
         for entry in ar.entries().map_err(|e| e.to_string())? {
             let mut entry = entry.map_err(|e| e.to_string())?;
+            let etype = entry.header().entry_type();
+            if etype.is_symlink() || etype.is_hard_link() {
+                continue;
+            }
             let path = entry.path().map_err(|e| e.to_string())?.into_owned();
-            if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            if path.is_absolute()
+                || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            {
                 continue;
             }
             let dest = out_root.join(&path);
+            if !dest.starts_with(&out_root) {
+                continue;
+            }
             if let Some(par) = dest.parent() {
                 let _ = fs::create_dir_all(par);
             }
@@ -1447,6 +1669,98 @@ impl OfflineManager {
             .chars()
             .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
             .collect();
+        let guess_name = guess_name.trim_start_matches('-').to_string();
+
+        // 防 SSRF 与命令行参数注入：仅允许公网 http/https/magnet，并通过真实 DNS 解析校验全部目标 IP
+        let low_u = url.to_lowercase();
+        if url.starts_with('-')
+            || !(low_u.starts_with("http://") || low_u.starts_with("https://") || low_u.starts_with("magnet:"))
+        {
+            return Err("仅允许 http://、https:// 或 magnet: 离线下载链接".to_string());
+        }
+        if !low_u.starts_with("magnet:") {
+            let authority = low_u
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .split('@')
+                .last()
+                .unwrap_or("");
+            let (host_no_port, port_num) = if authority.starts_with('[') {
+                let h = authority.trim_start_matches('[').split(']').next().unwrap_or("");
+                let p = authority
+                    .split("]:")
+                    .nth(1)
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(if low_u.starts_with("https://") { 443 } else { 80 });
+                (h, p)
+            } else {
+                let mut parts = authority.splitn(2, ':');
+                let h = parts.next().unwrap_or("");
+                let p = parts
+                    .next()
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(if low_u.starts_with("https://") { 443 } else { 80 });
+                (h, p)
+            };
+            let clean_host = host_no_port.trim_end_matches('.');
+            let is_ip_blocked = |ip: std::net::IpAddr| -> bool {
+                match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || v4.is_unspecified()
+                            || v4.is_broadcast()
+                            || v4.is_multicast()
+                            || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+                    }
+                    std::net::IpAddr::V6(v6) => {
+                        if let Some(v4) = v6.to_ipv4_mapped() {
+                            return v4.is_loopback()
+                                || v4.is_private()
+                                || v4.is_link_local()
+                                || v4.is_unspecified();
+                        }
+                        v6.is_loopback()
+                            || v6.is_unspecified()
+                            || v6.is_multicast()
+                            || (v6.segments()[0] & 0xfe00) == 0xfc00
+                            || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    }
+                }
+            };
+            if clean_host.is_empty()
+                || clean_host == "localhost"
+                || clean_host.ends_with(".local")
+                || clean_host.chars().all(|c| c.is_ascii_digit())
+            {
+                return Err("安全拦截：禁止离线下载指向本机或非常规内网地址".to_string());
+            }
+            if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
+                if is_ip_blocked(ip) {
+                    return Err("安全拦截：禁止离线下载指向本机或局域网内网地址".to_string());
+                }
+            } else {
+                use std::net::ToSocketAddrs;
+                let resolved = (clean_host, port_num)
+                    .to_socket_addrs()
+                    .map_err(|_| "域名无法解析，已拒绝离线下载".to_string())?;
+                let mut any = false;
+                for sa in resolved {
+                    any = true;
+                    if is_ip_blocked(sa.ip()) {
+                        return Err("安全拦截：目标域名解析到本机或局域网内网地址".to_string());
+                    }
+                }
+                if !any {
+                    return Err("域名无有效公网解析结果".to_string());
+                }
+            }
+        }
 
         let engine = if use_ytdlp {
             "yt-dlp"
@@ -1506,7 +1820,8 @@ impl OfflineManager {
         if !url.to_lowercase().starts_with("magnet:") && !guess_name.is_empty() {
             cmd.arg("-o").arg(&guess_name);
         }
-        cmd.arg(&url)
+        cmd.arg("--")
+            .arg(&url)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
@@ -1584,7 +1899,8 @@ impl OfflineManager {
                 cmd.arg("--ffmpeg-location").arg(dir);
             }
         }
-        cmd.arg(&url)
+        cmd.arg("--")
+            .arg(&url)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 

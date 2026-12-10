@@ -1,6 +1,9 @@
 package io.github.auconputer.app.data
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -10,6 +13,63 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+private object KeystoreSecretBox {
+    private const val ALIAS = "my_au_nas_config_aes_gcm_v1"
+    private const val PREFIX = "enc:v1:"
+
+    private fun getOrCreateKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey) ?: run {
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            kg.init(
+                KeyGenParameterSpec.Builder(
+                    ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            kg.generateKey()
+        }
+    }.getOrNull()
+
+    fun encrypt(plain: String): String {
+        if (plain.isEmpty() || plain.startsWith(PREFIX)) return plain
+        val key = getOrCreateKey() ?: return plain
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + ct.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(ct, 0, combined, iv.size, ct.size)
+            PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+        }.getOrDefault(plain)
+    }
+
+    fun decrypt(stored: String): String {
+        if (!stored.startsWith(PREFIX)) return stored
+        val key = getOrCreateKey() ?: return ""
+        return runCatching {
+            val combined = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            if (combined.size <= 12) return ""
+            val iv = combined.copyOfRange(0, 12)
+            val ct = combined.copyOfRange(12, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+}
 
 private val Context.configDataStore by preferencesDataStore(name = "my_au_conputer_config")
 
@@ -20,6 +80,11 @@ data class ServerConfig(
     val terminalName: String = "My Home Terminal",
     val pcName: String = "Windows 电脑",
     val lanHost: String = "",
+    val directHost: String = "",
+    val directTlsPort: Int = 29443,
+    val directUseHttps: Boolean = true,
+    val directTlsPinSha256: String = "",
+    val hmacSecret: String = "",
     val tailscaleHost: String = "",
     val hubPort: Int = 5245,
     val hubToken: String = "",
@@ -28,8 +93,8 @@ data class ServerConfig(
     val nasPassword: String = "",
     val autoLaunchPkg: String = "com.netease.uuremote",
     val autoLaunchOnReady: Boolean = true,
-    // 客户端户外自动 Tailscale 与离线语音播报配置
-    val autoTailscaleOnOutdoor: Boolean = true,
+    // 客户端户外自动 Tailscale（去 Tailscale 化后默认关闭，保留兼容旧用户）
+    val autoTailscaleOnOutdoor: Boolean = false,
     val tailscaleBackgroundGuard: Boolean = false,
     val tailscaleAutoDisconnectAtHome: Boolean = true,
     val offlineSystemTtsFallback: Boolean = false,
@@ -37,13 +102,18 @@ data class ServerConfig(
     val hubUseRootFeatures: Boolean = true
 ) {
     val isConfigured: Boolean
-        get() = lanHost.isNotBlank() || tailscaleHost.isNotBlank()
+        get() = lanHost.isNotBlank() || directHost.isNotBlank() || tailscaleHost.isNotBlank()
 
     fun toJsonString(): String {
         return JSONObject().apply {
             put("terminalName", terminalName)
             put("pcName", pcName)
             put("lanHost", lanHost)
+            put("directHost", directHost)
+            put("directTlsPort", directTlsPort)
+            put("directUseHttps", directUseHttps)
+            put("directTlsPinSha256", directTlsPinSha256)
+            put("hmacSecret", hmacSecret)
             put("tailscaleHost", tailscaleHost)
             put("hubPort", hubPort)
             put("hubToken", hubToken)
@@ -67,6 +137,11 @@ data class ServerConfig(
                 terminalName = j.optString("terminalName", "My Home Terminal").ifBlank { "My Home Terminal" },
                 pcName = j.optString("pcName", "Windows 电脑").ifBlank { "Windows 电脑" },
                 lanHost = j.optString("lanHost", "").trim(),
+                directHost = j.optString("directHost", "").trim(),
+                directTlsPort = j.optInt("directTlsPort", 29443),
+                directUseHttps = j.optBoolean("directUseHttps", true),
+                directTlsPinSha256 = j.optString("directTlsPinSha256", "").trim().lowercase(),
+                hmacSecret = j.optString("hmacSecret", "").trim(),
                 tailscaleHost = j.optString("tailscaleHost", "").trim(),
                 hubPort = j.optInt("hubPort", 5245),
                 hubToken = j.optString("hubToken", "").trim(),
@@ -75,7 +150,7 @@ data class ServerConfig(
                 nasPassword = j.optString("nasPassword", ""),
                 autoLaunchPkg = j.optString("autoLaunchPkg", "com.netease.uuremote").trim(),
                 autoLaunchOnReady = j.optBoolean("autoLaunchOnReady", true),
-                autoTailscaleOnOutdoor = j.optBoolean("autoTailscaleOnOutdoor", true),
+                autoTailscaleOnOutdoor = j.optBoolean("autoTailscaleOnOutdoor", false),
                 tailscaleBackgroundGuard = j.optBoolean("tailscaleBackgroundGuard", false),
                 tailscaleAutoDisconnectAtHome = j.optBoolean("tailscaleAutoDisconnectAtHome", true),
                 offlineSystemTtsFallback = j.optBoolean("offlineSystemTtsFallback", false),
@@ -90,6 +165,11 @@ class ServerConfigStore(private val context: Context) {
         val TERMINAL_NAME = stringPreferencesKey("terminal_name")
         val PC_NAME = stringPreferencesKey("pc_name")
         val LAN_HOST = stringPreferencesKey("lan_host")
+        val DIRECT_HOST = stringPreferencesKey("direct_host")
+        val DIRECT_TLS_PORT = intPreferencesKey("direct_tls_port")
+        val DIRECT_USE_HTTPS = booleanPreferencesKey("direct_use_https")
+        val DIRECT_TLS_PIN = stringPreferencesKey("direct_tls_pin_sha256")
+        val HMAC_SECRET = stringPreferencesKey("hmac_secret")
         val TAILSCALE_HOST = stringPreferencesKey("tailscale_host")
         val HUB_PORT = intPreferencesKey("hub_port")
         val HUB_TOKEN = stringPreferencesKey("hub_token")
@@ -110,15 +190,20 @@ class ServerConfigStore(private val context: Context) {
             terminalName = p[Keys.TERMINAL_NAME] ?: "My Home Terminal",
             pcName = p[Keys.PC_NAME] ?: "Windows 电脑",
             lanHost = p[Keys.LAN_HOST] ?: "",
+            directHost = p[Keys.DIRECT_HOST] ?: "",
+            directTlsPort = p[Keys.DIRECT_TLS_PORT] ?: 29443,
+            directUseHttps = p[Keys.DIRECT_USE_HTTPS] ?: true,
+            directTlsPinSha256 = p[Keys.DIRECT_TLS_PIN] ?: "",
+            hmacSecret = KeystoreSecretBox.decrypt(p[Keys.HMAC_SECRET] ?: ""),
             tailscaleHost = p[Keys.TAILSCALE_HOST] ?: "",
             hubPort = p[Keys.HUB_PORT] ?: 5245,
-            hubToken = p[Keys.HUB_TOKEN] ?: "",
+            hubToken = KeystoreSecretBox.decrypt(p[Keys.HUB_TOKEN] ?: ""),
             nasPort = p[Keys.NAS_PORT] ?: 5244,
             nasUsername = p[Keys.NAS_USERNAME] ?: "admin",
-            nasPassword = p[Keys.NAS_PASSWORD] ?: "",
+            nasPassword = KeystoreSecretBox.decrypt(p[Keys.NAS_PASSWORD] ?: ""),
             autoLaunchPkg = p[Keys.AUTO_LAUNCH_PKG] ?: "com.netease.uuremote",
             autoLaunchOnReady = p[Keys.AUTO_LAUNCH_ON_READY] ?: true,
-            autoTailscaleOnOutdoor = p[Keys.AUTO_TAILSCALE_OUTDOOR] ?: true,
+            autoTailscaleOnOutdoor = p[Keys.AUTO_TAILSCALE_OUTDOOR] ?: false,
             tailscaleBackgroundGuard = p[Keys.TAILSCALE_BG_GUARD] ?: false,
             tailscaleAutoDisconnectAtHome = p[Keys.TAILSCALE_AUTO_DISC_HOME] ?: true,
             offlineSystemTtsFallback = p[Keys.OFFLINE_SYS_TTS] ?: false,
@@ -133,12 +218,17 @@ class ServerConfigStore(private val context: Context) {
             p[Keys.TERMINAL_NAME] = config.terminalName.trim().ifBlank { "My Home Terminal" }
             p[Keys.PC_NAME] = config.pcName.trim().ifBlank { "Windows 电脑" }
             p[Keys.LAN_HOST] = config.lanHost.trim()
+            p[Keys.DIRECT_HOST] = config.directHost.trim()
+            p[Keys.DIRECT_TLS_PORT] = config.directTlsPort
+            p[Keys.DIRECT_USE_HTTPS] = config.directUseHttps
+            p[Keys.DIRECT_TLS_PIN] = config.directTlsPinSha256.trim().lowercase().replace(":", "")
+            p[Keys.HMAC_SECRET] = KeystoreSecretBox.encrypt(config.hmacSecret.trim())
             p[Keys.TAILSCALE_HOST] = config.tailscaleHost.trim()
             p[Keys.HUB_PORT] = config.hubPort
-            p[Keys.HUB_TOKEN] = config.hubToken.trim()
+            p[Keys.HUB_TOKEN] = KeystoreSecretBox.encrypt(config.hubToken.trim())
             p[Keys.NAS_PORT] = config.nasPort
             p[Keys.NAS_USERNAME] = config.nasUsername.trim()
-            p[Keys.NAS_PASSWORD] = config.nasPassword
+            p[Keys.NAS_PASSWORD] = KeystoreSecretBox.encrypt(config.nasPassword)
             p[Keys.AUTO_LAUNCH_PKG] = config.autoLaunchPkg.trim()
             p[Keys.AUTO_LAUNCH_ON_READY] = config.autoLaunchOnReady
             p[Keys.AUTO_TAILSCALE_OUTDOOR] = config.autoTailscaleOnOutdoor

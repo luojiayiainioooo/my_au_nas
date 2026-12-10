@@ -18,13 +18,24 @@ object EditionRuntime {
 
     fun getTailscaleController(): TailscaleController? = TailscaleAutoManager
 
+    suspend fun shouldDefaultLaunchClock(context: Context): Boolean = false
+
     @Composable
     fun RenderClientFilesScreen(config: ServerConfig, onBackToHome: () -> Unit) {
         FilesScreen(config = config, onBackToHome = onBackToHome)
     }
 
     @Composable
-    fun RenderHubHomeScreen(config: ServerConfig, onOpenSettings: () -> Unit) {
+    fun RenderHubClockScreen(onOpenDashboard: () -> Unit) {
+        // 客户端不使用服务端桌面时钟
+    }
+
+    @Composable
+    fun RenderHubHomeScreen(
+        config: ServerConfig,
+        onOpenSettings: () -> Unit,
+        onOpenClock: () -> Unit = {}
+    ) {
         // 客户端不使用服务端中枢看板
     }
 

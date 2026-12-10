@@ -7,6 +7,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -89,16 +90,19 @@ class OpenListClient {
             if (host.isBlank() || sign.isBlank()) return null
             val encPath = encodePathSegments(fullPath)
             val encSign = URLEncoder.encode(sign, "UTF-8")
-            return "http://$host:$port/d$encPath?sign=$encSign"
+            return "${SharedHttpPool.buildUrlFor(host, port, isNas = true)}/d$encPath?sign=$encSign"
         }
     }
 
-    private fun baseUrl(host: String, port: Int) = "http://$host:$port"
+    private fun baseUrl(host: String, port: Int) = SharedHttpPool.buildUrlFor(host, port, isNas = true)
 
     suspend fun ensureToken(host: String, port: Int, user: String, pass: String, forceRefresh: Boolean = false): String =
         withContext(Dispatchers.IO) {
             val key = "$host:$port:$user:$pass"
-            if (!forceRefresh) tokenCache[key]?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+            if (!forceRefresh) tokenCache[key]?.takeIf { it.isNotBlank() }?.let {
+                SharedHttpPool.setNasAuthToken(it)
+                return@withContext it
+            }
 
             val body = JSONObject().put("username", user).put("password", pass).toString().toRequestBody(JSON_TYPE)
             val req = Request.Builder().url("${baseUrl(host, port)}/api/auth/login").post(body).build()
@@ -107,6 +111,7 @@ class OpenListClient {
                 if (j.optInt("code") != 200) error("网盘登录失败: ${j.optString("message", "请检查账号密码")}")
                 val tok = j.getJSONObject("data").getString("token")
                 tokenCache[key] = tok
+                SharedHttpPool.setNasAuthToken(tok)
                 tok
             }
         }
@@ -309,9 +314,33 @@ class OpenListClient {
         runCatching {
             val payload = JSONObject().put("path", fullPath).put("password", "")
             val j = authedPostJson(host, port, user, pass, "/api/fs/get", payload, "获取下载链接失败")
-            j.getJSONObject("data").optString("raw_url").ifBlank {
-                "${baseUrl(host, port)}/d${encodePathSegments(fullPath)}"
+            val raw = j.getJSONObject("data").optString("raw_url").trim()
+            val fallback = "${baseUrl(host, port)}/d${encodePathSegments(fullPath)}"
+            if (raw.isBlank()) return@runCatching fallback
+            // 当 OpenList 绑定在 127.0.0.1 / 内网端口并经由 Rust TLS 网关 /nas/* 反代时，
+            // 其返回的 raw_url 会指向 http://127.0.0.1:5244/d/...，必须重写回当前加密基址。
+            // 注意：使用 OkHttp toHttpUrlOrNull() 而非 java.net.URI，完美兼容含空格/方括号/中文的文件名。
+            val parsed = raw.toHttpUrlOrNull()
+            if (parsed != null) {
+                val h = parsed.host.lowercase()
+                val encPath = parsed.encodedPath
+                val isLoopbackOrSelfNas = h == "127.0.0.1" || h == "localhost" || h == "0.0.0.0" || h == "::1" ||
+                    (parsed.port == port && (encPath.startsWith("/d/") || encPath.startsWith("/p/")))
+                if (isLoopbackOrSelfNas && encPath.isNotBlank()) {
+                    val encQuery = parsed.encodedQuery?.takeIf { it.isNotBlank() }?.let { "?$it" }.orEmpty()
+                    return@runCatching "${baseUrl(host, port)}$encPath$encQuery"
+                }
+            } else if (raw.startsWith("http://127.0.0.1:") || raw.startsWith("http://localhost:")) {
+                val idx = raw.indexOf("/d/").takeIf { it > 0 } ?: raw.indexOf("/p/")
+                if (idx > 0) {
+                    val rest = raw.substring(idx)
+                    val qIdx = rest.indexOf('?')
+                    val rawPath = if (qIdx >= 0) rest.substring(0, qIdx) else rest
+                    val rawQuery = if (qIdx >= 0) rest.substring(qIdx) else ""
+                    return@runCatching "${baseUrl(host, port)}${encodePathSegments(rawPath)}$rawQuery"
+                }
             }
+            raw
         }
 
     suspend fun downloadToDownloads(

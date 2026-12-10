@@ -5,8 +5,8 @@
 <h1 align="center">my_au_nas</h1>
 
 <p align="center">
-  <b>把闲置安卓手机变成 24×7 极简纯 Rust 家庭微服 · 轻 NAS + 全屋去广告 DNS + 电脑远程电源 + 通用蓝牙灯带中枢</b><br/>
-  零常驻 Python · 纯静态 `aarch64` Rust 中枢 (~2 MB RSS) · Android 12–17 双端独立架构（`Hub` 2.91 MB / `Client` 5.16 MB）· 户外自动 Tailscale · Windows 自动挂载 Z 盘
+  <b>把闲置安卓手机变成 24×7 企业级纯 Rust 家庭微服 · 轻 NAS + 零 Tailscale IPv6 TLS 1.3 直连 + 在线 Office + 桌面翻页时钟 + 蓝牙灯带中枢</b><br/>
+  零常驻 Python · 纯静态 `aarch64` Rust 中枢 (~4.5 MB) · 7 层企业级公网安全网关 + 白名单 `ip6tables` · Android 12–17 双端独立架构（`Hub` + `Client`）· 100× 秒开在线 Office · Windows 自动挂载 Z 盘
 </p>
 
 <p align="center">

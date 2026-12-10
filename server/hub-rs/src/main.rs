@@ -1,11 +1,15 @@
+mod ddns;
 mod nas_ops;
+mod security;
 mod suite;
 
-use axum::extract::{Query, State};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use regex::Regex;
 use serde::Deserialize;
@@ -24,10 +28,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::ddns::DdnsManager;
 use crate::nas_ops::{OfflineManager, NAS_ROOT};
+use crate::security::{constant_time_eq, ensure_tls_cert, verify_hmac_signature, SecurityGuard};
 use crate::suite::{is_local_port_open, BIN_DIR, HOME_DIR};
 
 const PORT: u16 = 5245;
+const DEFAULT_TLS_PORT: u16 = 29443;
 const BATTERY_POLICY_FILE: &str = "/data/local/tmp/oppo_battery_policy.json";
 const BATTERY_STATE_FILE: &str = "/data/local/tmp/oppo_battery_guard.json";
 const CHARGE_NODE_CANDIDATES: &[&str] = &[
@@ -40,6 +47,13 @@ const CHARGE_NODE_CANDIDATES: &[&str] = &[
 struct AppState {
     offline: OfflineManager,
     thumb_sem: Arc<Semaphore>,
+    tls_conn_sem: Arc<Semaphore>,
+    security: Arc<SecurityGuard>,
+    ddns: DdnsManager,
+    proxy_http: reqwest::Client,
+    cert_pin: String,
+    tls_port: u16,
+    strict_hmac: bool,
 }
 
 fn env_file() -> PathBuf {
@@ -70,30 +84,42 @@ fn expected_token() -> String {
         .unwrap_or_default()
 }
 
-fn check_auth(headers: &HeaderMap, q: &HashMap<String, String>) -> bool {
+fn check_auth_header_only(headers: &HeaderMap) -> bool {
     let expected = expected_token();
     if expected.is_empty() {
-        return true;
+        return false;
     }
     if let Some(v) = headers.get("x-hub-token").and_then(|x| x.to_str().ok()) {
-        if v.trim() == expected {
+        if constant_time_eq(v.trim(), &expected) {
             return true;
         }
     }
     if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|x| x.to_str().ok()) {
-        if v.trim() == format!("Bearer {expected}") {
+        if constant_time_eq(v.trim(), &format!("Bearer {expected}")) {
             return true;
         }
     }
+    false
+}
+
+fn check_auth(headers: &HeaderMap, q: &HashMap<String, String>) -> bool {
+    let expected = expected_token();
+    // Fail-Closed：未配置 HUB_API_TOKEN 时默认拒绝一切请求，杜绝配置损坏导致无认证裸奔
+    if expected.is_empty() {
+        return false;
+    }
+    if check_auth_header_only(headers) {
+        return true;
+    }
     if let Some(t) = q.get("token") {
-        if t == &expected {
+        if constant_time_eq(t, &expected) {
             return true;
         }
     }
     if let Some(cookie) = headers.get(header::COOKIE).and_then(|x| x.to_str().ok()) {
         for part in cookie.split(';') {
             if let Some(val) = part.trim().strip_prefix("hub_token=") {
-                if val == expected {
+                if constant_time_eq(val, &expected) {
                     return true;
                 }
             }
@@ -514,6 +540,15 @@ async fn get_stream(
             let sleep_key = PathBuf::from(HOME_DIR)
                 .join(".ssh")
                 .join("id_ed25519_sleep_pc");
+            let known_hosts = PathBuf::from(HOME_DIR).join(".ssh").join("known_hosts");
+            let host_pinned = fs::read_to_string(&known_hosts)
+                .map(|s| s.lines().any(|l| l.starts_with(&ip) || l.contains(&format!(" {ip}"))))
+                .unwrap_or(false);
+            let host_check_opt = if host_pinned {
+                "StrictHostKeyChecking=yes"
+            } else {
+                "StrictHostKeyChecking=accept-new"
+            };
             let mut ssh_child = Command::new(PathBuf::from(BIN_DIR).join("ssh"))
                 .args([
                     "-T",
@@ -525,7 +560,7 @@ async fn get_stream(
                     "-o",
                     "BatchMode=yes",
                     "-o",
-                    "StrictHostKeyChecking=accept-new",
+                    host_check_opt,
                     "-o",
                     "ConnectTimeout=10",
                     &format!("{user}@{ip}"),
@@ -633,8 +668,24 @@ async fn get_search(
     }
     let query_s = q.get("q").cloned().unwrap_or_default();
     let dir_s = q.get("dir").cloned().unwrap_or_else(|| "/".to_string());
+    let vault_hdr = headers
+        .get("x-vault-session")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    if nas_ops::is_private_path_blocked(&dir_s, vault_hdr.as_deref()) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "隐私文件夹未解锁"}))).into_response();
+    }
     match tokio::task::spawn_blocking(move || nas_ops::search_files(&query_s, &dir_s, 120)).await {
-        Ok(Ok(items)) => Json(json!({"ok": true, "items": items})).into_response(),
+        Ok(Ok(items)) => {
+            let filtered: Vec<Value> = items
+                .into_iter()
+                .filter(|item| {
+                    let p = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    !nas_ops::is_private_path_blocked(p, vault_hdr.as_deref())
+                })
+                .collect();
+            Json(json!({"ok": true, "items": filtered})).into_response()
+        }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
     }
@@ -664,6 +715,10 @@ async fn get_thumb(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let path_s = q.get("path").cloned().unwrap_or_default();
+    let vault_hdr = headers.get("x-vault-session").and_then(|v| v.to_str().ok());
+    if nas_ops::is_private_path_blocked(&path_s, vault_hdr) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let max_dim = q
         .get("w")
         .and_then(|v| v.parse::<u32>().ok())
@@ -1141,14 +1196,314 @@ async fn post_ble_led(headers: HeaderMap, body: axum::body::Bytes) -> Response {
     forward_to_ble_bridge("POST", "/ble/led", &body).await
 }
 
+async fn get_security_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    Json(json!({
+        "security": state.security.status_json(&state.cert_pin, state.tls_port, state.strict_hmac),
+        "ddns": state.ddns.status_json(),
+    }))
+    .into_response()
+}
+
+async fn post_ddns_sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let env = load_env();
+    Json(state.ddns.sync_once(&env, true).await).into_response()
+}
+
+/// 企业级公网 TLS 网关反代：将 /nas/* 无损流式反代至仅监听 127.0.0.1:5244 的本机 OpenList（完整透传 HTTP 206 Range 与大文件上传）
+async fn proxy_nas_to_local_openlist(State(state): State<AppState>, req: Request) -> Response {
+    let method = req.method().clone();
+    let orig_uri = req.uri().clone();
+    let stripped = orig_uri
+        .path_and_query()
+        .map(|pq| pq.as_str().strip_prefix("/nas").unwrap_or(pq.as_str()))
+        .unwrap_or("/");
+    let target_path = if stripped.starts_with('/') {
+        stripped.to_string()
+    } else {
+        format!("/{stripped}")
+    };
+    // 服务端强制隐私路径隔离：
+    // 1) 拦截 /d/ 与 /p/ 直接下载/访问隐私目录文件
+    // 2) 拦截 POST /nas/api/fs/* (list/get/move/copy/rename/remove/mkdir) 通过 JSON 操作隐私目录绕过
+    let path_no_q = target_path.split('?').next().unwrap_or(&target_path);
+    let vault_hdr = req
+        .headers()
+        .get("x-vault-session")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    if let Some(rel) = path_no_q.strip_prefix("/d/").or_else(|| path_no_q.strip_prefix("/p/")) {
+        let decoded = urlencoding_decode_lossy(rel);
+        if nas_ops::is_private_path_blocked(&decoded, vault_hdr.as_deref()) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    let target_url = format!("http://127.0.0.1:5244{target_path}");
+
+    let Ok(req_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let mut builder = state.proxy_http.request(req_method, &target_url);
+    for (k, v) in req.headers() {
+        let name = k.as_str();
+        if matches!(
+            name,
+            "host"
+                | "connection"
+                | "transfer-encoding"
+                | "content-length"
+                | "x-hub-token"
+                | "x-timestamp"
+                | "x-nonce"
+                | "x-signature"
+                | "x-vault-session"
+        ) {
+            continue;
+        }
+        builder = builder.header(name, v.as_bytes());
+    }
+    if method == axum::http::Method::POST && path_no_q.starts_with("/api/fs/") {
+        let bytes = match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
+            Ok(b) => b,
+            Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        };
+        if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+            let mut check_paths: Vec<String> = Vec::new();
+            for field in ["path", "src_dir", "dst_dir", "dir"] {
+                if let Some(s) = v.get(field).and_then(|x| x.as_str()) {
+                    if !s.is_empty() {
+                        check_paths.push(s.to_string());
+                    }
+                }
+            }
+            if let Some(arr) = v.get("names").and_then(|x| x.as_array()) {
+                let base_dir = v
+                    .get("src_dir")
+                    .or_else(|| v.get("dir"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("/");
+                let base_trim = base_dir.trim_end_matches('/');
+                for item in arr {
+                    if let Some(n) = item.as_str() {
+                        check_paths.push(format!("{base_trim}/{n}"));
+                    }
+                }
+            }
+            if check_paths
+                .iter()
+                .any(|p| nas_ops::is_private_path_blocked(p, vault_hdr.as_deref()))
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"code": 403, "message": "隐私文件夹未解锁"})),
+                )
+                    .into_response();
+            }
+        }
+        builder = builder.body(bytes);
+    } else if !matches!(
+        method,
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::DELETE
+    ) {
+        let body_stream = req.into_body().into_data_stream();
+        builder = builder.body(reqwest::Body::wrap_stream(body_stream));
+    }
+
+    match builder.send().await {
+        Ok(upstream) => {
+            let status = StatusCode::from_u16(upstream.status().as_u16())
+                .unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut resp_builder = Response::builder().status(status);
+            for (k, v) in upstream.headers() {
+                if k.as_str().eq_ignore_ascii_case("transfer-encoding") {
+                    continue;
+                }
+                if let Ok(val) = HeaderValue::from_bytes(v.as_bytes()) {
+                    resp_builder = resp_builder.header(k.as_str(), val);
+                }
+            }
+            let out_body = Body::from_stream(upstream.bytes_stream());
+            resp_builder
+                .body(out_body)
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+/// 企业级公网 TLS 安全中间件：IP 指数封禁 + 隐身 404 + Token + HMAC-SHA256 防重放 + 安全响应头
+async fn enterprise_tls_guard_middleware(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let ip = addr.ip();
+    if state.security.is_ip_banned(ip) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    // 全局并发请求闸门（128）：防止 Slowloris / 大并发请求耗尽 Termux 文件描述符与内存
+    let Ok(_permit) = state.tls_conn_sem.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+
+    let env = load_env();
+    let expected_tok = env.get("HUB_API_TOKEN").cloned().unwrap_or_default();
+    let hmac_secret = env
+        .get("HUB_HMAC_SECRET")
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| expected_tok.clone());
+
+    let headers = req.headers();
+
+    // 1. Fail-Closed 强 Token 校验（公网仅接受 Header，禁止 URL ?token=，空 Token 默认拒绝）
+    if expected_tok.is_empty() || !check_auth_header_only(headers) {
+        state.security.record_auth_failure(ip, "invalid_or_missing_token");
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    // 2. 企业级 HMAC-SHA256 + Timestamp + Nonce 防重放校验（覆盖 path + query 防参数篡改）
+    if state.strict_hmac && !hmac_secret.is_empty() {
+        let ts_str = headers
+            .get("x-timestamp")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let nonce = headers
+            .get("x-nonce")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let sig = headers
+            .get("x-signature")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+
+        let ts_ok = ts_str
+            .parse::<i64>()
+            .ok()
+            .and_then(|ts| state.security.check_and_store_nonce(ts, nonce).ok())
+            .is_some();
+        let target_pq = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or(req.uri().path());
+        let sig_ok = ts_ok
+            && verify_hmac_signature(
+                &hmac_secret,
+                req.method().as_str(),
+                target_pq,
+                ts_str,
+                nonce,
+                sig,
+            );
+        if !sig_ok {
+            state
+                .security
+                .record_auth_failure(ip, "hmac_or_replay_failed");
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    }
+
+    state.security.record_auth_success(ip);
+    let mut resp = next.run(req).await;
+    SecurityGuard::attach_security_headers(resp.headers_mut());
+    resp
+}
+
+/// 局域网 5245 防爆破中间件：阻断已被封禁的局域网异常设备，对 401 失败计次
+async fn lan_bruteforce_guard_middleware(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let ip = addr.ip();
+    if state.security.is_ip_banned(ip) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let resp = next.run(req).await;
+    if resp.status() == StatusCode::UNAUTHORIZED {
+        state.security.record_auth_failure(ip, "lan_unauthorized");
+    } else if resp.status().is_success() {
+        state.security.record_auth_success(ip);
+    }
+    resp
+}
+
+fn urlencoding_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_s) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_s, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[tokio::main]
 async fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("ensure-suite") {
         suite::ensure_enabled_services();
         println!("{}", suite::get_suite_status());
         return;
     }
+
+    let env = load_env();
+    let lan_port: u16 = env
+        .get("HUB_PORT")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PORT);
+    let tls_port: u16 = env
+        .get("HUB_TLS_PORT")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_TLS_PORT);
+    let strict_hmac = env.get("STRICT_HMAC").map(|v| v != "0").unwrap_or(true);
+    let ddns_host = env
+        .get("DDNS_HOSTNAME")
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+
+    let nas_service_dir = PathBuf::from(HOME_DIR).join("nas-service");
+    let security_guard = Arc::new(SecurityGuard::new(
+        nas_service_dir.join("security_audit.log"),
+    ));
+    let tls_info = ensure_tls_cert(&nas_service_dir, ddns_host.as_deref()).ok();
+    let cert_pin = tls_info
+        .as_ref()
+        .map(|i| i.sha256_pin.clone())
+        .unwrap_or_default();
+    if !cert_pin.is_empty() {
+        println!("Enterprise TLS 1.3 Cert SHA-256 Pin: {cert_pin}");
+    }
+
+    let ddns_mgr = DdnsManager::new();
+    ddns_mgr.clone().spawn_background_loop(load_env);
 
     // 启动时后台异步拉起全部已启用的家庭微服套件，并每 60 秒自愈巡检（0 额外看门狗进程开销）
     tokio::spawn(async {
@@ -1159,12 +1514,28 @@ async fn main() {
         }
     });
 
+    let proxy_http = reqwest::Client::builder()
+        .no_proxy()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
     let state = AppState {
         offline: OfflineManager::new(),
         thumb_sem: Arc::new(Semaphore::new(6)),
+        tls_conn_sem: Arc::new(Semaphore::new(128)),
+        security: security_guard,
+        ddns: ddns_mgr,
+        proxy_http,
+        cert_pin,
+        tls_port,
+        strict_hmac,
     };
 
-    let app = Router::new()
+    let base_router = Router::new()
         .route("/api/ping", get(get_ping))
         .route("/api/status", get(get_status))
         .route("/api/stream", get(get_stream))
@@ -1185,6 +1556,8 @@ async fn main() {
         .route("/api/nas/private/verify", post(post_private_verify))
         .route("/api/nas/private/unlock", post(post_private_unlock))
         .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
+        .route("/api/hub/security/status", get(get_security_status))
+        .route("/api/hub/ddns/sync", post(post_ddns_sync))
         .route("/api/suite/status", get(get_suite_status))
         .route("/api/suite/toggle", post(post_suite_toggle))
         .route("/api/ble/state", get(get_ble_state))
@@ -1192,12 +1565,52 @@ async fn main() {
         .route("/api/ble/bind", post(post_ble_bind))
         .route("/api/ble/ctrl", post(post_ble_ctrl))
         .route("/api/ble/led", post(post_ble_led))
-        .with_state(state);
+        .route("/nas/*path", any(proxy_nas_to_local_openlist))
+        .route("/nas", any(proxy_nas_to_local_openlist))
+        .with_state(state.clone());
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], PORT));
+    // 1. 启动企业级公网 IPv6/IPv4 双栈 TLS 1.3 安全网关（唯一公网暴露端口）
+    if let Some(info) = tls_info {
+        if tls_port > 0 {
+            let tls_router = base_router
+                .clone()
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    enterprise_tls_guard_middleware,
+                ));
+            let tls_addr = SocketAddr::from(([0u16; 8], tls_port));
+            tokio::spawn(async move {
+                match axum_server::tls_rustls::RustlsConfig::from_pem_file(
+                    &info.cert_path,
+                    &info.key_path,
+                )
+                .await
+                {
+                    Ok(cfg) => {
+                        println!("Enterprise TLS 1.3 gateway listening on [::]:{tls_port}");
+                        let _ = axum_server::bind_rustls(tls_addr, cfg)
+                            .serve(tls_router.into_make_service_with_connect_info::<SocketAddr>())
+                            .await;
+                    }
+                    Err(e) => eprintln!("TLS gateway init failed: {e}"),
+                }
+            });
+        }
+    }
+
+    // 2. 启动局域网高速监听器（仅内网直连，附加防爆破中间件）
+    let lan_router = base_router.layer(middleware::from_fn_with_state(
+        state.clone(),
+        lan_bruteforce_guard_middleware,
+    ));
+    let addr = SocketAddr::from(([0, 0, 0, 0], lan_port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("bind 0.0.0.0:5245");
-    println!("grammer-hub-server (Rust static aarch64) listening on 0.0.0.0:{PORT}");
-    let _ = axum::serve(listener, app).await;
+        .expect("bind lan port");
+    println!("grammer-hub-server (Rust static aarch64) listening on 0.0.0.0:{lan_port}");
+    let _ = axum::serve(
+        listener,
+        lan_router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await;
 }
