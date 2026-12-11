@@ -10,7 +10,9 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import io.github.auconputer.app.edition.BleBridgeUiState
@@ -71,8 +73,9 @@ class BleLedBridge(private val context: Context) : BleController {
     @Volatile
     private var cachedDevice: BluetoothDevice? = null
 
-    // 热复用 GATT 长连接（连续切色/调亮 0ms 重连开销，60 秒无操作自动断开释放灯带）
+    // 热复用 GATT 长连接（连续切色/调亮 0ms 重连开销，5 分钟无操作自动断开释放灯带）
     private val gattLock = Any()
+    private val idleTimeoutMs = 300_000L
     @Volatile
     private var activeGatt: BluetoothGatt? = null
     @Volatile
@@ -91,9 +94,9 @@ class BleLedBridge(private val context: Context) : BleController {
             while (running) {
                 Thread.sleep(5000)
                 val idleMs = System.currentTimeMillis() - lastActivityMs
-                if (activeGatt != null && idleMs > 60_000L) {
+                if (activeGatt != null && idleMs > idleTimeoutMs) {
                     synchronized(gattLock) {
-                        if (activeGatt != null && System.currentTimeMillis() - lastActivityMs > 60_000L) {
+                        if (activeGatt != null && System.currentTimeMillis() - lastActivityMs > idleTimeoutMs) {
                             closeActiveGattLocked()
                         }
                     }
@@ -490,50 +493,121 @@ class BleLedBridge(private val context: Context) : BleController {
     }
 
     @SuppressLint("MissingPermission")
-    private fun connectAndDiscoverLocked(dev: BluetoothDevice): Pair<BluetoothGatt, BluetoothGattCharacteristic>? {
+    private fun warmUpDeviceCache(adapter: BluetoothAdapter, address: String, maxWaitMs: Long = 650L): BluetoothDevice? {
+        val scanner = adapter.bluetoothLeScanner ?: return null
+        val latch = CountDownLatch(1)
+        var found: BluetoothDevice? = null
+        val filter = runCatching { ScanFilter.Builder().setDeviceAddress(address).build() }.getOrNull()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val dev = result.device ?: return
+                if (dev.address.equals(address, ignoreCase = true)) {
+                    found = dev
+                    cachedDevice = dev
+                    latch.countDown()
+                }
+            }
+        }
+        runCatching {
+            if (filter != null) {
+                scanner.startScan(listOf(filter), settings, cb)
+            } else {
+                scanner.startScan(cb)
+            }
+            latch.await(maxWaitMs, TimeUnit.MILLISECONDS)
+        }
+        runCatching { scanner.stopScan(cb) }
+        return found
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectAndDiscoverOnceLocked(
+        dev: BluetoothDevice,
+        timeoutMs: Long
+    ): Triple<BluetoothGatt?, BluetoothGattCharacteristic?, Int> {
         closeActiveGattLocked()
         val readyLatch = CountDownLatch(1)
         var discoveredChar: BluetoothGattCharacteristic? = null
+        var lastStatus = -1
 
         val gatt = dev.connectGatt(context, false, object : BluetoothGattCallback() {
             override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    // 请求高优先级低延迟连接间隔（7.5ms~15ms）
-                    runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
-                    g.discoverServices()
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                lastStatus = status
+                if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
+                    // 先完成服务发现，避免与廉价灯带芯片的 Connection Parameter Update 冲突
+                    if (!g.discoverServices()) {
+                        runCatching { g.disconnect() }
+                        runCatching { g.close() }
+                        readyLatch.countDown()
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     if (activeGatt === g) {
                         activeGatt = null
                         activeChar = null
                         activeAddr = ""
                     }
+                    runCatching { g.disconnect() }
                     runCatching { g.close() }
                     readyLatch.countDown()
                 }
             }
 
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-                discoveredChar = g.getService(serviceUuid)?.getCharacteristic(charUuid)
-                    ?: g.services.flatMap { it.characteristics }.firstOrNull { c ->
-                        (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
-                    }
+                lastStatus = status
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    discoveredChar = g.getService(serviceUuid)?.getCharacteristic(charUuid)
+                        ?: g.services.flatMap { it.characteristics }.firstOrNull { c ->
+                            (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
+                        }
+                    // 服务发现成功后再请求高优先级低延迟连接间隔（7.5ms~15ms）
+                    runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+                }
                 readyLatch.countDown()
             }
         }, BluetoothDevice.TRANSPORT_LE)
 
-        readyLatch.await(4500, TimeUnit.MILLISECONDS)
+        readyLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
         val ch = discoveredChar
         if (ch == null) {
             runCatching { gatt.disconnect() }
             runCatching { gatt.close() }
-            return null
+            return Triple(null, null, lastStatus)
         }
         activeGatt = gatt
         activeChar = ch
         activeAddr = dev.address
         lastActivityMs = System.currentTimeMillis()
         ensureIdleWatcher()
-        return gatt to ch
+        return Triple(gatt, ch, BluetoothGatt.GATT_SUCCESS)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectAndDiscoverLocked(
+        adapter: BluetoothAdapter,
+        dev: BluetoothDevice
+    ): Pair<Pair<BluetoothGatt, BluetoothGattCharacteristic>?, String> {
+        var target = dev
+        val timeouts = longArrayOf(1800L, 2000L, 2200L)
+        var lastStatus = -1
+        for (attempt in timeouts.indices) {
+            val (g, ch, st) = connectAndDiscoverOnceLocked(target, timeouts[attempt])
+            if (g != null && ch != null) {
+                return (g to ch) to ""
+            }
+            lastStatus = st
+            if (attempt < timeouts.lastIndex) {
+                // 首次失败多为高通栈冷 MAC 错过广播窗口 (status=133 / reason=62)，定向扫描预热缓存后再秒连
+                if (attempt == 0) {
+                    warmUpDeviceCache(adapter, target.address, 650L)?.let { target = it }
+                }
+                Thread.sleep(if (attempt == 0) 100L else 150L)
+            }
+        }
+        val err = if (lastStatus > 0) "GATT 建连失败 (status=$lastStatus，已自动重试3次)" else "GATT 连接超时（已重试3次，请确认灯带通电且未被其他手机占用）"
+        return null to err
     }
 
     @SuppressLint("MissingPermission")
@@ -558,9 +632,9 @@ class BleLedBridge(private val context: Context) : BleController {
                 closeActiveGattLocked()
             }
 
-            // 2. 冷启动首次连接并缓存热连接（后续切换全部走 15ms 热通道）
-            val conn = connectAndDiscoverLocked(dev)
-                ?: return false to "GATT 连接超时"
+            // 2. 冷启动首次连接并缓存热连接（含定向扫描预热 + 快速重试）
+            val (conn, connErr) = connectAndDiscoverLocked(adapter, dev)
+            if (conn == null) return false to connErr
             val (g, ch) = conn
             val sent = writePacketsOnGatt(g, ch, packets)
             lastActivityMs = System.currentTimeMillis()

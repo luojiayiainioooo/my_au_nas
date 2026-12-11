@@ -1119,7 +1119,7 @@ async fn send_ble_bridge_once(
 async fn forward_to_ble_bridge(method: &str, path: &str, body_bytes: &[u8]) -> Response {
     // 优先 0.3ms 直连本机 :5248（不提前 fork su，保证热连接切色 15ms 级极速响应）
     let is_action = path != "/ble/state";
-    let first_timeout = if is_action { 6 } else { 2 };
+    let first_timeout = if is_action { 8 } else { 2 };
     match send_ble_bridge_once(method, path, body_bytes, first_timeout).await {
         Ok(val) => return (StatusCode::OK, Json(val)).into_response(),
         Err(reason) => {
