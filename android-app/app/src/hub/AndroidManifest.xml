@@ -12,7 +12,7 @@
     <application>
         <service
             android:name=".service.BleBridgeService"
-            android:exported="true"
+            android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync"
             android:process=":ble" />
 

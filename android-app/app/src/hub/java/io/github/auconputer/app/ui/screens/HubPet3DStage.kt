@@ -152,7 +152,7 @@ fun HubPet3DStage(
                         val uri = request?.url ?: return null
                         if (uri.host != VIRTUAL_HOST) return null
                         val p = uri.path ?: return null
-                        val corsHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+                        val corsHeaders = mapOf("Access-Control-Allow-Origin" to "https://$VIRTUAL_HOST")
                         return when {
                             p.startsWith("/assets/") -> {
                                 val assetPath = p.removePrefix("/assets/")

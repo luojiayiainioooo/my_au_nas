@@ -49,6 +49,26 @@ object SharedHttpPool {
         if (clean.isNotBlank()) nasAuthToken = clean
     }
 
+    fun currentHubToken(): String = enterpriseToken
+
+    private fun isPrivateOrLoopbackHost(host: String): Boolean {
+        val h = host.trim().trim('[', ']').lowercase()
+        if (h == "localhost" || h == "::1" || h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.")) return true
+        if (h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")) return true
+        if (h.startsWith("172.")) {
+            val second = h.split('.').getOrNull(1)?.toIntOrNull() ?: return false
+            return second in 16..31
+        }
+        if (h.startsWith("100.")) {
+            val second = h.split('.').getOrNull(1)?.toIntOrNull() ?: return false
+            return second in 64..127
+        }
+        return false
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
     fun addVaultSession(token: String) {
         val clean = token.trim()
         if (clean.isNotBlank()) vaultSessions.add(clean)
@@ -72,7 +92,8 @@ object SharedHttpPool {
         enterpriseTlsPort = tlsPort.takeIf { it in 1..65535 } ?: 29443
         enterpriseUseHttps = useHttps
         enterpriseToken = hubToken.trim()
-        enterpriseHmacSecret = hmacSecret.trim().ifBlank { hubToken.trim() }
+        // 禁止未配置 HMAC 密钥时回退复用 Hub Token
+        enterpriseHmacSecret = hmacSecret.trim()
         val hosts = LinkedHashSet<String>()
         if (pinnedHost.isNotBlank()) hosts.add(pinnedHost)
         for (h in extraTrustedHosts) {
@@ -147,18 +168,27 @@ object SharedHttpPool {
         val encQuery = orig.url.encodedQuery
         val pathWithQuery = if (!encQuery.isNullOrEmpty()) "$encPath?$encQuery" else encPath
         val host = orig.url.host.trim('[', ']').lowercase()
+        // 禁止向非私有/非回环公网地址发送明文 HTTP，防止凭据明文泄露
+        if (!orig.isHttps && !isPrivateOrLoopbackHost(host)) {
+            throw java.io.IOException("安全策略禁止向公网地址发送明文 HTTP 请求: $host")
+        }
         val isEnterpriseTarget = orig.isHttps && pinnedHost.isNotBlank() && host == pinnedHost
         val isTrustedNasHost = isEnterpriseTarget || host in trustedHosts
         val isNasFilePath = encPath.startsWith("/nas/d/") || encPath.startsWith("/nas/p/") ||
             encPath.startsWith("/d/") || encPath.startsWith("/p/")
-        // 严格按信任主机白名单注入凭据头，杜绝外部 CDN/重定向泄露 Authorization 与 X-Vault-Session
+        // 严格按信任主机白名单注入凭据头，杜绝外部 CDN/重定向泄露 Authorization / X-Hub-Token / X-Vault-Session
+        val needHubAuth = isTrustedNasHost && (encPath.startsWith("/api/") || encPath.startsWith("/nas/")) &&
+            orig.header("X-Hub-Token").isNullOrBlank() && enterpriseToken.isNotBlank()
         val needNasAuth = isTrustedNasHost && isNasFilePath && orig.header("Authorization").isNullOrBlank() && nasAuthToken.isNotBlank()
         val vaultHdr = vaultSessionHeaderValue()
         val needVaultHdr = isTrustedNasHost && vaultHdr.isNotBlank() && orig.header("X-Vault-Session").isNullOrBlank()
 
-        if (!isEnterpriseTarget && !needNasAuth && !needVaultHdr) return@Interceptor chain.proceed(orig)
+        if (!isEnterpriseTarget && !needHubAuth && !needNasAuth && !needVaultHdr) return@Interceptor chain.proceed(orig)
 
         val reqBuilder = orig.newBuilder()
+        if (needHubAuth) {
+            reqBuilder.header("X-Hub-Token", enterpriseToken)
+        }
         if (needNasAuth) {
             reqBuilder.header("Authorization", nasAuthToken)
         }
@@ -170,12 +200,25 @@ object SharedHttpPool {
             val nonceBytes = ByteArray(16).also { secureRng.nextBytes(it) }
             val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
             val secret = enterpriseHmacSecret
-            reqBuilder.header("X-Timestamp", ts).header("X-Nonce", nonce)
+            val bodyObj = orig.body
+            val bodySha = when {
+                bodyObj == null -> sha256Hex(ByteArray(0))
+                bodyObj.isOneShot() || bodyObj.contentLength() < 0 || bodyObj.contentLength() > 256 * 1024 -> "STREAMING"
+                else -> {
+                    val buf = okio.Buffer()
+                    bodyObj.writeTo(buf)
+                    sha256Hex(buf.readByteArray())
+                }
+            }
+            reqBuilder
+                .header("X-Timestamp", ts)
+                .header("X-Nonce", nonce)
+                .header("X-Content-SHA256", bodySha)
             if (enterpriseToken.isNotBlank() && orig.header("X-Hub-Token").isNullOrBlank()) {
                 reqBuilder.header("X-Hub-Token", enterpriseToken)
             }
             if (secret.isNotBlank()) {
-                val payload = "${orig.method.uppercase()}|$pathWithQuery|$ts|$nonce"
+                val payload = "${orig.method.uppercase()}|$pathWithQuery|$ts|$nonce|$bodySha"
                 val mac = Mac.getInstance("HmacSHA256").apply {
                     init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
                 }

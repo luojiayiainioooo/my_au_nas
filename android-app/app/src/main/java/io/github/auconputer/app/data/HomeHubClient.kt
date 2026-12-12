@@ -224,11 +224,7 @@ class HomeHubClient {
         onEvent: (PowerStageEvent) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val encodedTok = URLEncoder.encode(token, "UTF-8")
-            val url = buildString {
-                append("${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/stream?action=$action")
-                if (token.isNotBlank()) append("&token=$encodedTok")
-            }
+            val url = "${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/stream?action=$action"
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "text/event-stream")

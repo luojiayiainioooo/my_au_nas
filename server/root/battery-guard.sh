@@ -2,10 +2,12 @@
 # my_au_nas (Android 12-17 · Magisk/KernelSU) 可选 Root 硬件电池保护与无 UI 进程自愈守护
 # 安全边界：仅操作 /data 分区与运行时节点，绝不挂载或修改任何系统只读分区
 
-LOG_FILE="/data/local/tmp/oppo-root-guard.log"
+PRIV_DIR="/data/adb/my_au_nas"
+mkdir -p "$PRIV_DIR" 2>/dev/null && chmod 700 "$PRIV_DIR" 2>/dev/null
+LOG_FILE="${PRIV_DIR}/oppo-root-guard.log"
 STATE_FILE="/data/local/tmp/oppo_battery_guard.json"
-POLICY_FILE="/data/local/tmp/oppo_battery_policy.json"
-PID_FILE="/data/local/tmp/oppo-root-guard.pid"
+POLICY_FILE="${PRIV_DIR}/oppo_battery_policy.json"
+PID_FILE="${PRIV_DIR}/oppo-root-guard.pid"
 
 POLICY_ENABLED=1
 MAX_CAP=60
@@ -99,7 +101,7 @@ reload_battery_policy() {
         [ -n "$v_min" ] && [ "$v_min" -ge 20 ] && [ "$v_min" -le 85 ] 2>/dev/null && MIN_CAP="$v_min"
         [ -n "$v_max" ] && [ "$v_max" -ge 30 ] && [ "$v_max" -le 100 ] 2>/dev/null && MAX_CAP="$v_max"
         if [ -n "$v_tmp" ]; then
-            t10=$(awk "BEGIN{printf \"%d\", ${v_tmp}*10}" 2>/dev/null)
+            t10=$(awk -v t="$v_tmp" 'BEGIN{printf "%d", t*10}' 2>/dev/null)
             [ -n "$t10" ] && [ "$t10" -ge 350 ] && [ "$t10" -le 450 ] 2>/dev/null && MAX_TEMP="$t10"
         fi
     fi
@@ -191,10 +193,11 @@ detect_charge_node() {
         NOW_TS=$(date +%s)
         POL_BOOL="true"
         [ "$POLICY_ENABLED" = "0" ] && POL_BOOL="false"
-        MAX_TEMP_C=$(awk "BEGIN{printf \"%.1f\", ${MAX_TEMP}/10}")
+        MAX_TEMP_C=$(awk -v m="$MAX_TEMP" 'BEGIN{printf "%.1f", m/10}')
+        LIVE_TEMP_C=$(awk -v t="$TEMP" 'BEGIN{printf "%.1f", t/10}')
 
         cat > "${STATE_FILE}.tmp" <<EOF
-{"capacity":${CAP},"temp_c":$(awk "BEGIN{printf \"%.1f\", ${TEMP}/10}"),"status":"${NEW_STATUS}","current_now":${CURR},"charging_enabled":${NEW_VAL},"policy_enabled":${POL_BOOL},"guard_action":"${ACTION}","reason":"${REASON}","min_cap":${MIN_CAP},"max_cap":${MAX_CAP},"max_temp_c":${MAX_TEMP_C},"updated_at":${NOW_TS}}
+{"capacity":${CAP},"temp_c":${LIVE_TEMP_C},"status":"${NEW_STATUS}","current_now":${CURR},"charging_enabled":${NEW_VAL},"policy_enabled":${POL_BOOL},"guard_action":"${ACTION}","reason":"${REASON}","min_cap":${MIN_CAP},"max_cap":${MAX_CAP},"max_temp_c":${MAX_TEMP_C},"updated_at":${NOW_TS}}
 EOF
         chmod 644 "${STATE_FILE}.tmp"
         mv "${STATE_FILE}.tmp" "$STATE_FILE"

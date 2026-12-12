@@ -26,9 +26,12 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -42,6 +45,8 @@ class BleLedBridge(private val context: Context) : BleController {
         private const val PREFS_BLE = "hub_ble_bridge_prefs"
         private const val KEY_BOUND_ADDR = "bound_addr"
         private const val KEY_BOUND_NAME = "bound_name"
+        private const val KEY_BRIDGE_TOKEN = "bridge_token"
+        private const val MAX_HTTP_BODY_BYTES = 64 * 1024
 
         @Volatile
         private var instance: BleLedBridge? = null
@@ -71,7 +76,35 @@ class BleLedBridge(private val context: Context) : BleController {
     private var running = false
     private var serverSocket: ServerSocket? = null
     @Volatile
+    private var workerPool: ExecutorService? = null
+    @Volatile
+    private var bridgeToken: String = ""
+    @Volatile
     private var cachedDevice: BluetoothDevice? = null
+
+    fun setBridgeToken(token: String) {
+        val clean = token.trim()
+        if (clean.isNotEmpty()) {
+            bridgeToken = clean
+            prefs.edit().putString(KEY_BRIDGE_TOKEN, clean).apply()
+        }
+    }
+
+    private fun currentBridgeToken(): String {
+        val mem = bridgeToken
+        if (mem.isNotEmpty()) return mem
+        val saved = prefs.getString(KEY_BRIDGE_TOKEN, "")?.trim().orEmpty()
+        if (saved.isNotEmpty()) bridgeToken = saved
+        return saved
+    }
+
+    private fun isTokenAuthorized(provided: String): Boolean {
+        val expected = currentBridgeToken()
+        if (expected.isEmpty()) return true
+        val h1 = MessageDigest.getInstance("SHA-256").digest(provided.trim().toByteArray(Charsets.UTF_8))
+        val h2 = MessageDigest.getInstance("SHA-256").digest(expected.toByteArray(Charsets.UTF_8))
+        return MessageDigest.isEqual(h1, h2)
+    }
 
     // 热复用 GATT 长连接（连续切色/调亮 0ms 重连开销，5 分钟无操作自动断开释放灯带）
     private val gattLock = Any()
@@ -119,56 +152,82 @@ class BleLedBridge(private val context: Context) : BleController {
         if (running) return
         running = true
         _state.value = _state.value.copy(running = true)
+        val pool = Executors.newFixedThreadPool(4)
+        workerPool = pool
         thread(name = "BleLedBridge", isDaemon = true) {
             runCatching {
                 val ss = ServerSocket(5248, 8, InetAddress.getByName("127.0.0.1"))
                 serverSocket = ss
                 while (running) {
                     val sock = ss.accept()
-                    thread(isDaemon = true) {
-                        sock.use { client ->
-                            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
-                            val reqLine = reader.readLine() ?: return@use
-                            var contentLen = 0
-                            while (true) {
-                                val line = reader.readLine() ?: break
-                                if (line.isEmpty()) break
-                                if (line.lowercase().startsWith("content-length:")) {
-                                    contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                    runCatching {
+                        pool.execute {
+                            runCatching {
+                                sock.soTimeout = 5000
+                                sock.use { client ->
+                                    val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+                                    val reqLine = reader.readLine() ?: return@use
+                                    var contentLen = 0
+                                    var providedTok = ""
+                                    var headerCount = 0
+                                    while (headerCount < 32) {
+                                        val line = reader.readLine() ?: break
+                                        if (line.isEmpty()) break
+                                        headerCount++
+                                        val lower = line.lowercase()
+                                        if (lower.startsWith("content-length:")) {
+                                            contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                                        } else if (lower.startsWith("x-ble-token:") || lower.startsWith("x-hub-token:")) {
+                                            providedTok = line.substringAfter(":").trim()
+                                        }
+                                    }
+                                    val out = client.getOutputStream()
+                                    if (!isTokenAuthorized(providedTok)) {
+                                        val body = JSONObject().put("ok", false).put("error", "unauthorized").toString().toByteArray(Charsets.UTF_8)
+                                        out.write("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                                        out.write(body)
+                                        out.flush()
+                                        return@use
+                                    }
+                                    if (contentLen < 0 || contentLen > MAX_HTTP_BODY_BYTES) {
+                                        val body = JSONObject().put("ok", false).put("error", "payload_too_large").toString().toByteArray(Charsets.UTF_8)
+                                        out.write("HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                                        out.write(body)
+                                        out.flush()
+                                        return@use
+                                    }
+                                    val bodyChars = CharArray(contentLen)
+                                    var read = 0
+                                    while (read < contentLen) {
+                                        val n = reader.read(bodyChars, read, contentLen - read)
+                                        if (n <= 0) break
+                                        read += n
+                                    }
+                                    val bodyStr = String(bodyChars, 0, read)
+                                    val path = reqLine.split(" ").getOrNull(1) ?: "/"
+
+                                    val respJson = when {
+                                        path.startsWith("/ble/status") -> JSONObject()
+                                            .put("ok", true)
+                                            .put("cached_device", cachedDevice?.name ?: _state.value.boundName)
+                                            .put("bound_address", _state.value.boundAddress)
+                                            .toString()
+                                        path.startsWith("/ble/state") -> buildStateJson()
+                                        path.startsWith("/ble/scan") -> handleScanCommand(bodyStr)
+                                        path.startsWith("/ble/bind") -> handleBindCommand(bodyStr)
+                                        path.startsWith("/ble/ctrl") -> handleCtrlCommand(bodyStr)
+                                        path.startsWith("/ble/led") -> handleLedCommand(bodyStr)
+                                        else -> JSONObject().put("ok", false).put("error", "not_found").toString()
+                                    }
+                                    val bytes = respJson.toByteArray(Charsets.UTF_8)
+                                    val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                                    out.write(header.toByteArray(Charsets.UTF_8))
+                                    out.write(bytes)
+                                    out.flush()
                                 }
                             }
-                            val safeLen = contentLen.coerceIn(0, 4 * 1024 * 1024)
-                            val bodyChars = CharArray(safeLen)
-                            var read = 0
-                            while (read < safeLen) {
-                                val n = reader.read(bodyChars, read, safeLen - read)
-                                if (n <= 0) break
-                                read += n
-                            }
-                            val bodyStr = String(bodyChars, 0, read)
-                            val path = reqLine.split(" ").getOrNull(1) ?: "/"
-
-                            val respJson = when {
-                                path.startsWith("/ble/status") -> JSONObject()
-                                    .put("ok", true)
-                                    .put("cached_device", cachedDevice?.name ?: _state.value.boundName)
-                                    .put("bound_address", _state.value.boundAddress)
-                                    .toString()
-                                path.startsWith("/ble/state") -> buildStateJson()
-                                path.startsWith("/ble/scan") -> handleScanCommand(bodyStr)
-                                path.startsWith("/ble/bind") -> handleBindCommand(bodyStr)
-                                path.startsWith("/ble/ctrl") -> handleCtrlCommand(bodyStr)
-                                path.startsWith("/ble/led") -> handleLedCommand(bodyStr)
-                                else -> JSONObject().put("ok", false).put("error", "not_found").toString()
-                            }
-                            val bytes = respJson.toByteArray(Charsets.UTF_8)
-                            val out = client.getOutputStream()
-                            val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                            out.write(header.toByteArray(Charsets.UTF_8))
-                            out.write(bytes)
-                            out.flush()
                         }
-                    }
+                    }.onFailure { runCatching { sock.close() } }
                 }
             }.onFailure {
                 running = false
@@ -182,6 +241,8 @@ class BleLedBridge(private val context: Context) : BleController {
         synchronized(gattLock) { closeActiveGattLocked() }
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { workerPool?.shutdownNow() }
+        workerPool = null
         _state.value = _state.value.copy(running = false)
     }
 

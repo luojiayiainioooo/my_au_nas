@@ -25,11 +25,14 @@ class BleBridgeService : Service() {
     companion object {
         const val ACTION_START = "io.github.auconputer.hub.BLE_START"
         const val ACTION_STOP = "io.github.auconputer.hub.BLE_STOP"
+        const val EXTRA_BRIDGE_TOKEN = "bridge_token"
         private const val CHANNEL_ID = "grammer_hub_ble_bridge"
         private const val NOTIF_ID = 5249
 
         fun startService(context: Context) {
-            val intent = Intent(context, BleBridgeService::class.java).setAction(ACTION_START)
+            val intent = Intent(context, BleBridgeService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_BRIDGE_TOKEN, io.github.auconputer.app.data.SharedHttpPool.currentHubToken())
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
@@ -55,6 +58,10 @@ class BleBridgeService : Service() {
         }
 
         promoteForeground()
+        val tok = intent?.getStringExtra(EXTRA_BRIDGE_TOKEN)?.trim().orEmpty()
+        if (tok.isNotEmpty()) {
+            BleLedBridge.getInstance(applicationContext).setBridgeToken(tok)
+        }
         BleLedBridge.getInstance(applicationContext).start()
         return START_STICKY
     }

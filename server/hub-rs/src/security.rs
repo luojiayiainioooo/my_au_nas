@@ -63,7 +63,7 @@ fn pem_to_der(pem: &str) -> Result<Vec<u8>, String> {
     b64_decode(&b64)
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
@@ -118,13 +118,20 @@ pub fn verify_hmac_signature(
     path: &str,
     ts_str: &str,
     nonce: &str,
+    body_sha256: &str,
     sig_hex: &str,
 ) -> bool {
     let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
         Ok(m) => m,
         Err(_) => return false,
     };
-    mac.update(format!("{}|{}|{}|{}", method, path, ts_str, nonce).as_bytes());
+    mac.update(
+        format!(
+            "{}|{}|{}|{}|{}",
+            method, path, ts_str, nonce, body_sha256
+        )
+        .as_bytes(),
+    );
     let computed = hex::encode(mac.finalize().into_bytes());
     constant_time_eq(&computed, &sig_hex.trim().to_lowercase())
 }
@@ -202,7 +209,7 @@ impl SecurityGuard {
 
     pub fn is_ip_banned(&self, ip: IpAddr) -> bool {
         let key = normalize_ip_bucket(ip);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&until) = inner.bans.get(&key) {
             if Instant::now() >= until {
                 inner.bans.remove(&key);
@@ -219,7 +226,7 @@ impl SecurityGuard {
         let cutoff = now - Duration::from_secs(300);
         let mut banned_now = false;
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             // 防止公网恶意随机源 IP 撑爆内存导致 OOM
             if inner.failures.len() >= MAX_TRACKED_IPS {
                 inner.failures.retain(|_, v| {
@@ -260,7 +267,7 @@ impl SecurityGuard {
 
     pub fn record_auth_success(&self, ip: IpAddr) {
         let key = normalize_ip_bucket(ip);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.failures.remove(&key);
     }
 
@@ -273,7 +280,7 @@ impl SecurityGuard {
         if len < 8 || len > 128 {
             return Err("invalid_nonce");
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.last_prune.elapsed() >= Duration::from_secs(5) || inner.nonces.len() >= MAX_TRACKED_NONCES {
             let cutoff = now_sec - 120;
             inner.nonces.retain(|_, &mut t| t >= cutoff);
@@ -303,7 +310,7 @@ impl SecurityGuard {
     pub fn status_json(&self, cert_pin: &str, tls_port: u16, strict_hmac: bool) -> serde_json::Value {
         let now = Instant::now();
         let banned_ip_count = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.bans.values().filter(|&&t| t > now).count()
         };
         let recent_events = read_last_lines(&self.audit_log_path, 15);

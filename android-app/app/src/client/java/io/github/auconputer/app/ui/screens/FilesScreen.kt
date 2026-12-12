@@ -169,14 +169,12 @@ private enum class FileViewMode(val label: String) {
     TIMELINE("时间轴")
 }
 
-private fun buildThumbUrl(host: String, hubPort: Int, token: String, fullPath: String, maxWidth: Int = 360): String {
+private fun buildThumbUrl(host: String, hubPort: Int, @Suppress("UNUSED_PARAMETER") token: String, fullPath: String, maxWidth: Int = 360): String {
     if (host.isBlank()) return ""
     val pEnc = URLEncoder.encode(fullPath, "UTF-8")
-    val tEnc = URLEncoder.encode(token, "UTF-8")
     return buildString {
         append("${SharedHttpPool.buildUrlFor(host, hubPort, isNas = false)}/api/nas/thumb?path=$pEnc")
         if (maxWidth != 360) append("&w=$maxWidth")
-        if (token.isNotBlank()) append("&token=$tEnc")
     }
 }
 

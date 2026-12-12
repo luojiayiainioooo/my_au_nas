@@ -133,7 +133,12 @@ class BleBridgeClient(private val context: Context) : BleController {
     }
 
     private fun refreshStateSync(): Boolean {
-        val req = Request.Builder().url("$BASE_URL/ble/state").get().build()
+        val tok = SharedHttpPool.currentHubToken()
+        val req = Request.Builder()
+            .url("$BASE_URL/ble/state")
+            .apply { if (tok.isNotBlank()) header("X-Ble-Token", tok) }
+            .get()
+            .build()
         return runCatching {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use false
@@ -169,8 +174,10 @@ class BleBridgeClient(private val context: Context) : BleController {
     }
 
     private fun postJson(path: String, body: String): JSONObject? {
+        val tok = SharedHttpPool.currentHubToken()
         val req = Request.Builder()
             .url("$BASE_URL$path")
+            .apply { if (tok.isNotBlank()) header("X-Ble-Token", tok) }
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
         return runCatching {

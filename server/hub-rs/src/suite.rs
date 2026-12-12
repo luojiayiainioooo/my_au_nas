@@ -198,7 +198,7 @@ fn write_default_adguard_config(cfg_path: &Path, dns_port: u16) {
   pprof:
     port: 6060
     enabled: false
-  address: 0.0.0.0:3000
+  address: 127.0.0.1:3000
   session_ttl: 720h
 users: []
 auth_attempts: 5
@@ -286,7 +286,7 @@ fn write_default_mosquitto_config(cfg_path: &Path) {
     }
     let _ = fs::write(
         cfg_path,
-        "listener 1883 0.0.0.0\nallow_anonymous true\npersistence false\n",
+        "listener 1883 127.0.0.1\nallow_anonymous false\npersistence false\n",
     );
 }
 

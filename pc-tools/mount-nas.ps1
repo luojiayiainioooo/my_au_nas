@@ -77,6 +77,11 @@ if (-not $targetIp) {
 
 $rclone = Get-Command rclone -ErrorAction SilentlyContinue
 if ($rclone) {
+    $knownHosts = Join-Path $env:USERPROFILE ".ssh\known_hosts"
+    if (-not (Test-Path $knownHosts)) {
+        Write-Error "未找到 SSH 主机指纹文件 $knownHosts。请先运行一次: ssh-keyscan -p $port $targetIp >> `"$knownHosts`" 核验并固定服务端指纹。"
+        exit 1
+    }
     New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
     $argsList = @(
         "mount", ":sftp:/storage/emulated/0/NAS", $DriveLetter,
@@ -84,7 +89,7 @@ if ($rclone) {
         "--sftp-port", $port,
         "--sftp-user", $user,
         "--sftp-key-file", $key,
-        "--sftp-known-hosts-file", "none",
+        "--sftp-known-hosts-file", $knownHosts,
         "--vfs-cache-mode", "full",
         "--vfs-cache-max-size", "4G",
         "--dir-cache-time", "10s",
