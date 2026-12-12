@@ -6,7 +6,7 @@
 
 **在 Android 上跑一个自己的私人 NAS —— 5G 直连，零 Tailscale，全程 TLS 1.3。**
 
-[![Release](https://img.shields.io/badge/release-v2.8.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
+[![Release](https://img.shields.io/badge/release-v2.9.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
 [![Platform](https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
 [![Rust Hub](https://img.shields.io/badge/hub-Rust%20%2B%20TLS%201.3-dea584?style=flat-square)](server/hub-rs/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](LICENSE)
@@ -21,15 +21,15 @@
 
 `my_au_nas` 是一套以 Android 手机为宿主的轻量私人 NAS 方案：手机端跑 Hub 与 Client，公网侧用一个纯静态 Rust 中枢承担 TLS 1.3 + HTTP/2 网关与自动 DDNS。**95% 功能免 Root**，全品牌 ROM 通用，主打 **5G 零 Tailscale IPv6 直连**、企业级 7 层安全加固、以及秒开在线 Office 与 5 维视频 Seek 引擎。
 
-### v2.8.0 实测版本数据
+### v2.9.0 实测版本数据
 
 | 组件 | 包名 / 位置 | 实测体积 | 本版关键增量 |
 | --- | --- | --- | --- |
-| Hub APK | `io.github.auconputer.hub` | **`3.35 MB`** | 智能桌面翻页时钟 · 60fps Three.js 3D 桌宠 · 严格 WebView CSP · 独立 `:ble` 进程 |
-| Client APK | `io.github.auconputer.app` | **`5.44 MB`** | 企业级 TLS 1.3 证书钉扎 · Keystore AES-256-GCM 凭据加密 · 100× 秒开在线 Office · 5G 5 维极速视频 Seek |
-| Rust 中枢 | `server/hub-rs/` | 纯静态二进制 | 单端口公网 IPv6/IPv4 TLS 1.3 + HTTP/2 网关（`[::]:29443`）· 120s 自动 DDNS（Dynv6 / Cloudflare / Webhook） |
+| Hub APK | `io.github.auconputer.hub` | **`3.41 MB`** | iOS 26 Liquid Glass × Apple StandBy 双翻页时钟 · AI 助手 5s 弹窗 & 灵动岛 · 原生 6 态 Q 版桌宠 · BLE 300ms 秒连 · Root 电池 `USR1` 瞬切 |
+| Client APK | `io.github.auconputer.app` | **`5.46 MB`** | iOS 26 深/浅双主题 · 首页同步 AI 助手动态卡片 · Body-SHA256 HMAC + TLS 1.3 证书钉扎 · 100× 秒开在线 Office · 5G 极速视频 Seek |
+| Rust 中枢 | `server/hub-rs/` | 纯静态二进制 | `/api/ai/*` SSE 实时事件中心（16KB 限流 / 8 路并发）· 单端口 IPv6 TLS 1.3 网关 · 全栈四门禁安全加固 |
 
-> 体积以 `v2.8.0` Release 安装包为准；中枢为零外部运行时依赖的静态编译产物，可单文件部署。
+> 体积以 `v2.9.0` Release 安装包为准；中枢为零外部运行时依赖的静态编译产物，可单文件部署。
 
 ---
 

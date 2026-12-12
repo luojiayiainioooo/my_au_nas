@@ -1,6 +1,33 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.8.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v2.9.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v2.9.0] - 2026-12-13 — iOS 26 Liquid Glass 全端重塑 · 四大 AI 助手实时监控中心 · 原生 Q 版多态桌宠 · BLE 秒连与 Root 电池瞬切 · 全栈四门禁安全加固
+
+### 中文更新说明
+- **🍎 iOS 26 Liquid Glass × Apple StandBy × `emil-design-eng` 全端视觉与动效重塑**：
+  - **Hub 桌面翻页时钟一体化重塑**：顶栏全面升级为 `36dp` 等高 iOS 26 Liquid Glass 胶囊控制栏（设置 / 世界 / 中枢 + AI 灵动岛 + 电量胶囊）并紧贴双巨无霸 3D 翻页卡正上方；双翻页卡采用 `fontFeatureSettings = "tnum"` 等宽数字、`CubicBezierEasing(0.23f, 1f, 0.32f, 1f)` `260ms` 快出缓停 3D 翻页与 `1dp` 精致中缝；时钟设置页全面重构为 `IosGroupedSection` + `IosHairlineDivider` + `IosSwitch` 苹果分组表单。
+  - **全端 iOS 26 双主题（深色 / 浅色，默认深色）**：客户端与 Hub 同步引入 `IOS26_LIQUID_DARK` / `IOS26_LIQUID_LIGHT` 语义色板、浮动玻璃底栏与 `iosPressScale(0.96f)` 即时弹簧按压反馈；文件列表保留高辨识度原版文件/目录图标。
+- **🤖 四大 AI 助手实时任务与审批监控中心（Codex / Antigravity / Claude Code / dsh）**：
+  - **Rust 服务端事件中心（`ai_events.rs` + `/api/ai/*`）**：新增 5 个 Header-only 鉴权接口（`POST /api/ai/notify` `16KB` 限流、`GET /api/ai/events` SSE 实时推送带 `15s` 保活与 `8` 路并发信号量、`GET /api/ai/list`、`POST /api/ai/ack`、`POST /api/ai/delete`），内置 `50` 条环形缓冲与 `3s` 防抖去重。
+  - **PC 端混合采集套件（`pc-tools/`）**：新增 `ai-notify.ps1`、`ai-watcher.ps1` 与幂等安装器 `install-ai-hooks.ps1`（自动备份原配置，一键接入 Claude Code 钩子与后台监控 Antigravity / dsh）。
+  - **Hub 时钟 5s 顶对齐大弹窗 + 灵动岛 + K80U 同步卡片**：AI 完成任务或发起审批请求时，时钟顶部齐平控制栏弹出 `5s` 毛玻璃倒计时卡片（支持夜间 `23:00–07:00` 静音），到点自动优雅收回电量左侧灵动岛胶囊——点击展开居中通知中心一键「已处理」，右滑即可弹性删除；Client 端首页同步展示「AI 助手动态」分组卡片（局域网 / 5G 均可用）。
+- **✨ 原生 Compose Q 版多态桌宠引擎（`HubChibiPetStage.kt`）**：
+  - 全新硬件加速 Q 版桌宠组件（0 WebGL 显存开销，彻底远离高温停充线），支持 **6 套动作状态机**（待机呼吸 / 点击挥手 / 开心笑 / 歪头眨眼 / 30min 捧杯提醒喝水 / 收到 AI 通知星星眼欢呼联动），支持多套本地自定义 Q 版皮肤包一键切换（强制白名单 + `canonicalPath` 防路径穿越），并完整保留 `.vrm / .glb` 3D 模型模式随时切换。
+- **⚡ BLE 蓝牙灯光秒连 & Root 电池策略瞬时生效**：
+  - **BLE GATT 超时根治**：优化 `BleLedBridge.kt`（`reason=62` / `status=133` 快速重试 + `SCAN_MODE_LOW_LATENCY` 预热 + `CONNECTION_PRIORITY_HIGH` + 5 分钟热连接保活），实测冷连降至 **`269–302ms`**、热复用 **`2–5ms`**。
+  - **Root 电池守护瞬切修复**：策略文件迁至 `/data/local/tmp/my_au_nas/oppo_battery_policy.json` 原子替换并向守护进程发送 `SIGUSR1` 立即唤醒（`~100ms` 生效，告别 60s 回弹）；守护脚本移除 `awk` 改用纯 POSIX 整数温度算术并回收旧 `sleep` 子进程。
+- **🛡️ 11+3+4 项全栈安全红队与双模型（DeepSeek + Gemini）交叉审计加固**：
+  - 补齐 LAN `:5245/nas/*` 强制 Header 鉴权、7 个 NAS 接口与 `/dav/` + `File-Path` 隐私目录归一化拦截、公网 Body-SHA256 HMAC Fail-Closed 独立密钥（禁止回退复用 Token）、`:5248` 本机 BLE 桥令牌与有界线程池、取消 `BleBridgeService` 导出、全仓移除 URL `?token=`、`HubChibiPetStage` 皮肤路径白名单与 `battery-guard.sh` 防 symlink 劫持。
+
+### English Summary
+- **iOS 26 Liquid Glass × Apple StandBy × `emil-design-eng` Redesign**: Unified 36dp Liquid Glass control bar right above dual 3D StandBy flip cards (`tnum` tabular digits, `260ms` custom ease-out `CubicBezierEasing(0.23, 1, 0.32, 1)`), Apple-style inset grouped settings dialogs, dark/light iOS 26 themes across Hub and Client, and spring `iosPressScale` micro-interactions.
+- **Real-Time AI Assistant Monitor (Codex / Antigravity / Claude Code / dsh)**: Rust SSE event hub (`/api/ai/*`, header-auth only, 16KB limit, 8-slot SSE semaphore, 50-event ring buffer), Windows PC hook/watcher toolkit (`pc-tools/install-ai-hooks.ps1`), 5s top-aligned alert modal → Dynamic Island pill (tap to expand centered sheet, swipe right to delete), plus synced Client dashboard card.
+- **Native Compose Chibi Desk Pet Engine**: Hardware-accelerated 6-state interactive desk pet (idle, wave, smile, tilt, 30m water reminder, AI alert reaction) with local multi-skin switching and full `.vrm/.glb` 3D fallback.
+- **BLE GATT Fast-Connect & Instant Root Battery Policy Sync**: Cold BLE connect reduced to `269–302ms` (hot reuse `2–5ms`); Root battery guard reloads in `~100ms` via `SIGUSR1` with symlink protection.
+- **Dual-Model (DeepSeek + Gemini) Security Hardening**: Enforced LAN `/nas/*` auth, Vault isolation across 7 endpoints + WebDAV/`File-Path`, Fail-Closed Body-SHA256 HMAC, non-exported `BleBridgeService` with `:5248` auth token, skin canonical-path whitelist, and symlink-safe root scripts.
 
 ---
 
