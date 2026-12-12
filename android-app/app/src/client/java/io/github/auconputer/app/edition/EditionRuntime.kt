@@ -26,7 +26,7 @@ object EditionRuntime {
     }
 
     @Composable
-    fun RenderHubClockScreen(onOpenDashboard: () -> Unit) {
+    fun RenderHubClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         // 客户端不使用服务端桌面时钟
     }
 

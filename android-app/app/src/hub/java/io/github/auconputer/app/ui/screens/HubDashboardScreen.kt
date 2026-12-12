@@ -60,6 +60,7 @@ import io.github.auconputer.app.service.BleBridgeClient
 import io.github.auconputer.app.service.PowerActionService
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
+import io.github.auconputer.app.ui.glass.IosSwitch
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidPillBadge
@@ -483,7 +484,7 @@ fun HubDashboardScreen(
                             fontSize = 12.sp
                         )
                     }
-                    Switch(
+                    IosSwitch(
                         checked = pol.enabled,
                         enabled = !savingPolicy,
                         onCheckedChange = { checked ->
@@ -507,8 +508,7 @@ fun HubDashboardScreen(
                                 }
                                 savingPolicy = false
                             }
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = LiquidPalette.FireflyTeal)
+                        }
                     )
                 }
 
@@ -549,6 +549,8 @@ fun HubDashboardScreen(
                                         ).onSuccess { updated ->
                                             batteryPolicy = updated
                                             Toast.makeText(context, "已切换为 $label", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, "切换失败：${err.message}", Toast.LENGTH_SHORT).show()
                                         }
                                         savingPolicy = false
                                     }
@@ -606,7 +608,7 @@ fun HubDashboardScreen(
                                     fontSize = 11.sp
                                 )
                             }
-                            Switch(
+                            IosSwitch(
                                 checked = item.enabled,
                                 enabled = item.installed && togglingSuiteId == null,
                                 onCheckedChange = { want ->
@@ -622,8 +624,7 @@ fun HubDashboardScreen(
                                             }
                                         togglingSuiteId = null
                                     }
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = LiquidPalette.FireflyTeal)
+                                }
                             )
                         }
                     }

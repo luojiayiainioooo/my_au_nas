@@ -41,6 +41,13 @@ object LiquidPalette {
     var GlassRimTint by mutableStateOf(Color(0x402DD4BF))
     var GlassRimDim by mutableStateOf(Color(0x12FFFFFF))
 
+    // iOS 18 / iOS 26 语义分组色板
+    var GroupedSurface by mutableStateOf(Color(0xCC1C1C1E))
+    var Separator by mutableStateOf(Color(0x38545458))
+    var SystemGreen by mutableStateOf(Color(0xFF30D158))
+    var SystemOrange by mutableStateOf(Color(0xFFFF9F0A))
+    var SystemRed by mutableStateOf(Color(0xFFFF453A))
+
     fun applyAppearance(config: ThemeAppearanceConfig) {
         val preset = config.resolvedPreset()
         val accent = parseHexColorOrNull(config.customAccentHex) ?: Color(preset.accent)
@@ -73,6 +80,20 @@ object LiquidPalette {
         GlassRimBright = Color(preset.glassRimBright)
         GlassRimTint = accent.copy(alpha = 0.28f)
         GlassRimDim = Color(preset.glassRimDim)
+
+        if (preset.isLight) {
+            GroupedSurface = Color(0xE8FFFFFF)
+            Separator = Color(0x2E3C3C43)
+            SystemGreen = Color(0xFF34C759)
+            SystemOrange = Color(0xFFFF9500)
+            SystemRed = Color(0xFFFF3B30)
+        } else {
+            GroupedSurface = Color(0xCC1C1C1E)
+            Separator = Color(0x38545458)
+            SystemGreen = Color(0xFF30D158)
+            SystemOrange = Color(0xFFFF9F0A)
+            SystemRed = Color(0xFFFF453A)
+        }
     }
 }
 

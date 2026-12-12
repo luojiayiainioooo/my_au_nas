@@ -29,8 +29,8 @@ object EditionRuntime {
     }
 
     @Composable
-    fun RenderHubClockScreen(onOpenDashboard: () -> Unit) {
-        HubFlipClockScreen(onOpenDashboard = onOpenDashboard)
+    fun RenderHubClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
+        HubFlipClockScreen(config = config, onOpenDashboard = onOpenDashboard)
     }
 
     @Composable

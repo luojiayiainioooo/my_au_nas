@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.auconputer.app.R
+import io.github.auconputer.app.data.AiAssistantEvent
 import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.RemoteBleState
 import io.github.auconputer.app.data.ResolvedEndpoint
@@ -72,6 +74,8 @@ import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.PowerActionService
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
+import io.github.auconputer.app.ui.glass.IosGroupedSection
+import io.github.auconputer.app.ui.glass.IosHairlineDivider
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -112,6 +116,7 @@ fun DashboardScreen(
     var status by remember { mutableStateOf<TerminalStatus?>(null) }
     var suiteStatus by remember { mutableStateOf<SuiteStatusResult?>(null) }
     var bleState by remember { mutableStateOf<RemoteBleState?>(null) }
+    var aiEvents by remember { mutableStateOf<List<AiAssistantEvent>>(emptyList()) }
     var bleBusy by remember { mutableStateOf(false) }
     var bleNotice by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -142,6 +147,9 @@ fun DashboardScreen(
             errorMsg = null
         }.onFailure {
             errorMsg = it.message ?: "连接终端超时"
+        }
+        hubClient.fetchAiEvents(ep.host, config.hubPort, config.hubToken).onSuccess {
+            aiEvents = it.events
         }
         hubClient.fetchSuiteStatus(ep.host, config.hubPort, config.hubToken).onSuccess {
             suiteStatus = it
@@ -306,6 +314,111 @@ fun DashboardScreen(
         if (errorMsg != null && config.isConfigured) {
             LiquidGlassCard(tintColor = Color(0x26FB7185), contentPadding = 14.dp) {
                 Text("⚠️ $errorMsg", color = Color(0xFFFDA4AF), fontSize = 13.sp)
+            }
+        }
+
+        // iOS 26 分组卡片：四大 AI 助手实时动态（Codex / Antigravity / Claude Code / dsh）
+        if (config.isConfigured) {
+            val pendingApproval = aiEvents.count { !it.acked && it.isApproval }
+            val unreadTotal = aiEvents.count { !it.acked }
+            IosGroupedSection(
+                title = "AI 助手动态" + when {
+                    pendingApproval > 0 -> " · $pendingApproval 项待审批"
+                    unreadTotal > 0 -> " · $unreadTotal 条未读"
+                    else -> " · 全部已处理"
+                }
+            ) {
+                if (aiEvents.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "暂无新动态（Codex / Antigravity / Claude Code / dsh）",
+                            color = LiquidPalette.TextMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    val visible = aiEvents.take(4)
+                    visible.forEachIndexed { idx, ev ->
+                        val statusColor = when {
+                            ev.acked -> LiquidPalette.TextMuted
+                            ev.isApproval -> LiquidPalette.SystemRed
+                            else -> LiquidPalette.SystemGreen
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(statusColor)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${ev.sourceLabel} · ${ev.title}",
+                                    color = if (ev.acked) LiquidPalette.TextSecondary else LiquidPalette.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (ev.acked) FontWeight.Normal else FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                if (ev.summary.isNotBlank()) {
+                                    Text(
+                                        text = ev.summary,
+                                        color = LiquidPalette.TextMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            if (!ev.acked) {
+                                Text(
+                                    text = "已处理",
+                                    color = LiquidPalette.FireflyTeal,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(LiquidPalette.FireflyTeal.copy(alpha = 0.14f))
+                                        .clickable {
+                                            aiEvents = aiEvents.map { if (it.id == ev.id) it.copy(acked = true) else it }
+                                            scope.launch {
+                                                hubClient.ackAiEvent(endpoint.host, config.hubPort, config.hubToken, id = ev.id)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "删除",
+                                    color = LiquidPalette.TextMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier
+                                        .clickable {
+                                            aiEvents = aiEvents.filterNot { it.id == ev.id }
+                                            scope.launch {
+                                                hubClient.deleteAiEvent(endpoint.host, config.hubPort, config.hubToken, id = ev.id)
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (idx < visible.lastIndex) {
+                            IosHairlineDivider(startIndent = 38.dp)
+                        }
+                    }
+                }
             }
         }
 

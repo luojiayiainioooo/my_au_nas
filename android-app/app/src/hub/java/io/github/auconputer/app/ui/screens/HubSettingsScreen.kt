@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.auconputer.app.data.ServerConfig
+import io.github.auconputer.app.ui.glass.IosSwitch
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -150,10 +151,9 @@ fun HubSettingsScreen(
                         fontSize = 12.sp
                     )
                 }
-                Switch(
+                IosSwitch(
                     checked = useRootFeatures,
-                    onCheckedChange = { useRootFeatures = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = LiquidPalette.FireflyTeal)
+                    onCheckedChange = { useRootFeatures = it }
                 )
             }
         }

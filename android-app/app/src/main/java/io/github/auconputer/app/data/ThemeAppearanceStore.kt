@@ -176,7 +176,61 @@ object ThemeSkinPresets {
         glassRimDim = 0x330F172A
     )
 
+    val IOS26_LIQUID_DARK = ThemeSkinPreset(
+        id = "ios26_liquid_dark",
+        name = "iOS 26 液态玻璃 · 深色",
+        subtitle = "OLED 真黑底座 · Apple 镜面磨砂玻璃 · 经典系统蓝",
+        isLight = false,
+        bgTop = 0xFF000000,
+        bgMid = 0xFF05070C,
+        bgBottom = 0xFF000000,
+        orb1 = 0x240A84FF,
+        orb2 = 0x1E5E5CE6,
+        orb3 = 0x1830D158,
+        deepSpace = 0xFF000000,
+        midnightNavy = 0xFF1C1C1E,
+        accent = 0xFF0A84FF,
+        secondary = 0xFF64D2FF,
+        tertiary = 0xFFFF9F0A,
+        textPrimary = 0xFFFFFFFF,
+        textSecondary = 0x99EBEBF5,
+        textMuted = 0xFF8E8E93,
+        glassFillTop = 0x26FFFFFF,
+        glassFillMid = 0x14FFFFFF,
+        glassFillBottom = 0x0AFFFFFF,
+        glassRimBright = 0x52FFFFFF,
+        glassRimDim = 0x18FFFFFF
+    )
+
+    val IOS26_LIQUID_LIGHT = ThemeSkinPreset(
+        id = "ios26_liquid_light",
+        name = "iOS 26 液态玻璃 · 浅色",
+        subtitle = "iOS 系统分组白底 · 清透高光毛玻璃 · Apple 蓝",
+        isLight = true,
+        bgTop = 0xFFF2F2F7,
+        bgMid = 0xFFF5F6FA,
+        bgBottom = 0xFFECEEF5,
+        orb1 = 0x24007AFF,
+        orb2 = 0x1C5AC8FA,
+        orb3 = 0x1634C759,
+        deepSpace = 0xFFF2F2F7,
+        midnightNavy = 0xFFFFFFFF,
+        accent = 0xFF007AFF,
+        secondary = 0xFF32ADE6,
+        tertiary = 0xFFFF9500,
+        textPrimary = 0xFF000000,
+        textSecondary = 0x993C3C43,
+        textMuted = 0xFF8E8E93,
+        glassFillTop = 0xD8FFFFFF,
+        glassFillMid = 0xBCFFFFFF,
+        glassFillBottom = 0xA8FFFFFF,
+        glassRimBright = 0xFFFFFFFF,
+        glassRimDim = 0x1F000000
+    )
+
     val all: List<ThemeSkinPreset> = listOf(
+        IOS26_LIQUID_DARK,
+        IOS26_LIQUID_LIGHT,
         AURORA_TEAL,
         AMOLED_OBSIDIAN,
         SAKURA_DAWN,
@@ -184,12 +238,12 @@ object ThemeSkinPresets {
         FROSTED_DAYLIGHT
     )
 
-    fun findById(id: String): ThemeSkinPreset = all.firstOrNull { it.id == id } ?: AURORA_TEAL
+    fun findById(id: String): ThemeSkinPreset = all.firstOrNull { it.id == id } ?: IOS26_LIQUID_DARK
 }
 
 data class ThemeAppearanceConfig(
     val hasPickedInitialSkin: Boolean = false,
-    val presetId: String = ThemeSkinPresets.AURORA_TEAL.id,
+    val presetId: String = ThemeSkinPresets.IOS26_LIQUID_DARK.id,
     val customBgPath: String = "",
     val customIconPath: String = "",
     val bgScrimAlpha: Float = 0.42f,
@@ -228,7 +282,7 @@ class ThemeAppearanceStore(private val context: Context) {
     val appearanceFlow: Flow<ThemeAppearanceConfig> = context.themeDataStore.data.map { p ->
         ThemeAppearanceConfig(
             hasPickedInitialSkin = p[Keys.HAS_PICKED] ?: false,
-            presetId = p[Keys.PRESET_ID] ?: ThemeSkinPresets.AURORA_TEAL.id,
+            presetId = p[Keys.PRESET_ID] ?: ThemeSkinPresets.IOS26_LIQUID_DARK.id,
             customBgPath = p[Keys.CUSTOM_BG_PATH] ?: "",
             customIconPath = p[Keys.CUSTOM_ICON_PATH] ?: "",
             bgScrimAlpha = (p[Keys.BG_SCRIM_ALPHA] ?: 0.42f).coerceIn(0f, 0.88f),

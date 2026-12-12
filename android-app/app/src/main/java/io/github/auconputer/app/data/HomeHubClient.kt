@@ -30,6 +30,34 @@ data class StorageStatus(
     val percent: Double = 0.0
 )
 
+data class AiAssistantEvent(
+    val id: String,
+    val source: String,
+    val kind: String,
+    val title: String,
+    val summary: String,
+    val detail: String = "",
+    val project: String = "",
+    val createdAtMs: Long = 0L,
+    val acked: Boolean = false
+) {
+    val isApproval: Boolean get() = kind == "approval" || kind == "error"
+    val sourceLabel: String
+        get() = when (source.lowercase()) {
+            "codex" -> "Codex"
+            "antigravity" -> "Antigravity"
+            "claude_code" -> "Claude Code"
+            "dsh" -> "dsh"
+            else -> source.ifBlank { "AI 助手" }
+        }
+}
+
+data class AiEventListResult(
+    val events: List<AiAssistantEvent> = emptyList(),
+    val unreadCount: Int = 0,
+    val pendingApprovalCount: Int = 0
+)
+
 data class ServicesStatus(
     val wolSshd8022: Boolean = false,
     val sftpSshd8023: Boolean = false,
@@ -582,6 +610,109 @@ class HomeHubClient {
             chargingEnabled = (live?.optInt("charging_enabled", 1) ?: 1) == 1,
             guardAction = live?.optString("guard_action", "") ?: ""
         )
+    }
+
+    private fun parseAiEvent(o: JSONObject): AiAssistantEvent = AiAssistantEvent(
+        id = o.optString("id", ""),
+        source = o.optString("source", "custom"),
+        kind = o.optString("kind", "info"),
+        title = o.optString("title", ""),
+        summary = o.optString("summary", ""),
+        detail = if (o.isNull("detail")) "" else o.optString("detail", ""),
+        project = if (o.isNull("project")) "" else o.optString("project", ""),
+        createdAtMs = o.optLong("created_at_ms", 0L),
+        acked = o.optBoolean("acked", false)
+    )
+
+    suspend fun fetchAiEvents(host: String, port: Int, token: String): Result<AiEventListResult> = runCatching {
+        val j = requestJson(statusHttp, host, port, "/api/ai/list", token, defaultErr = "获取 AI 助手动态失败")
+        val arr = j.optJSONArray("events")
+        val list = ArrayList<AiAssistantEvent>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { list += parseAiEvent(it) }
+            }
+        }
+        AiEventListResult(
+            events = list,
+            unreadCount = j.optInt("unread_count", list.count { !it.acked }),
+            pendingApprovalCount = j.optInt("pending_approval_count", list.count { !it.acked && it.isApproval })
+        )
+    }
+
+    suspend fun ackAiEvent(host: String, port: Int, token: String, id: String? = null, all: Boolean = false): Result<Boolean> = runCatching {
+        val body = JSONObject().put("all", all).apply { if (!id.isNullOrBlank()) put("id", id) }
+        requestJson(statusHttp, host, port, "/api/ai/ack", token, body, defaultErr = "标记 AI 动态已处理失败")
+        true
+    }
+
+    suspend fun deleteAiEvent(host: String, port: Int, token: String, id: String? = null, all: Boolean = false): Result<Boolean> = runCatching {
+        val body = JSONObject().put("all", all).apply { if (!id.isNullOrBlank()) put("id", id) }
+        requestJson(statusHttp, host, port, "/api/ai/delete", token, body, defaultErr = "删除 AI 动态失败")
+        true
+    }
+
+    /**
+     * 订阅服务端 /api/ai/events SSE 实时流（0 轮询耗电，由调用方协程控制生命周期与退避重连）
+     */
+    suspend fun streamAiEvents(
+        host: String,
+        port: Int,
+        token: String,
+        onSnapshot: (List<AiAssistantEvent>) -> Unit,
+        onCreated: (AiAssistantEvent) -> Unit,
+        onAcked: (List<String>, Boolean) -> Unit,
+        onDeleted: (List<String>, Boolean) -> Unit,
+        onResync: () -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/ai/events"
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "text/event-stream")
+                .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
+                .build()
+            streamHttp.newCall(req).execute().use { resp ->
+                if (resp.code == 401) error("Hub Token 鉴权失败")
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val stream = resp.body?.byteStream() ?: error("无 SSE 流")
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload.isEmpty() || payload == "ping") continue
+                        val j = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                        when (j.optString("op")) {
+                            "snapshot" -> {
+                                val arr = j.optJSONArray("events")
+                                val list = ArrayList<AiAssistantEvent>()
+                                if (arr != null) {
+                                    for (i in 0 until arr.length()) {
+                                        arr.optJSONObject(i)?.let { list += parseAiEvent(it) }
+                                    }
+                                }
+                                onSnapshot(list)
+                            }
+                            "created" -> j.optJSONObject("event")?.let { onCreated(parseAiEvent(it)) }
+                            "acked" -> {
+                                val ids = mutableListOf<String>()
+                                val arr = j.optJSONArray("ids")
+                                if (arr != null) for (i in 0 until arr.length()) ids += arr.optString(i)
+                                onAcked(ids, j.optBoolean("all", false))
+                            }
+                            "deleted" -> {
+                                val ids = mutableListOf<String>()
+                                val arr = j.optJSONArray("ids")
+                                if (arr != null) for (i in 0 until arr.length()) ids += arr.optString(i)
+                                onDeleted(ids, j.optBoolean("all", false))
+                            }
+                            "resync" -> onResync()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun parseStatus(j: JSONObject): TerminalStatus {

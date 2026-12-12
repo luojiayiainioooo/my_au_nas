@@ -1,10 +1,11 @@
+mod ai_events;
 mod ddns;
 mod nas_ops;
 mod security;
 mod suite;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -26,7 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
+use tokio_stream::StreamExt;
 
 use crate::ddns::DdnsManager;
 use crate::nas_ops::{OfflineManager, NAS_ROOT};
@@ -35,9 +37,10 @@ use crate::suite::{is_local_port_open, BIN_DIR, HOME_DIR};
 
 const PORT: u16 = 5245;
 const DEFAULT_TLS_PORT: u16 = 29443;
-const BATTERY_PRIV_DIR: &str = "/data/adb/my_au_nas";
-const BATTERY_POLICY_FILE: &str = "/data/adb/my_au_nas/oppo_battery_policy.json";
+const BATTERY_PRIV_DIR: &str = "/data/local/tmp/my_au_nas";
+const BATTERY_POLICY_FILE: &str = "/data/local/tmp/my_au_nas/oppo_battery_policy.json";
 const BATTERY_POLICY_LEGACY_FILE: &str = "/data/local/tmp/oppo_battery_policy.json";
+const BATTERY_PID_FILE: &str = "/data/local/tmp/my_au_nas/oppo-root-guard.pid";
 const BATTERY_STATE_FILE: &str = "/data/local/tmp/oppo_battery_guard.json";
 const CHARGE_NODE_CANDIDATES: &[&str] = &[
     "/sys/devices/virtual/oplus_chg/battery/mmi_charging_enable",
@@ -48,9 +51,11 @@ const CHARGE_NODE_CANDIDATES: &[&str] = &[
 #[derive(Clone)]
 struct AppState {
     offline: OfflineManager,
+    ai_events: ai_events::AiEventCenter,
     thumb_sem: Arc<Semaphore>,
     tls_conn_sem: Arc<Semaphore>,
     sse_sem: Arc<Semaphore>,
+    ai_sse_sem: Arc<Semaphore>,
     security: Arc<SecurityGuard>,
     ddns: DdnsManager,
     proxy_http: reqwest::Client,
@@ -391,14 +396,17 @@ fn save_battery_policy(body: &Value) -> Value {
     });
     let serialized = serde_json::to_string(&policy).unwrap_or_default();
     let mut sync_cmd = format!(
-        "mkdir -p '{}' && chmod 700 '{}' && printf '%s\\n' '{}' > '{}.tmp' && chmod 600 '{}.tmp' && mv -f '{}.tmp' '{}'",
+        "mkdir -p '{}' && chown root:root '{}' && chmod 755 '{}' && printf '%s\\n' '{}' > '{}.tmp' && chown root:root '{}.tmp' && chmod 644 '{}.tmp' && mv -f '{}.tmp' '{}' && rm -f '{}'",
+        BATTERY_PRIV_DIR,
         BATTERY_PRIV_DIR,
         BATTERY_PRIV_DIR,
         serialized.replace('\'', "'\\''"),
         BATTERY_POLICY_FILE,
         BATTERY_POLICY_FILE,
         BATTERY_POLICY_FILE,
-        BATTERY_POLICY_FILE
+        BATTERY_POLICY_FILE,
+        BATTERY_POLICY_FILE,
+        BATTERY_POLICY_LEGACY_FILE
     );
     if !enabled {
         sync_cmd.push_str(&format!(" && echo 1 > '{node}'"));
@@ -414,6 +422,11 @@ fn save_battery_policy(body: &Value) -> Value {
             }
         }
     }
+    // 立即唤醒 battery-guard.sh 刷新硬件节点与 STATE_FILE（~100ms 生效）
+    sync_cmd.push_str(&format!(
+        " ; [ -f '{}' ] && kill -USR1 \"$(cat '{}' 2>/dev/null)\" 2>/dev/null || true",
+        BATTERY_PID_FILE, BATTERY_PID_FILE
+    ));
     match Command::new("su").args(["-c", &sync_cmd]).status() {
         Ok(s) if s.success() => {
             let mut st = read_battery_policy_state();
@@ -1143,6 +1156,127 @@ async fn post_suite_toggle(
     (code, Json(res)).into_response()
 }
 
+// ---------- AI 助手任务与审批实时事件中心 (/api/ai/*) ----------
+
+#[derive(Deserialize)]
+struct AiIdActionReq {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    all: bool,
+}
+
+async fn post_ai_notify(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ai_events::NotifyAiEventReq>,
+) -> Response {
+    if !check_auth_header_only(&headers) {
+        return unauthorized();
+    }
+    let (event, deduped) = st.ai_events.push_event(body);
+    Json(json!({
+        "ok": true,
+        "deduped": deduped,
+        "event": event
+    }))
+    .into_response()
+}
+
+async fn get_ai_list(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if !check_auth_header_only(&headers) {
+        return unauthorized();
+    }
+    Json(st.ai_events.list_summary()).into_response()
+}
+
+async fn post_ai_ack(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AiIdActionReq>,
+) -> Response {
+    if !check_auth_header_only(&headers) {
+        return unauthorized();
+    }
+    Json(st.ai_events.ack(body.id.as_deref(), body.all)).into_response()
+}
+
+async fn post_ai_delete(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AiIdActionReq>,
+) -> Response {
+    if !check_auth_header_only(&headers) {
+        return unauthorized();
+    }
+    Json(st.ai_events.delete(body.id.as_deref(), body.all)).into_response()
+}
+
+async fn get_ai_events(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if !check_auth_header_only(&headers) {
+        return unauthorized();
+    }
+    let Ok(permit) = st.ai_sse_sem.clone().try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too_many_ai_sse_streams"})),
+        )
+            .into_response();
+    };
+    let (rx, snapshot) = st.ai_events.subscribe_and_snapshot();
+    let (tx, out_rx) = mpsc::channel::<Result<Event, Infallible>>(64);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let snap_frame = ai_events::AiWireFrame::Snapshot { events: snapshot };
+        if let Ok(s) = serde_json::to_string(&snap_frame) {
+            if tx.send(Ok(Event::default().event("snapshot").data(s))).await.is_err() {
+                return;
+            }
+        }
+        let mut bstream = BroadcastStream::new(rx);
+        while let Some(item) = bstream.next().await {
+            let ev = match item {
+                Ok(frame) => {
+                    let ev_name = match &frame {
+                        ai_events::AiWireFrame::Snapshot { .. } => "snapshot",
+                        ai_events::AiWireFrame::Created { .. } => "created",
+                        ai_events::AiWireFrame::Acked { .. } => "acked",
+                        ai_events::AiWireFrame::Deleted { .. } => "deleted",
+                        ai_events::AiWireFrame::Resync { .. } => "resync",
+                    };
+                    serde_json::to_string(&frame)
+                        .ok()
+                        .map(|s| Event::default().event(ev_name).data(s))
+                }
+                Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
+                    let resync = ai_events::AiWireFrame::Resync { lagged: n };
+                    serde_json::to_string(&resync)
+                        .ok()
+                        .map(|s| Event::default().event("resync").data(s))
+                }
+            };
+            if let Some(e) = ev {
+                if tx.send(Ok(e)).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut resp = Sse::new(ReceiverStream::new(out_rx))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+        .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
+}
+
 // ---------- 服务端 BLE 蓝牙灯光桥接代理 (127.0.0.1:5248) ----------
 
 fn wake_or_unfreeze_ble_hub(need_start: bool) -> bool {
@@ -1691,9 +1825,11 @@ async fn main() {
 
     let state = AppState {
         offline: OfflineManager::new(),
+        ai_events: ai_events::AiEventCenter::new(),
         thumb_sem: Arc::new(Semaphore::new(6)),
         tls_conn_sem: Arc::new(Semaphore::new(128)),
         sse_sem: Arc::new(Semaphore::new(8)),
+        ai_sse_sem: Arc::new(Semaphore::new(8)),
         security: security_guard,
         ddns: ddns_mgr,
         proxy_http,
@@ -1727,6 +1863,14 @@ async fn main() {
         .route("/api/hub/ddns/sync", post(post_ddns_sync))
         .route("/api/suite/status", get(get_suite_status))
         .route("/api/suite/toggle", post(post_suite_toggle))
+        .route(
+            "/api/ai/notify",
+            post(post_ai_notify).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route("/api/ai/events", get(get_ai_events))
+        .route("/api/ai/list", get(get_ai_list))
+        .route("/api/ai/ack", post(post_ai_ack))
+        .route("/api/ai/delete", post(post_ai_delete))
         .route("/api/ble/state", get(get_ble_state))
         .route("/api/ble/scan", post(post_ble_scan))
         .route("/api/ble/bind", post(post_ble_bind))

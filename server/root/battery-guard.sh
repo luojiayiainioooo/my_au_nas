@@ -2,12 +2,13 @@
 # my_au_nas (Android 12-17 · Magisk/KernelSU) 可选 Root 硬件电池保护与无 UI 进程自愈守护
 # 安全边界：仅操作 /data 分区与运行时节点，绝不挂载或修改任何系统只读分区
 
-PRIV_DIR="/data/adb/my_au_nas"
-mkdir -p "$PRIV_DIR" 2>/dev/null && chmod 700 "$PRIV_DIR" 2>/dev/null
+PRIV_DIR="/data/local/tmp/my_au_nas"
+mkdir -p "$PRIV_DIR" 2>/dev/null && chown root:root "$PRIV_DIR" 2>/dev/null && chmod 755 "$PRIV_DIR" 2>/dev/null
 LOG_FILE="${PRIV_DIR}/oppo-root-guard.log"
 STATE_FILE="/data/local/tmp/oppo_battery_guard.json"
 POLICY_FILE="${PRIV_DIR}/oppo_battery_policy.json"
 PID_FILE="${PRIV_DIR}/oppo-root-guard.pid"
+trap ':' USR1
 
 POLICY_ENABLED=1
 MAX_CAP=60
@@ -100,9 +101,20 @@ reload_battery_policy() {
         v_tmp=$(sed -n 's/.*"max_temp_c"[[:space:]]*:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' "$POLICY_FILE" 2>/dev/null | head -n 1)
         [ -n "$v_min" ] && [ "$v_min" -ge 20 ] && [ "$v_min" -le 85 ] 2>/dev/null && MIN_CAP="$v_min"
         [ -n "$v_max" ] && [ "$v_max" -ge 30 ] && [ "$v_max" -le 100 ] 2>/dev/null && MAX_CAP="$v_max"
+        if [ "$((MIN_CAP + 5))" -gt "$MAX_CAP" ] 2>/dev/null; then
+            MAX_CAP=$((MIN_CAP + 5))
+            [ "$MAX_CAP" -gt 100 ] && MAX_CAP=100
+        fi
         if [ -n "$v_tmp" ]; then
-            t10=$(awk -v t="$v_tmp" 'BEGIN{printf "%d", t*10}' 2>/dev/null)
-            [ -n "$t10" ] && [ "$t10" -ge 350 ] && [ "$t10" -le 450 ] 2>/dev/null && MAX_TEMP="$t10"
+            t_int="${v_tmp%%.*}"
+            t_frac="0"
+            case "$v_tmp" in
+                *.*) t_frac="${v_tmp#*.}"; t_frac="${t_frac%"${t_frac#?}"}" ;;
+            esac
+            [ -z "$t_int" ] && t_int=41
+            [ -z "$t_frac" ] && t_frac=0
+            t10=$((t_int * 10 + t_frac))
+            [ -n "$t10" ] && [ "$t10" -ge 350 ] && [ "$t10" -le 480 ] 2>/dev/null && MAX_TEMP="$t10"
         fi
     fi
 }
@@ -193,9 +205,12 @@ detect_charge_node() {
         NOW_TS=$(date +%s)
         POL_BOOL="true"
         [ "$POLICY_ENABLED" = "0" ] && POL_BOOL="false"
-        MAX_TEMP_C=$(awk -v m="$MAX_TEMP" 'BEGIN{printf "%.1f", m/10}')
-        LIVE_TEMP_C=$(awk -v t="$TEMP" 'BEGIN{printf "%.1f", t/10}')
+        MAX_TEMP_C="$((MAX_TEMP / 10)).$((MAX_TEMP % 10))"
+        LIVE_TEMP_C="$((TEMP / 10)).$((TEMP % 10))"
 
+        # 防止 /data/local/tmp 符号链接劫持，拒绝写入 symlink 目标
+        [ -L "$STATE_FILE" ] && rm -f "$STATE_FILE"
+        rm -f "${STATE_FILE}.tmp"
         cat > "${STATE_FILE}.tmp" <<EOF
 {"capacity":${CAP},"temp_c":${LIVE_TEMP_C},"status":"${NEW_STATUS}","current_now":${CURR},"charging_enabled":${NEW_VAL},"policy_enabled":${POL_BOOL},"guard_action":"${ACTION}","reason":"${REASON}","min_cap":${MIN_CAP},"max_cap":${MAX_CAP},"max_temp_c":${MAX_TEMP_C},"updated_at":${NOW_TS}}
 EOF
@@ -205,6 +220,9 @@ EOF
         # 每轮顺带轻量巡检，若 NAS 守护或 :ble 蓝牙桥意外退出自动拉起
         ensure_nas_and_ble
 
-        sleep "$INTERVAL"
+        sleep "$INTERVAL" &
+        SLEEP_PID=$!
+        wait "$SLEEP_PID"
+        kill "$SLEEP_PID" 2>/dev/null || true
     done
 ) </dev/null >/dev/null 2>&1 &

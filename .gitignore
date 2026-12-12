@@ -42,6 +42,10 @@ local.properties
 *.aab
 release/
 
+# Local AI / MCP workspace caches
+.agents/
+.mcp-trash/
+
 # Python / OS artifacts
 __pycache__/
 *.pyc

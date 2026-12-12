@@ -40,7 +40,11 @@ data class HubClockConfig(
     val petScale: Float = 1.0f,
     val waterRemindEnabled: Boolean = true,
     val clockScale: Float = 1.0f,
-    val clockFontWeight: Int = 800
+    val clockFontWeight: Int = 800,
+    val aiChimeEnabled: Boolean = true,
+    val aiNightMuteEnabled: Boolean = true,
+    val petMode: String = "chibi",
+    val petSkin: String = "classic"
 )
 
 class HubClockStore(private val context: Context) {
@@ -64,6 +68,10 @@ class HubClockStore(private val context: Context) {
         val WATER_REMIND = booleanPreferencesKey("water_remind_30m")
         val CLOCK_SCALE = floatPreferencesKey("clock_scale")
         val FONT_WEIGHT = intPreferencesKey("clock_font_weight")
+        val AI_CHIME = booleanPreferencesKey("ai_chime_enabled")
+        val AI_NIGHT_MUTE = booleanPreferencesKey("ai_night_mute_enabled")
+        val PET_MODE = stringPreferencesKey("pet_mode")
+        val PET_SKIN = stringPreferencesKey("pet_skin")
     }
 
     val configFlow: Flow<HubClockConfig> = context.hubClockDataStore.data.map { p ->
@@ -98,7 +106,11 @@ class HubClockStore(private val context: Context) {
             petScale = (p[Keys.PET_SCALE] ?: 1.0f).coerceIn(0.6f, 1.5f),
             waterRemindEnabled = p[Keys.WATER_REMIND] ?: true,
             clockScale = (p[Keys.CLOCK_SCALE] ?: 1.0f).coerceIn(0.65f, 1.38f),
-            clockFontWeight = (p[Keys.FONT_WEIGHT] ?: 800).coerceIn(300, 900)
+            clockFontWeight = (p[Keys.FONT_WEIGHT] ?: 800).coerceIn(300, 900),
+            aiChimeEnabled = p[Keys.AI_CHIME] ?: true,
+            aiNightMuteEnabled = p[Keys.AI_NIGHT_MUTE] ?: true,
+            petMode = p[Keys.PET_MODE] ?: "chibi",
+            petSkin = p[Keys.PET_SKIN] ?: "classic"
         )
     }
 
@@ -123,6 +135,10 @@ class HubClockStore(private val context: Context) {
             p[Keys.WATER_REMIND] = cfg.waterRemindEnabled
             p[Keys.CLOCK_SCALE] = cfg.clockScale
             p[Keys.FONT_WEIGHT] = cfg.clockFontWeight
+            p[Keys.AI_CHIME] = cfg.aiChimeEnabled
+            p[Keys.AI_NIGHT_MUTE] = cfg.aiNightMuteEnabled
+            p[Keys.PET_MODE] = cfg.petMode
+            p[Keys.PET_SKIN] = cfg.petSkin
         }
     }
 

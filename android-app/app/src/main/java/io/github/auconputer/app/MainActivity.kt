@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
                             selectedTab = 0
                         }
                         EditionRuntime.RenderHubClockScreen(
+                            config = config,
                             onOpenDashboard = {
                                 hubClockMode = false
                                 selectedTab = 0

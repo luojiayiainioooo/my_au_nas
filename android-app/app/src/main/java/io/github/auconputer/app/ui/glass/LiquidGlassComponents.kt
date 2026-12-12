@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -403,7 +406,7 @@ data class DockTabItem(
 )
 
 /**
- * 仿 iOS 悬浮液态玻璃胶囊底部导航栏
+ * iOS 26 悬浮液态玻璃胶囊底部导航栏（深/浅双模自适应 + 镜面高光描边 + Apple 玻璃选中胶囊）
  */
 @Composable
 fun LiquidGlassDock(
@@ -412,23 +415,29 @@ fun LiquidGlassDock(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isLight = LiquidPalette.IsLightTheme
     val dockShape = RoundedCornerShape(32.dp)
+    val dockBg = if (isLight) {
+        Brush.verticalGradient(listOf(Color(0xE8FFFFFF), Color(0xD8F2F2F7)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xD91C1C1E), Color(0xEA121215)))
+    }
+    val dockBorder = if (isLight) {
+        Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0x28000000), Color(0x99FFFFFF)))
+    } else {
+        Brush.linearGradient(listOf(Color(0x66FFFFFF), LiquidPalette.FireflyTeal.copy(alpha = 0.28f), Color(0x22FFFFFF)))
+    }
     Box(
         modifier = modifier
-            .shadow(22.dp, dockShape, ambientColor = Color(0x99000000), spotColor = Color(0xAA000000))
+            .shadow(
+                elevation = if (isLight) 16.dp else 24.dp,
+                shape = dockShape,
+                ambientColor = Color(0x66000000),
+                spotColor = Color(0x88000000)
+            )
             .clip(dockShape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0x3815233D), Color(0xCC0A1324))
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color(0x70FFFFFF), Color(0x302DD4BF), Color(0x22FFFFFF))
-                ),
-                shape = dockShape
-            )
+            .background(dockBg)
+            .border(width = 0.85.dp, brush = dockBorder, shape = dockShape)
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Row(
@@ -438,21 +447,22 @@ fun LiquidGlassDock(
             items.forEachIndexed { idx, item ->
                 val selected = idx == selectedIndex
                 val pillShape = RoundedCornerShape(24.dp)
+                val pillFill = if (selected) {
+                    if (isLight) LiquidPalette.FireflyTeal.copy(alpha = 0.14f)
+                    else Color(0x24FFFFFF)
+                } else {
+                    Color.Transparent
+                }
                 Box(
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(
-                            if (selected) {
-                                Brush.linearGradient(
-                                    listOf(Color(0x442DD4BF), Color(0x3038BDF8))
-                                )
-                            } else {
-                                Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-                            }
-                        )
+                        .background(pillFill)
                         .then(
-                            if (selected) Modifier.border(0.8.dp, Color(0x55FFFFFF), pillShape)
-                            else Modifier
+                            if (selected) Modifier.border(
+                                0.75.dp,
+                                if (isLight) LiquidPalette.FireflyTeal.copy(alpha = 0.28f) else Color(0x4DFFFFFF),
+                                pillShape
+                            ) else Modifier
                         )
                         .clickable { onSelect(idx) }
                         .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -470,13 +480,220 @@ fun LiquidGlassDock(
                         )
                         Text(
                             text = item.title,
-                            color = if (selected) Color.White else LiquidPalette.TextSecondary,
+                            color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
                             fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * iOS 18 / 26 Inset Grouped 液态玻璃分组容器
+ */
+@Composable
+fun IosGroupedSection(
+    title: String? = null,
+    footer: String? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val isLight = LiquidPalette.IsLightTheme
+    val cardShape = RoundedCornerShape(20.dp)
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                color = LiquidPalette.TextMuted,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(LiquidPalette.GroupedSurface)
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        if (isLight) listOf(Color(0xFFFFFFFF), Color(0x18000000))
+                        else listOf(Color(0x38FFFFFF), Color(0x0DFFFFFF))
+                    ),
+                    shape = cardShape
+                ),
+            content = content
+        )
+        if (!footer.isNullOrBlank()) {
+            Text(
+                text = footer,
+                color = LiquidPalette.TextMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(start = 16.dp, top = 6.dp)
+            )
+        }
+    }
+}
+
+/**
+ * iOS 标准 0.5dp 发丝分割线
+ */
+@Composable
+fun IosHairlineDivider(startIndent: Dp = 16.dp) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = startIndent)
+            .height(0.5.dp)
+            .background(LiquidPalette.Separator)
+    )
+}
+
+/**
+ * iOS 18 / 26 分组行项（支持彩色圆角方标 + 标题/副标题 + 右侧控件）
+ */
+@Composable
+fun IosGroupedRow(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color = LiquidPalette.FireflyTeal,
+    showDivider: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(iconTint),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = LiquidPalette.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            if (trailing != null) {
+                Spacer(Modifier.width(8.dp))
+                trailing()
+            }
+        }
+        if (showDivider) {
+            IosHairlineDivider(startIndent = if (icon != null) 58.dp else 16.dp)
+        }
+    }
+}
+
+/**
+ * 原生感 iOS 苹果绿开关（#34C759 / #30D158 + 弹簧滑块）
+ */
+@Composable
+fun IosSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
+) {
+    val thumbOffset by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+        ),
+        label = "iosSwitchThumb"
+    )
+    val trackColor = when {
+        checked -> LiquidPalette.SystemGreen
+        LiquidPalette.IsLightTheme -> Color(0x29787880)
+        else -> Color(0x52787880)
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 51.dp, height = 31.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (enabled) trackColor else trackColor.copy(alpha = 0.45f))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(27.dp)
+                .shadow(2.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White)
+        )
+    }
+}
+
+/**
+ * iOS 18 / 26 大标题顶部导航栏
+ */
+@Composable
+fun IosLargeHeader(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    trailing: @Composable (() -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = LiquidPalette.TextPrimary,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = LiquidPalette.TextSecondary,
+                    fontSize = 13.sp
+                )
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            trailing()
         }
     }
 }

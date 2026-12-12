@@ -62,6 +62,7 @@ import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.OpenListClient
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.SmartEndpointResolver
+import io.github.auconputer.app.ui.glass.IosSwitch
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -252,10 +253,9 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("电脑就绪后自动打开远控 App", color = LiquidPalette.TextPrimary, fontSize = 14.sp)
-                Switch(
+                IosSwitch(
                     checked = autoLaunch,
-                    onCheckedChange = { autoLaunch = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LiquidPalette.FireflyTeal)
+                    onCheckedChange = { autoLaunch = it }
                 )
             }
             Spacer(Modifier.height(10.dp))
