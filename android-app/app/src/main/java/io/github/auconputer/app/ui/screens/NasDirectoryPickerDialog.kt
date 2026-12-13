@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Folder
@@ -39,6 +41,8 @@ import io.github.auconputer.app.data.NasFileItem
 import io.github.auconputer.app.data.OpenListClient
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.SmartEndpointResolver
+import io.github.auconputer.app.ui.glass.AppleCardRadius
+import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 
@@ -91,7 +95,8 @@ fun NasDirectoryPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xF20F1B33),
+        shape = RoundedCornerShape(AppleCardRadius),
+        containerColor = LiquidPalette.DialogSurface,
         titleContentColor = LiquidPalette.TextPrimary,
         title = {
             Column {
@@ -155,7 +160,7 @@ fun NasDirectoryPickerDialog(
                         ) {
                             items(folders, key = { it.name }) { dir ->
                                 LiquidGlassCard(
-                                    cornerRadius = 12.dp,
+                                    cornerRadius = AppleInputRadius,
                                     contentPadding = 10.dp,
                                     modifier = Modifier.clickable {
                                         browsePath = if (browsePath == "/") "/${dir.name}" else "${browsePath.trimEnd('/')}/${dir.name}"
@@ -182,12 +187,12 @@ fun NasDirectoryPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(browsePath) }) {
+            TextButton(shape = CircleShape, onClick = { onConfirm(browsePath) }) {
                 Text(confirmText, color = LiquidPalette.FireflyTeal, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(shape = CircleShape, onClick = onDismiss) {
                 Text("取消", color = LiquidPalette.TextMuted)
             }
         }

@@ -3,7 +3,12 @@ package io.github.auconputer.app.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bedtime
@@ -32,11 +38,17 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,14 +68,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.auconputer.app.R
-import io.github.auconputer.app.data.AiAssistantEvent
 import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.RemoteBleState
 import io.github.auconputer.app.data.ResolvedEndpoint
@@ -73,14 +83,17 @@ import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.PowerActionService
+import io.github.auconputer.app.ui.glass.AppleButtonRadius
+import io.github.auconputer.app.ui.glass.AppleCardRadius
+import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
-import io.github.auconputer.app.ui.glass.IosGroupedSection
 import io.github.auconputer.app.ui.glass.IosHairlineDivider
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
-import io.github.auconputer.app.ui.glass.LiquidPillBadge
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
+import io.github.auconputer.app.ui.glass.appleTween
+import io.github.auconputer.app.ui.glass.iosPressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -100,6 +113,8 @@ private val CLIENT_LED_PRESETS = listOf(
     ClientLedPreset("绯红", Color(0xFFFB7185), Triple(255, 64, 96))
 )
 
+private val TnumStyle = TextStyle(fontFeatureSettings = "tnum")
+
 @Composable
 fun DashboardScreen(
     config: ServerConfig,
@@ -116,7 +131,6 @@ fun DashboardScreen(
     var status by remember { mutableStateOf<TerminalStatus?>(null) }
     var suiteStatus by remember { mutableStateOf<SuiteStatusResult?>(null) }
     var bleState by remember { mutableStateOf<RemoteBleState?>(null) }
-    var aiEvents by remember { mutableStateOf<List<AiAssistantEvent>>(emptyList()) }
     var bleBusy by remember { mutableStateOf(false) }
     var bleNotice by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -127,7 +141,7 @@ fun DashboardScreen(
 
     suspend fun refreshOnce() {
         if (!config.isConfigured) {
-            errorMsg = "尚未配置服务器 IP，请先前往「设置」填写"
+            errorMsg = "尚未配置服务器地址，请前往「设置」填写"
             return
         }
         if (errorMsg?.startsWith("尚未配置") == true) {
@@ -147,9 +161,6 @@ fun DashboardScreen(
             errorMsg = null
         }.onFailure {
             errorMsg = it.message ?: "连接终端超时"
-        }
-        hubClient.fetchAiEvents(ep.host, config.hubPort, config.hubToken).onSuccess {
-            aiEvents = it.events
         }
         hubClient.fetchSuiteStatus(ep.host, config.hubPort, config.hubToken).onSuccess {
             suiteStatus = it
@@ -199,19 +210,26 @@ fun DashboardScreen(
     if (showSleepConfirm) {
         AlertDialog(
             onDismissRequest = { showSleepConfirm = false },
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
             textContentColor = LiquidPalette.TextSecondary,
-            title = { Text("确认让「${config.pcName}」睡眠？", fontWeight = FontWeight.Bold) },
-            text = { Text("将通过 ${config.terminalName} 下发睡眠指令，并持续监测直到确认电脑网卡彻底下线。") },
+            title = { Text("确认让「${config.pcName}」睡眠？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text("将下发睡眠指令并监测直到电脑网卡离线。", fontSize = 14.sp) },
             confirmButton = {
-                TextButton(onClick = {
-                    showSleepConfirm = false
-                    PowerActionService.start(context, "sleep-wait")
-                }) { Text("确认睡眠", color = LiquidPalette.FireflyTeal, fontWeight = FontWeight.SemiBold) }
+                TextButton(
+                    shape = CircleShape,
+                    onClick = {
+                        showSleepConfirm = false
+                        PowerActionService.start(context, "sleep-wait")
+                    }
+                ) { Text("睡眠", color = LiquidPalette.FireflyTeal, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showSleepConfirm = false }) { Text("取消", color = LiquidPalette.TextMuted) }
+                TextButton(
+                    shape = CircleShape,
+                    onClick = { showSleepConfirm = false }
+                ) { Text("取消", color = LiquidPalette.TextMuted, fontSize = 14.sp) }
             }
         )
     }
@@ -219,33 +237,42 @@ fun DashboardScreen(
     if (showRenamePcDialog) {
         AlertDialog(
             onDismissRequest = { showRenamePcDialog = false },
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
-            title = { Text("修改电脑显示名称", fontWeight = FontWeight.Bold) },
+            title = { Text("修改电脑名称", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
                     value = editingPcName,
                     onValueChange = { editingPcName = it },
                     singleLine = true,
-                    placeholder = { Text("例如：我的游戏主机", color = LiquidPalette.TextMuted) },
+                    shape = RoundedCornerShape(AppleInputRadius),
+                    placeholder = { Text("例如：桌面主机", color = LiquidPalette.TextMuted, fontSize = 14.sp) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = LiquidPalette.TextPrimary,
                         unfocusedTextColor = LiquidPalette.TextPrimary,
-                        focusedBorderColor = LiquidPalette.FireflyTeal
+                        focusedBorderColor = LiquidPalette.FireflyTeal,
+                        unfocusedBorderColor = LiquidPalette.CardBorder
                     )
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val trimmed = editingPcName.trim()
-                    showRenamePcDialog = false
-                    if (trimmed.isNotBlank()) {
-                        onUpdatePcName(trimmed)
+                TextButton(
+                    shape = CircleShape,
+                    onClick = {
+                        val trimmed = editingPcName.trim()
+                        showRenamePcDialog = false
+                        if (trimmed.isNotBlank()) {
+                            onUpdatePcName(trimmed)
+                        }
                     }
-                }) { Text("保存", color = LiquidPalette.FireflyTeal, fontWeight = FontWeight.SemiBold) }
+                ) { Text("保存", color = LiquidPalette.FireflyTeal, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showRenamePcDialog = false }) { Text("取消", color = LiquidPalette.TextMuted) }
+                TextButton(
+                    shape = CircleShape,
+                    onClick = { showRenamePcDialog = false }
+                ) { Text("取消", color = LiquidPalette.TextMuted, fontSize = 14.sp) }
             }
         )
     }
@@ -254,32 +281,56 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp)
-            .padding(top = 14.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 16.dp)
+            .padding(top = 12.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 顶部流萤头像与路由状态抬头
+        // 顶部终端抬头与路由状态
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CustomBrandAvatar(size = 48.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                CustomBrandAvatar(size = 44.dp)
                 Column {
                     Text(
                         text = config.terminalName,
                         color = LiquidPalette.TextPrimary,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    val routeLabel = when (endpoint.routeType) {
-                        RouteType.LAN -> "局域网直连 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "已连接"}"
-                        RouteType.DIRECT_IPV6 -> "🔒 IPv6 TLS 直连 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "已连接"}"
-                        RouteType.TAILSCALE -> "Tailscale 加密 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "已连接"}"
-                        RouteType.NONE -> "未配置终端地址"
+                    val (routeIcon, routeLabel) = when (endpoint.routeType) {
+                        RouteType.LAN -> Icons.Rounded.Wifi to "局域网直连 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "在线"}"
+                        RouteType.DIRECT_IPV6 -> Icons.Rounded.Lock to "IPv6 TLS 直连 · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "在线"}"
+                        RouteType.TAILSCALE -> Icons.Rounded.VpnKey to "Tailscale · ${if (endpoint.latencyMs >= 0) "${endpoint.latencyMs}ms" else "在线"}"
+                        RouteType.NONE -> null to "未配置终端地址"
                     }
-                    Text(text = routeLabel, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (routeIcon != null) {
+                            Icon(
+                                imageVector = routeIcon,
+                                contentDescription = null,
+                                tint = LiquidPalette.TextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Text(
+                            text = routeLabel,
+                            color = LiquidPalette.TextSecondary,
+                            fontSize = 12.sp,
+                            style = TnumStyle
+                        )
+                    }
                 }
             }
             IconButton(onClick = { scope.launch { refreshOnce() } }) {
@@ -292,18 +343,17 @@ fun DashboardScreen(
         }
 
         if (!config.isConfigured) {
-            LiquidGlassCard(tintColor = Color(0x22FBBF24)) {
-                Text("欢迎使用 my au_conputer", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            LiquidGlassCard {
+                Text("未配置服务器", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "本应用为开源架构，首次使用请在「设置」页填入你的家庭终端 IP、控制令牌与网盘账号即可开始使用。",
+                    "前往「设置」填入家庭终端地址与控制令牌。",
                     color = LiquidPalette.TextSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
+                    fontSize = 14.sp
                 )
                 Spacer(Modifier.height(12.dp))
                 LiquidGlassButton(
-                    text = "前往配置连接",
+                    text = "前往设置",
                     icon = Icons.Rounded.Settings,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenSettings
@@ -311,124 +361,48 @@ fun DashboardScreen(
             }
         }
 
-        if (errorMsg != null && config.isConfigured) {
-            LiquidGlassCard(tintColor = Color(0x26FB7185), contentPadding = 14.dp) {
-                Text("⚠️ $errorMsg", color = Color(0xFFFDA4AF), fontSize = 13.sp)
-            }
-        }
-
-        // iOS 26 分组卡片：四大 AI 助手实时动态（Codex / Antigravity / Claude Code / dsh）
-        if (config.isConfigured) {
-            val pendingApproval = aiEvents.count { !it.acked && it.isApproval }
-            val unreadTotal = aiEvents.count { !it.acked }
-            IosGroupedSection(
-                title = "AI 助手动态" + when {
-                    pendingApproval > 0 -> " · $pendingApproval 项待审批"
-                    unreadTotal > 0 -> " · $unreadTotal 条未读"
-                    else -> " · 全部已处理"
-                }
-            ) {
-                if (aiEvents.isEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "暂无新动态（Codex / Antigravity / Claude Code / dsh）",
-                            color = LiquidPalette.TextMuted,
-                            fontSize = 13.sp
-                        )
-                    }
-                } else {
-                    val visible = aiEvents.take(4)
-                    visible.forEachIndexed { idx, ev ->
-                        val statusColor = when {
-                            ev.acked -> LiquidPalette.TextMuted
-                            ev.isApproval -> LiquidPalette.SystemRed
-                            else -> LiquidPalette.SystemGreen
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(statusColor)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${ev.sourceLabel} · ${ev.title}",
-                                    color = if (ev.acked) LiquidPalette.TextSecondary else LiquidPalette.TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (ev.acked) FontWeight.Normal else FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                                if (ev.summary.isNotBlank()) {
-                                    Text(
-                                        text = ev.summary,
-                                        color = LiquidPalette.TextMuted,
-                                        fontSize = 12.sp,
-                                        maxLines = 2
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            if (!ev.acked) {
-                                Text(
-                                    text = "已处理",
-                                    color = LiquidPalette.FireflyTeal,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(LiquidPalette.FireflyTeal.copy(alpha = 0.14f))
-                                        .clickable {
-                                            aiEvents = aiEvents.map { if (it.id == ev.id) it.copy(acked = true) else it }
-                                            scope.launch {
-                                                hubClient.ackAiEvent(endpoint.host, config.hubPort, config.hubToken, id = ev.id)
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            } else {
-                                Text(
-                                    text = "删除",
-                                    color = LiquidPalette.TextMuted,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier
-                                        .clickable {
-                                            aiEvents = aiEvents.filterNot { it.id == ev.id }
-                                            scope.launch {
-                                                hubClient.deleteAiEvent(endpoint.host, config.hubPort, config.hubToken, id = ev.id)
-                                            }
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        if (idx < visible.lastIndex) {
-                            IosHairlineDivider(startIndent = 38.dp)
-                        }
-                    }
+        AnimatedVisibility(
+            visible = errorMsg != null && config.isConfigured,
+            enter = expandVertically(appleTween()) + fadeIn(appleTween()),
+            exit = shrinkVertically(appleTween()) + fadeOut(appleTween())
+        ) {
+            LiquidGlassCard(contentPadding = 14.dp) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = LiquidPalette.SystemRed,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = errorMsg.orEmpty(),
+                        color = LiquidPalette.SystemRed,
+                        fontSize = 14.sp
+                    )
                 }
             }
         }
 
-        // 主控大卡：Windows 电脑在线状态 + 一键闭环唤醒/睡眠
+        // 主控卡：Windows 电脑状态与唤醒/睡眠
         val pcState = status?.pcState ?: "OFFLINE"
         val pcLabel = config.pcName.ifBlank { "Windows 电脑" }
-        val (dotColor, stateTitle) = when (pcState) {
-            "ONLINE" -> LiquidPalette.FireflyEmerald to "$pcLabel 已就绪"
-            "BOOTING" -> LiquidPalette.FireflyGold to "$pcLabel 引导中..."
-            else -> Color(0xFF64748B) to "$pcLabel 睡眠 / 离线"
+        val targetDotColor = when (pcState) {
+            "ONLINE" -> LiquidPalette.SystemGreen
+            "BOOTING" -> LiquidPalette.SystemOrange
+            else -> LiquidPalette.TextMuted
+        }
+        val dotColor by animateColorAsState(
+            targetValue = targetDotColor,
+            animationSpec = appleTween(),
+            label = "pcDotColor"
+        )
+        val stateTitle = when (pcState) {
+            "ONLINE" -> "$pcLabel 已就绪"
+            "BOOTING" -> "$pcLabel 启动中"
+            else -> "$pcLabel 离线"
         }
 
         LiquidGlassCard {
@@ -444,20 +418,20 @@ fun DashboardScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(13.dp)
+                            .size(10.dp)
                             .clip(CircleShape)
                             .background(dotColor)
                     )
                     Column {
-                        Text(stateTitle, color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(stateTitle, color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         val meta = status?.let {
                             if (it.pingOk) {
-                                it.pingMs?.let { m -> "已在线 · 局域网延迟 ${m.toInt()} ms" } ?: "已在线 · 远程就绪"
+                                it.pingMs?.let { m -> "延迟 ${m.toInt()} ms" } ?: "在线"
                             } else {
-                                "当前已睡眠 / 离线"
+                                "等待唤醒"
                             }
-                        } ?: "等待同步状态..."
-                        Text(meta, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                        } ?: "等待同步"
+                        Text(meta, color = LiquidPalette.TextSecondary, fontSize = 12.sp, style = TnumStyle)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -468,57 +442,54 @@ fun DashboardScreen(
                         },
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "修改电脑名称", tint = LiquidPalette.TextSecondary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Edit, contentDescription = "修改名称", tint = LiquidPalette.TextSecondary, modifier = Modifier.size(18.dp))
                     }
-                    Icon(Icons.Rounded.Computer, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Rounded.Computer, contentDescription = null, tint = LiquidPalette.TextSecondary, modifier = Modifier.size(22.dp))
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LiquidGlassButton(
-                    text = "唤醒电脑",
+                    text = "唤醒",
                     icon = Icons.Rounded.Bolt,
-                    accentStart = Color(0xFF0EA5E9),
-                    accentEnd = LiquidPalette.FireflyTeal,
+                    accentStart = LiquidPalette.FireflyTeal,
                     enabled = !livePower.running && config.isConfigured,
                     modifier = Modifier.weight(1f),
                     onClick = { PowerActionService.start(context, "wake-wait") }
                 )
                 LiquidGlassButton(
-                    text = "睡眠电脑",
+                    text = "睡眠",
                     icon = Icons.Rounded.Bedtime,
-                    accentStart = Color(0xFF475569),
-                    accentEnd = Color(0xFF334155),
+                    accentStart = LiquidPalette.SecondarySurface,
                     enabled = !livePower.running && config.isConfigured,
                     modifier = Modifier.weight(1f),
                     onClick = { showSleepConfirm = true }
                 )
             }
 
-            // 实况三段式唤醒/休眠进度条
-            if (livePower.running || livePower.title.isNotBlank()) {
-                Spacer(Modifier.height(14.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                        .background(Color(0x36000000))
-                        .border(0.8.dp, Color(0x28FFFFFF), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                        .padding(12.dp)
-                ) {
+            AnimatedVisibility(
+                visible = livePower.running || livePower.title.isNotBlank(),
+                enter = expandVertically(appleTween()) + fadeIn(appleTween()),
+                exit = shrinkVertically(appleTween()) + fadeOut(appleTween())
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(14.dp))
+                    IosHairlineDivider(startIndent = 0.dp)
+                    Spacer(Modifier.height(12.dp))
                     Text(livePower.title, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(3.dp))
-                    Text(livePower.detail, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
-                    Spacer(Modifier.height(9.dp))
+                    if (livePower.detail.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(livePower.detail, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
                     LiquidProgressBar(
                         progress = livePower.progress,
-                        startColor = if (livePower.finishedSuccess == false) LiquidPalette.DangerCoral else LiquidPalette.SkyCyan,
-                        endColor = if (livePower.finishedSuccess == false) LiquidPalette.DangerCoral else LiquidPalette.FireflyTeal
+                        startColor = if (livePower.finishedSuccess == false) LiquidPalette.SystemRed else LiquidPalette.FireflyTeal
                     )
                 }
             }
@@ -530,105 +501,110 @@ fun DashboardScreen(
                         val info = pm.getApplicationInfo(config.autoLaunchPkg, 0)
                         pm.getApplicationLabel(info).toString()
                     }.getOrElse {
-                        if (config.autoLaunchPkg.contains("uuremote")) "网易 UU 远程" else config.autoLaunchPkg
+                        if (config.autoLaunchPkg.contains("uuremote")) "UU 远程" else config.autoLaunchPkg
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 LiquidGlassButton(
-                    text = "立即打开远控 App ($remoteAppLabel)",
+                    text = "打开 $remoteAppLabel",
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                    accentStart = Color(0x3338BDF8),
-                    accentEnd = Color(0x332DD4BF),
+                    accentStart = LiquidPalette.SecondarySurface,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { PowerActionService.launchRemoteApp(context, config.autoLaunchPkg) }
                 )
             }
         }
 
-        // 双小卡：手机服务器电池停充保护 + 轻 NAS 存储空间
+        // 双小卡：终端电池 + 轻 NAS 容量
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             val bat = status?.battery
-            LiquidGlassCard(modifier = Modifier.weight(1f), contentPadding = 15.dp) {
+            LiquidGlassCard(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = LiquidPalette.FireflyGold, modifier = Modifier.size(18.dp))
-                    Text("终端电池", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = LiquidPalette.SystemGreen, modifier = Modifier.size(16.dp))
+                    Text("终端电池", color = LiquidPalette.TextSecondary, fontSize = 14.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = if (bat != null && bat.capacity > 0) "${bat.capacity}%" else "--%",
                     color = LiquidPalette.TextPrimary,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TnumStyle
                 )
-                Spacer(Modifier.height(4.dp))
-                val guardTxt = when (bat?.guardAction) {
-                    "paused_limit" -> "🛡️ 停充保护 ${bat.minCap}-${bat.maxCap}%"
-                    "paused_overheat" -> "🔥 高温断充保护"
-                    "charging" -> "⚡ 补电中 ${bat.minCap}-${bat.maxCap}%"
-                    else -> bat?.status ?: "监测中"
+                Spacer(Modifier.height(6.dp))
+                val (guardIcon, guardColor, guardTxt) = when (bat?.guardAction) {
+                    "paused_limit" -> Triple(Icons.Rounded.Shield, LiquidPalette.SystemGreen, "停充 ${bat.minCap}-${bat.maxCap}%")
+                    "paused_overheat" -> Triple(Icons.Rounded.Thermostat, LiquidPalette.SystemRed, "高温断充")
+                    "charging" -> Triple(Icons.Rounded.Bolt, LiquidPalette.SystemOrange, "补电 ${bat.minCap}-${bat.maxCap}%")
+                    else -> Triple(Icons.Rounded.Shield, LiquidPalette.TextSecondary, bat?.status ?: "监测中")
                 }
-                Text(guardTxt, color = LiquidPalette.FireflyTeal, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                Text("${bat?.tempC ?: "--"}°C · 电流 ${bat?.currentNow ?: 0}", color = LiquidPalette.TextMuted, fontSize = 11.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(guardIcon, contentDescription = null, tint = guardColor, modifier = Modifier.size(13.dp))
+                    Text(guardTxt, color = guardColor, fontSize = 12.sp, fontWeight = FontWeight.Medium, style = TnumStyle)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${bat?.tempC ?: "--"}°C · ${bat?.currentNow ?: 0} mA",
+                    color = LiquidPalette.TextMuted,
+                    fontSize = 12.sp,
+                    style = TnumStyle
+                )
             }
 
             val st = status?.storage
-            LiquidGlassCard(modifier = Modifier.weight(1f), contentPadding = 15.dp) {
+            LiquidGlassCard(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.Storage, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp))
-                    Text("轻 NAS 容量", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    Icon(Icons.Rounded.Storage, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(16.dp))
+                    Text("可用存储", color = LiquidPalette.TextSecondary, fontSize = 14.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = if (st != null && st.totalGb > 0) "${st.freeGb} GB" else "-- GB",
                     color = LiquidPalette.TextPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TnumStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 LiquidProgressBar(progress = ((st?.percent ?: 0.0) / 100.0).toFloat())
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = "已用 ${st?.usedGb ?: 0} / ${st?.totalGb ?: 0} GB",
                     color = LiquidPalette.TextMuted,
-                    fontSize = 11.sp
+                    fontSize = 12.sp,
+                    style = TnumStyle
                 )
             }
         }
 
-        // 家庭灯光控制卡（通过服务端 OPPO 蓝牙桥接中继，客户端零蓝牙权限，外网 Tailscale 亦可控）
+        // 家庭灯光控制卡
         val ble = bleState
-        LiquidGlassCard(contentPadding = 15.dp) {
+        LiquidGlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(19.dp))
-                    Text("家庭灯光控制", color = LiquidPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    LiquidPillBadge(
-                        tint = if (ble?.running == true) Color(0x2210B981) else Color(0x22FB7185),
-                        borderTint = if (ble?.running == true) Color(0x552DD4BF) else Color(0x55FB7185)
-                    ) {
-                        Text(
-                            text = if (ble?.running == true) "服务端中继在线" else "桥接未启动",
-                            color = if (ble?.running == true) Color(0xFF86EFAC) else Color(0xFFFDA4AF),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
+                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp))
+                    Text("家庭灯光", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Box(
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LiquidPalette.SkyCyan.copy(alpha = 0.2f))
-                        .clickable(enabled = !bleBusy && endpoint.host.isNotBlank()) {
+                        .clip(CircleShape)
+                        .background(LiquidPalette.SecondarySurface)
+                        .iosPressScale(pressedScale = 0.97f, enabled = !bleBusy && endpoint.host.isNotBlank()) {
                             scope.launch {
                                 bleBusy = true
-                                bleNotice = "正在让服务端扫描附近蓝牙设备..."
+                                bleNotice = "正在扫描附近蓝牙设备..."
                                 val r = hubClient.scanBleDevices(endpoint.host, config.hubPort, config.hubToken, 3500L)
                                 r.onSuccess {
                                     delay(2200)
@@ -645,50 +621,68 @@ fun DashboardScreen(
                                 bleBusy = false
                             }
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = if (ble?.scanning == true) "扫描中..." else "扫设备",
-                            color = LiquidPalette.TextPrimary,
-                            fontSize = 11.sp
-                        )
-                    }
+                    Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = if (ble?.scanning == true) "扫描中" else "扫描",
+                        color = LiquidPalette.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
 
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = when {
-                    ble == null -> "正在探测服务端蓝牙中继..."
-                    !ble.running -> ble.error.ifBlank { "服务端 :5248 蓝牙桥接未启动，请先在服务端 Hub App 开启" }
-                    ble.boundName.isNotBlank() -> "服务端已绑定：${ble.boundName} (${ble.boundAddress})"
-                    else -> "服务端将自动匹配附近 ELK / BLEDOM / 宝莲灯"
-                },
-                color = if (ble?.running == false) LiquidPalette.DangerCoral else LiquidPalette.TextSecondary,
-                fontSize = 12.sp
-            )
-            val feedbackText = bleNotice.ifBlank { ble?.lastResult.orEmpty() }
-            if (feedbackText.isNotBlank() && ble?.running == true) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (ble?.running == true) LiquidPalette.SystemGreen else LiquidPalette.SystemRed)
+                )
                 Text(
-                    text = feedbackText,
-                    color = LiquidPalette.FireflyTeal,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 3.dp)
+                    text = when {
+                        ble == null -> "探测蓝牙中继..."
+                        !ble.running -> ble.error.ifBlank { "中继未启动" }
+                        ble.boundName.isNotBlank() -> "${ble.boundName} · ${ble.boundAddress}"
+                        else -> "自动匹配附近灯带"
+                    },
+                    color = if (ble?.running == false) LiquidPalette.SystemRed else LiquidPalette.TextSecondary,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            val feedbackText = bleNotice.ifBlank { ble?.lastResult.orEmpty() }
+            AnimatedVisibility(
+                visible = feedbackText.isNotBlank() && ble?.running == true,
+                enter = expandVertically(appleTween()) + fadeIn(appleTween()),
+                exit = shrinkVertically(appleTween()) + fadeOut(appleTween())
+            ) {
+                Text(
+                    text = feedbackText,
+                    color = LiquidPalette.FireflyTeal,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LiquidGlassButton(
                     text = "开灯",
                     icon = Icons.Rounded.Lightbulb,
-                    accentStart = LiquidPalette.FireflyGold,
-                    accentEnd = LiquidPalette.FireflyTeal,
+                    accentStart = LiquidPalette.FireflyTeal,
                     enabled = !bleBusy && ble?.running == true,
                     modifier = Modifier.weight(1f),
                     onClick = { sendRemoteLight(power = true) }
@@ -696,225 +690,256 @@ fun DashboardScreen(
                 LiquidGlassButton(
                     text = "关灯",
                     icon = Icons.Rounded.PowerSettingsNew,
-                    accentStart = Color(0xFF475569),
-                    accentEnd = Color(0xFF1E293B),
+                    accentStart = LiquidPalette.SecondarySurface,
                     enabled = !bleBusy && ble?.running == true,
                     modifier = Modifier.weight(1f),
                     onClick = { sendRemoteLight(power = false) }
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 CLIENT_LED_PRESETS.forEach { preset ->
+                    val enabled = !bleBusy && ble?.running == true
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !bleBusy && ble?.running == true) {
+                            .clip(RoundedCornerShape(AppleInputRadius))
+                            .iosPressScale(pressedScale = 0.97f, enabled = enabled) {
                                 sendRemoteLight(power = true, rgb = preset.rgb)
                             }
-                            .padding(horizontal = 3.dp, vertical = 4.dp)
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(preset.swatch)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.72f), CircleShape)
+                                .border(0.5.dp, LiquidPalette.CardBorder, CircleShape)
                         )
-                        Spacer(Modifier.height(3.dp))
-                        Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 10.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(25 to "25%", 60 to "60%", 100 to "100%").forEach { (bri, label) ->
+                    val enabled = !bleBusy && ble?.running == true
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(Color.White.copy(alpha = 0.09f))
-                            .clickable(enabled = !bleBusy && ble?.running == true) {
+                            .clip(CircleShape)
+                            .background(LiquidPalette.SecondarySurface)
+                            .iosPressScale(pressedScale = 0.97f, enabled = enabled) {
                                 sendRemoteLight(power = true, brightness = bri)
                             }
-                            .padding(vertical = 7.dp),
+                            .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("亮度 $label", color = LiquidPalette.TextPrimary, fontSize = 11.sp)
+                        Text(label, color = LiquidPalette.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, style = TnumStyle)
                     }
                 }
+                val enabledBreath = !bleBusy && ble?.running == true
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(LiquidPalette.SoftViolet.copy(alpha = 0.24f))
-                        .clickable(enabled = !bleBusy && ble?.running == true) {
+                        .clip(CircleShape)
+                        .background(LiquidPalette.SecondarySurface)
+                        .iosPressScale(pressedScale = 0.97f, enabled = enabledBreath) {
                             sendRemoteLight(power = true, modeCode = 0x8B)
                         }
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("流萤呼吸", color = LiquidPalette.TextPrimary, fontSize = 11.sp)
+                    Text("呼吸", color = LiquidPalette.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
             val discovered = ble?.discovered.orEmpty()
-            if (discovered.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text("服务端附近蓝牙设备（点击远程切换绑定）", color = LiquidPalette.TextMuted, fontSize = 11.sp)
-                Spacer(Modifier.height(5.dp))
-                discovered.take(5).forEach { dev ->
-                    val selected = dev.address == ble?.boundAddress
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) LiquidPalette.FireflyTeal.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
-                            .clickable(enabled = !bleBusy && endpoint.host.isNotBlank()) {
-                                scope.launch {
-                                    bleBusy = true
-                                    hubClient.bindBleDevice(endpoint.host, config.hubPort, config.hubToken, dev.address, dev.name)
-                                        .onSuccess {
-                                            bleNotice = "已远程绑定：${dev.name}"
-                                            hubClient.fetchBleState(endpoint.host, config.hubPort, config.hubToken).onSuccess { bleState = it }
-                                        }
-                                        .onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "绑定失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                    bleBusy = false
+            AnimatedVisibility(
+                visible = discovered.isNotEmpty(),
+                enter = expandVertically(appleTween()) + fadeIn(appleTween()),
+                exit = shrinkVertically(appleTween()) + fadeOut(appleTween())
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(12.dp))
+                    IosHairlineDivider(startIndent = 0.dp)
+                    Spacer(Modifier.height(8.dp))
+                    discovered.take(5).forEachIndexed { idx, dev ->
+                        val selected = dev.address == ble?.boundAddress
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AppleInputRadius))
+                                .background(if (selected) LiquidPalette.FireflyTeal.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable(enabled = !bleBusy && endpoint.host.isNotBlank()) {
+                                    scope.launch {
+                                        bleBusy = true
+                                        hubClient.bindBleDevice(endpoint.host, config.hubPort, config.hubToken, dev.address, dev.name)
+                                            .onSuccess {
+                                                bleNotice = "已绑定 ${dev.name}"
+                                                hubClient.fetchBleState(endpoint.host, config.hubPort, config.hubToken).onSuccess { bleState = it }
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "绑定失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                        bleBusy = false
+                                    }
                                 }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = dev.name,
+                                    color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(dev.address, color = LiquidPalette.TextMuted, fontSize = 12.sp, style = TnumStyle)
                             }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (dev.isLedLikely) "★ ${dev.name}" else dev.name,
-                                color = LiquidPalette.TextPrimary,
+                                text = if (selected) "已绑定" else "${dev.rssi} dBm",
+                                color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
                                 fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                style = TnumStyle
                             )
-                            Text(dev.address, color = LiquidPalette.TextMuted, fontSize = 10.sp)
                         }
-                        Text(
-                            text = if (selected) "已绑定" else "${dev.rssi} dBm",
-                            color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
-                            fontSize = 11.sp
-                        )
+                        if (idx < minOf(discovered.size, 5) - 1) {
+                            IosHairlineDivider(startIndent = 8.dp)
+                        }
                     }
                 }
             }
         }
 
-        // 手机服务器后台服务健康状态卡
+        // 终端服务状态卡
         val svcs = status?.services
-        LiquidGlassCard(contentPadding = 15.dp) {
+        LiquidGlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(19.dp))
-                    Text("手机服务器微内核状态", color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp))
+                    Text("终端服务", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(onClick = onOpenFiles) {
-                    Text("进入网盘 →", color = LiquidPalette.FireflyTeal, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .iosPressScale(pressedScale = 0.97f, onClick = onOpenFiles)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("网盘", color = LiquidPalette.FireflyTeal, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = LiquidPalette.FireflyTeal,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ServiceStatusItem("WoL :8022", svcs?.wolSshd8022 == true, Modifier.weight(1f))
+                ServiceStatusItem("SFTP :8023", svcs?.sftpSshd8023 == true, Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ServicePill("WoL :8022", svcs?.wolSshd8022 == true, Modifier.weight(1f))
-                ServicePill("SFTP :8023", svcs?.sftpSshd8023 == true, Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ServicePill("OpenList :5244", svcs?.openlist5244 == true, Modifier.weight(1f))
-                ServicePill("Hub :5245", svcs?.homeHub5245 == true, Modifier.weight(1f))
+                ServiceStatusItem("OpenList :5244", svcs?.openlist5244 == true, Modifier.weight(1f))
+                ServiceStatusItem("Hub :5245", svcs?.homeHub5245 == true, Modifier.weight(1f))
             }
         }
 
-        // 家庭全能微服生态快捷卡（AdGuard 去广告 / Navidrome 无损音乐 / Memos 笔记 / Syncthing 同步）
+        // 微服生态卡
         val suite = suiteStatus
         if (suite != null && suite.items.isNotEmpty()) {
-            LiquidGlassCard(contentPadding = 15.dp) {
+            LiquidGlassCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("家庭全能服务生态", color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("微服套件", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "Rust 托管 · ${suite.totalRssMb.toInt()} MB",
-                        color = LiquidPalette.FireflyTeal,
-                        fontSize = 11.sp
+                        text = "${suite.totalRssMb.toInt()} MB",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp,
+                        style = TnumStyle
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    suite.items.forEach { item ->
-                        val canOpen = item.webPort > 0 && endpoint.host.isNotBlank()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(
-                                    1.dp,
-                                    if (item.running) Color(0x442DD4BF) else Color(0x28FFFFFF),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable(enabled = canOpen) {
-                                    runCatching {
-                                        val url = "http://${endpoint.host}:${item.webPort}"
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }.onFailure {
-                                        Toast.makeText(context, "打开失败：${it.message}", Toast.LENGTH_SHORT).show()
-                                    }
+                Spacer(Modifier.height(8.dp))
+                suite.items.forEachIndexed { idx, item ->
+                    val canOpen = item.webPort > 0 && endpoint.host.isNotBlank()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AppleInputRadius))
+                            .clickable(enabled = canOpen) {
+                                runCatching {
+                                    val url = "http://${endpoint.host}:${item.webPort}"
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }.onFailure {
+                                    Toast.makeText(context, "打开失败：${it.message}", Toast.LENGTH_SHORT).show()
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (item.running) LiquidPalette.FireflyEmerald else LiquidPalette.TextMuted)
-                                    )
-                                    Text(item.name, color = LiquidPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    Text(":${item.port}", color = LiquidPalette.TextMuted, fontSize = 11.sp)
-                                }
-                                Text(item.desc, color = LiquidPalette.TextSecondary, fontSize = 11.sp)
                             }
-                            if (canOpen) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "打开",
-                                    tint = if (item.running) LiquidPalette.FireflyTeal else LiquidPalette.TextMuted,
-                                    modifier = Modifier.size(16.dp)
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (item.running) LiquidPalette.SystemGreen else LiquidPalette.TextMuted)
                                 )
-                            } else {
+                                Text(item.name, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(":${item.port}", color = LiquidPalette.TextMuted, fontSize = 12.sp, style = TnumStyle)
+                            }
+                            if (item.desc.isNotBlank()) {
                                 Text(
-                                    if (item.running) "运行中" else "已停",
-                                    color = if (item.running) LiquidPalette.FireflyEmerald else LiquidPalette.TextMuted,
-                                    fontSize = 11.sp
+                                    text = item.desc,
+                                    color = LiquidPalette.TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(start = 15.dp, top = 2.dp)
                                 )
                             }
                         }
+                        if (canOpen) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "打开",
+                                tint = if (item.running) LiquidPalette.FireflyTeal else LiquidPalette.TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Text(
+                                text = if (item.running) "运行中" else "已停",
+                                color = if (item.running) LiquidPalette.SystemGreen else LiquidPalette.TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    if (idx < suite.items.lastIndex) {
+                        IosHairlineDivider(startIndent = 15.dp)
                     }
                 }
             }
@@ -923,17 +948,29 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun ServicePill(label: String, ok: Boolean, modifier: Modifier = Modifier) {
-    LiquidPillBadge(
-        modifier = modifier,
-        tint = if (ok) Color(0x2210B981) else Color(0x22FB7185),
-        borderTint = if (ok) Color(0x552DD4BF) else Color(0x55FB7185)
+private fun ServiceStatusItem(label: String, ok: Boolean, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(AppleButtonRadius))
+            .background(LiquidPalette.SecondarySurface)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (ok) LiquidPalette.SystemGreen else LiquidPalette.SystemRed)
+        )
         Text(
-            text = "${if (ok) "●" else "○"} $label",
-            color = if (ok) Color(0xFF86EFAC) else Color(0xFFFDA4AF),
+            text = label,
+            color = LiquidPalette.TextPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            style = TnumStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -37,8 +37,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.auconputer.app.data.OfficeDocumentCodec
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import kotlinx.coroutines.Dispatchers
@@ -115,11 +113,7 @@ fun PdfPreviewDialog(
         progress = 1f
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(Modifier.fillMaxSize().background(if (dark) DarkBg else PaperBg)) {
+    Box(Modifier.fillMaxSize().background(if (dark) DarkBg else PaperBg)) {
             Column(Modifier.fillMaxSize()) {
                 val renderer = holder.renderer
                 Box(Modifier.fillMaxWidth().weight(1f).statusBarsPadding()) {
@@ -178,7 +172,6 @@ fun PdfPreviewDialog(
                 }
             }
         }
-    }
 }
 
 @Composable

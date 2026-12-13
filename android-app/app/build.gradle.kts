@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.auconputer.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 35
-        versionName = "2.9.0"
+        versionCode = 36
+        versionName = "3.0.0"
     }
 
     flavorDimensions += "edition"

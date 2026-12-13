@@ -1,19 +1,30 @@
 package io.github.auconputer.app.ui.glass
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -33,38 +44,285 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.auconputer.app.R
 import io.github.auconputer.app.data.ThemeImageManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /**
- * 动态液态玻璃背景：
- * - 若用户从相册导入了自定义背景图，则铺满展示并叠加可调遮罩保证文字可读
- * - 否则随当前选择的预设皮肤渲染动态极光散景背景
+ * 苹果连续曲率同心大圆角体系（精准对齐 Redmi K80U 48dp 物理圆角）
+ */
+val AppleDockRadius = 32.dp
+val AppleDockSliderRadius = 26.dp
+val AppleCardRadius = 28.dp
+val AppleButtonRadius = 22.dp
+val AppleInputRadius = 20.dp
+
+/**
+ * Apple 强减速非线性缓动曲线与临界阻尼物理弹簧
+ */
+val AppleEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+fun <T> appleTween(durationMs: Int = 240): TweenSpec<T> =
+    tween(durationMillis = durationMs, easing = AppleEaseOut)
+
+fun <T> appleSpring(stiffness: Float = 420f, dampingRatio: Float = 0.86f): SpringSpec<T> =
+    spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+/**
+ * iOS Q 弹物理弹簧规范（舒展从容的苹果果冻阻尼，用于页面切换、弹窗入退场与可预测返回回弹）
+ */
+fun <T> iosBouncySpring(stiffness: Float = 195f, dampingRatio: Float = 0.76f): SpringSpec<T> =
+    spring(dampingRatio = dampingRatio, stiffness = stiffness)
+
+fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + (stop - start) * fraction
+
+/**
+ * 可预测返回手势实时微缩、顺手位移动画与圆角变换
+ */
+fun Modifier.predictiveBackGraphicsLayer(
+    progress: Float,
+    swipeEdge: Int,
+    maxCornerDp: Float = 28f,
+    minScale: Float = 0.91f,
+    maxShiftDp: Float = 44f
+): Modifier = graphicsLayer {
+    val p = progress.coerceIn(0f, 1f)
+    if (p > 0.001f) {
+        val scale = lerpFloat(1f, minScale, p)
+        val dir = if (swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+        scaleX = scale
+        scaleY = scale
+        translationX = dir * p * maxShiftDp.dp.toPx()
+        shape = RoundedCornerShape((p * maxCornerDp).dp)
+        clip = true
+    }
+}
+
+/**
+ * 统一承载网盘全屏预览弹窗的 iOS Q 弹入退场动画与原生可预测返回手势
+ */
+@Composable
+fun <T> AnimatedPreviewDialogHost(
+    targetState: T?,
+    onDismissRequest: () -> Unit,
+    decorFitsSystemWindows: Boolean = false,
+    content: @Composable (state: T, requestClose: () -> Unit) -> Unit
+) {
+    var cachedState by remember { mutableStateOf<T?>(null) }
+    val visibleState = remember { MutableTransitionState(false) }
+
+    LaunchedEffect(targetState) {
+        if (targetState != null) {
+            cachedState = targetState
+            visibleState.targetState = true
+        } else {
+            visibleState.targetState = false
+        }
+    }
+
+    LaunchedEffect(visibleState.currentState, visibleState.targetState, visibleState.isIdle, targetState) {
+        if (visibleState.isIdle && !visibleState.currentState && targetState == null) {
+            cachedState = null
+        }
+    }
+
+    val active = targetState ?: cachedState
+    if (active != null) {
+        val scope = rememberCoroutineScope()
+        val backProgress = remember { Animatable(0f) }
+        var swipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+
+        LaunchedEffect(active) {
+            backProgress.snapTo(0f)
+        }
+
+        val triggerClose: () -> Unit = {
+            visibleState.targetState = false
+            onDismissRequest()
+        }
+
+        Dialog(
+            onDismissRequest = triggerClose,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = decorFitsSystemWindows,
+                dismissOnBackPress = false
+            )
+        ) {
+            PredictiveBackHandler(enabled = visibleState.targetState) { progressFlow ->
+                try {
+                    progressFlow.collect { event ->
+                        swipeEdge = event.swipeEdge
+                        backProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                    }
+                    triggerClose()
+                } catch (e: CancellationException) {
+                    scope.launch {
+                        backProgress.animateTo(0f, animationSpec = iosBouncySpring())
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visibleState = visibleState,
+                enter = scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = iosBouncySpring()
+                ) + fadeIn(animationSpec = appleTween(240)),
+                exit = scaleOut(
+                    targetScale = 0.92f,
+                    animationSpec = iosBouncySpring()
+                ) + fadeOut(animationSpec = appleTween(200))
+            ) {
+                val dynamicCornerDp = (backProgress.value * 28f).coerceAtLeast(0f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .predictiveBackGraphicsLayer(
+                            progress = backProgress.value,
+                            swipeEdge = swipeEdge,
+                            maxCornerDp = 28f
+                        )
+                        .then(
+                            if (dynamicCornerDp > 0.5f) {
+                                Modifier.appleLiquidGlassOverlay(
+                                    cornerRadius = dynamicCornerDp.dp,
+                                    lightX = (0.25f + backProgress.value * 0.45f).coerceIn(0f, 1f),
+                                    intensity = 1.35f,
+                                    isDark = !LiquidPalette.IsLightTheme,
+                                    drawOverContent = true
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    content(active, triggerClose)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 苹果临界阻尼按压缩放反馈（0.97f，零廉价回弹）
+ */
+fun Modifier.iosPressScale(
+    pressedScale: Float = 0.97f,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null
+): Modifier = composed {
+    if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed && enabled) pressedScale else 1f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
+            label = "applePressScale"
+        )
+        this
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
+    } else {
+        var isTouching by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(
+            targetValue = if (isTouching && enabled) pressedScale else 1f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
+            label = "applePressTouchScale"
+        )
+        this
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .pointerInput(enabled) {
+                if (!enabled) {
+                    isTouching = false
+                    return@pointerInput
+                }
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        isTouching = event.changes.any { it.pressed }
+                    }
+                }
+            }
+    }
+}
+
+/**
+ * 画布背景：
+ * - 若用户导入了自定义背景图，则清晰展示并叠加柔和遮罩，让上层液态玻璃清晰透出壁纸色彩
+ * - 否则绘制 Apple 深空/冰川液态丝绸静态光影底图（非晃动光球、非廉价霓虹），经硬件 48.dp 高斯模糊融化成丝绸光学底色，
+ *   确保上层每张液态玻璃卡片与悬浮栏都能呈现真实通透折射与层次对比
  */
 @Composable
 fun AuroraMeshBackground(modifier: Modifier = Modifier) {
@@ -100,76 +358,161 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
         return
     }
 
-    val inf = rememberInfiniteTransition(label = "aurora")
-    val drift1 by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(14000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "d1"
-    )
-    val drift2 by inf.animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(18000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "d2"
-    )
+    val isLight = preset.isLight
+    val baseCanvasBrush = if (isLight) {
+        Brush.verticalGradient(listOf(Color(0xFFE3EAF4), Color(0xFFEDF2FA), Color(0xFFF5F8FD)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFF060911), Color(0xFF0B111F), Color(0xFF070A12)))
+    }
 
-    Canvas(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(preset.bgTop),
-                        Color(preset.bgMid),
-                        Color(preset.bgBottom)
-                    )
-                )
-            )
+            .background(baseCanvasBrush)
     ) {
-        val w = size.width
-        val h = size.height
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(preset.orb1), Color(preset.orb1).copy(alpha = 0f)),
-                center = Offset(w * (0.15f + 0.18f * drift1), h * (0.14f + 0.08f * drift2)),
-                radius = w * 0.72f
-            ),
-            radius = w * 0.72f,
-            center = Offset(w * (0.15f + 0.18f * drift1), h * (0.14f + 0.08f * drift2))
-        )
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(preset.orb2), Color(preset.orb2).copy(alpha = 0f)),
-                center = Offset(w * (0.85f - 0.15f * drift2), h * (0.36f + 0.10f * drift1)),
-                radius = w * 0.68f
-            ),
-            radius = w * 0.68f,
-            center = Offset(w * (0.85f - 0.15f * drift2), h * (0.36f + 0.10f * drift1))
-        )
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(preset.orb3), Color(preset.orb3).copy(alpha = 0f)),
-                center = Offset(w * (0.28f + 0.22f * drift2), h * (0.78f - 0.08f * drift1)),
-                radius = w * 0.62f
-            ),
-            radius = w * 0.62f,
-            center = Offset(w * (0.28f + 0.22f * drift2), h * (0.78f - 0.08f * drift1))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .blur(48.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 0f || h <= 0f) return@drawBehind
+                    if (isLight) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFFC5DAF4).copy(alpha = 0.78f), Color.Transparent),
+                                center = Offset(w * 0.18f, h * 0.16f),
+                                radius = w * 0.72f
+                            ),
+                            center = Offset(w * 0.18f, h * 0.16f),
+                            radius = w * 0.72f
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFFD7E2F2).copy(alpha = 0.72f), Color.Transparent),
+                                center = Offset(w * 0.86f, h * 0.44f),
+                                radius = w * 0.68f
+                            ),
+                            center = Offset(w * 0.86f, h * 0.44f),
+                            radius = w * 0.68f
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFFCBD8EA).copy(alpha = 0.62f), Color.Transparent),
+                                center = Offset(w * 0.34f, h * 0.84f),
+                                radius = w * 0.75f
+                            ),
+                            center = Offset(w * 0.34f, h * 0.84f),
+                            radius = w * 0.75f
+                        )
+                    } else {
+                        // 深海午夜蓝 / 冰川灰冷白微光静态漫射，克制深邃无廉价霓虹
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF1A3154).copy(alpha = 0.78f), Color.Transparent),
+                                center = Offset(w * 0.16f, h * 0.15f),
+                                radius = w * 0.76f
+                            ),
+                            center = Offset(w * 0.16f, h * 0.15f),
+                            radius = w * 0.76f
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF23395B).copy(alpha = 0.62f), Color.Transparent),
+                                center = Offset(w * 0.88f, h * 0.42f),
+                                radius = w * 0.70f
+                            ),
+                            center = Offset(w * 0.88f, h * 0.42f),
+                            radius = w * 0.70f
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF2B3B54).copy(alpha = 0.46f), Color.Transparent),
+                                center = Offset(w * 0.28f, h * 0.82f),
+                                radius = w * 0.74f
+                            ),
+                            center = Offset(w * 0.28f, h * 0.82f),
+                            radius = w * 0.74f
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF183044).copy(alpha = 0.36f), Color.Transparent),
+                                center = Offset(w * 0.76f, h * 0.12f),
+                                radius = w * 0.56f
+                            ),
+                            center = Offset(w * 0.76f, h * 0.12f),
+                            radius = w * 0.56f
+                        )
+                    }
+                }
         )
     }
 }
 
 /**
- * 可自定义的主页品牌头像/图标：优先展示用户导入的本地图片，否则显示默认应用图标
+ * 纯净 Apple iOS 26 液态玻璃修饰器：
+ * 高通透玻璃基底 + AGSL 光学折射/双极镜面高光/克制微色散/内凹暗影/顶部穹顶反光（不模糊前景文字）
+ */
+fun Modifier.liquidGlassSurface(
+    shape: Shape = RoundedCornerShape(AppleCardRadius),
+    isLight: Boolean = LiquidPalette.IsLightTheme,
+    baseAlpha: Float? = null,
+    tintColor: Color = Color.Transparent,
+    borderWidth: Dp = 0.75.dp,
+    rimAlphaScale: Float = 1f,
+    lightX: Float = 0.25f,
+    glassIntensity: Float = 1.05f
+): Modifier {
+    val opacityScale = LiquidPalette.GlassOpacityScale
+    val resolvedAlpha = baseAlpha ?: if (isLight) {
+        (0.56f * opacityScale).coerceIn(0.30f, 0.88f)
+    } else {
+        (0.42f * opacityScale).coerceIn(0.24f, 0.82f)
+    }
+    val baseColor = if (isLight) {
+        Color.White.copy(alpha = resolvedAlpha)
+    } else {
+        Color(0xFF161A22).copy(alpha = resolvedAlpha)
+    }
+    val sheenBrush = if (isLight) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.28f),
+                Color.White.copy(alpha = 0.06f),
+                Color.Transparent
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.06f),
+                Color.White.copy(alpha = 0.015f),
+                Color.Transparent
+            )
+        )
+    }
+    return this
+        .clip(shape)
+        .background(baseColor)
+        .background(sheenBrush)
+        .then(if (tintColor != Color.Transparent) Modifier.background(tintColor) else Modifier)
+        .then(
+            if (borderWidth > 0.dp) {
+                Modifier.appleLiquidGlassOverlay(
+                    shape = shape,
+                    lightX = lightX,
+                    intensity = (glassIntensity * rimAlphaScale).coerceIn(0.5f, 2.2f),
+                    isDark = !isLight
+                )
+            } else {
+                Modifier
+            }
+        )
+}
+
+/**
+ * 品牌头像/图标：优先展示用户导入的本地图片，否则显示默认应用图标
  */
 @Composable
 fun CustomBrandAvatar(
@@ -192,7 +535,7 @@ fun CustomBrandAvatar(
     val avatarMod = modifier
         .size(size)
         .clip(shape)
-        .border(1.5.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.75f), shape)
+        .border(0.5.dp, LiquidPalette.CardBorder, shape)
 
     val bmp = customIcon
     if (bmp != null) {
@@ -213,52 +556,28 @@ fun CustomBrandAvatar(
 }
 
 /**
- * 仿 iOS 26 Liquid Glass 多层镜面折射卡片
+ * Apple iOS 26 液态玻璃卡片容器（高通透玻璃基底 + AGSL 光学折射与双极高光边缘）
  */
 @Composable
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
+    cornerRadius: Dp = AppleCardRadius,
     tintColor: Color = Color.Transparent,
-    contentPadding: Dp = 18.dp,
+    contentPadding: Dp = 16.dp,
+    baseAlpha: Float? = null,
+    lightX: Float = 0.25f,
+    intensity: Float = 1.05f,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     Box(
-        modifier = modifier
-            .shadow(
-                elevation = 16.dp,
-                shape = shape,
-                ambientColor = Color(0x66000000),
-                spotColor = Color(0x88041222)
-            )
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        LiquidPalette.GlassFillTop,
-                        LiquidPalette.GlassFillMid,
-                        LiquidPalette.GlassFillBottom
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(900f, 1100f)
-                )
-            )
-            .background(tintColor)
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        LiquidPalette.GlassRimBright,
-                        LiquidPalette.GlassRimTint,
-                        LiquidPalette.GlassRimDim,
-                        Color(0x45FFFFFF)
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(750f, 900f)
-                ),
-                shape = shape
-            )
+        modifier = modifier.liquidGlassSurface(
+            shape = shape,
+            baseAlpha = baseAlpha,
+            tintColor = tintColor,
+            lightX = lightX,
+            glassIntensity = intensity
+        )
     ) {
         Column(
             modifier = Modifier
@@ -270,7 +589,7 @@ fun LiquidGlassCard(
 }
 
 /**
- * 液态玻璃物理弹簧阻尼按钮
+ * 苹果扁平实色按钮（0.97f 非线性阻尼按压缩放，无花哨渐变与高光描边）
  */
 @Composable
 fun LiquidGlassButton(
@@ -279,95 +598,81 @@ fun LiquidGlassButton(
     accentStart: Color = LiquidPalette.FireflyTeal,
     accentEnd: Color = LiquidPalette.SkyCyan,
     enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(AppleButtonRadius),
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.95f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "btnScale"
-    )
-    val shape = RoundedCornerShape(18.dp)
+    @Suppress("UNUSED_VARIABLE")
+    val unusedAccentEnd = accentEnd
+    val isLight = LiquidPalette.IsLightTheme
+    val bgColor = if (enabled) {
+        accentStart
+    } else {
+        if (isLight) Color(0xFFE5E5EA) else Color(0xFF2C2C2E)
+    }
+    val fgColor = when {
+        !enabled -> LiquidPalette.TextMuted
+        bgColor.alpha < 0.4f -> if (isLight) LiquidPalette.TextPrimary else Color.White
+        bgColor.luminance() > 0.65f -> Color.Black
+        else -> Color.White
+    }
 
     Box(
         modifier = modifier
-            .scale(scale)
             .clip(shape)
-            .background(
-                if (enabled) {
-                    Brush.linearGradient(
-                        colors = listOf(accentStart.copy(alpha = 0.85f), accentEnd.copy(alpha = 0.78f))
-                    )
-                } else {
-                    Brush.linearGradient(listOf(Color(0x28FFFFFF), Color(0x16FFFFFF)))
-                }
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0x88FFFFFF), Color(0x18FFFFFF))
-                ),
-                shape = shape
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .background(bgColor)
+            .iosPressScale(pressedScale = 0.97f, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (enabled) Color.White else LiquidPalette.TextMuted,
-                    modifier = Modifier.size(19.dp)
+                    tint = fgColor,
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Text(
                 text = text,
-                color = if (enabled) Color.White else LiquidPalette.TextMuted,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
+                color = fgColor,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
 /**
- * 液态胶囊徽章（用于状态灯 / 路由延迟）
+ * 轻量扁平状态胶囊
  */
 @Composable
 fun LiquidPillBadge(
     modifier: Modifier = Modifier,
-    tint: Color = Color(0x24FFFFFF),
-    borderTint: Color = Color(0x40FFFFFF),
+    tint: Color = LiquidPalette.SecondarySurface,
+    borderTint: Color = LiquidPalette.CardBorder,
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(
         modifier = modifier
             .clip(CircleShape)
             .background(tint)
-            .border(0.8.dp, borderTint, CircleShape)
-            .padding(horizontal = 11.dp, vertical = 5.dp),
+            .border(0.5.dp, borderTint, CircleShape)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
         content = content
     )
 }
 
 /**
- * 液态流光进度条
+ * 苹果非线性进度条
  */
 @Composable
 fun LiquidProgressBar(
@@ -376,26 +681,28 @@ fun LiquidProgressBar(
     startColor: Color = LiquidPalette.FireflyTeal,
     endColor: Color = LiquidPalette.SkyCyan
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val unusedEnd = endColor
     val clamped = progress.coerceIn(0f, 1f)
     val animated by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        animationSpec = appleTween(240),
         label = "prog"
     )
+    val trackColor = if (LiquidPalette.IsLightTheme) Color(0x1F787880) else Color(0xFF2C2C2E)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(9.dp)
+            .height(6.dp)
             .clip(CircleShape)
-            .background(Color(0x1FFFFFFF))
-            .border(0.6.dp, Color(0x28FFFFFF), CircleShape)
+            .background(trackColor)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(animated)
-                .height(9.dp)
+                .height(6.dp)
                 .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(startColor, endColor)))
+                .background(startColor)
         )
     }
 }
@@ -406,84 +713,253 @@ data class DockTabItem(
 )
 
 /**
- * iOS 26 悬浮液态玻璃胶囊底部导航栏（深/浅双模自适应 + 镜面高光描边 + Apple 玻璃选中胶囊）
+ * 悬浮强液态玻璃底部导航胶囊（外框通透折射 + 极柔暗影分离背景 + 内部水滴折射滑块）
  */
 @Composable
 fun LiquidGlassDock(
     items: List<DockTabItem>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pagePosition: Float = selectedIndex.toFloat(),
+    onDragOffset: ((Float) -> Unit)? = null,
+    onDragEnd: ((Int) -> Unit)? = null
 ) {
     val isLight = LiquidPalette.IsLightTheme
-    val dockShape = RoundedCornerShape(32.dp)
-    val dockBg = if (isLight) {
-        Brush.verticalGradient(listOf(Color(0xE8FFFFFF), Color(0xD8F2F2F7)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xD91C1C1E), Color(0xEA121215)))
+    val dockShape = RoundedCornerShape(AppleDockRadius)
+    val accent = LiquidPalette.FireflyTeal
+    val density = LocalDensity.current
+
+    val maxIdx = (items.size - 1).coerceAtLeast(0)
+    val tabBounds = remember(items.size) {
+        mutableStateListOf<Pair<Float, Float>>().apply {
+            repeat(items.size) { add(0f to 0f) }
+        }
     }
-    val dockBorder = if (isLight) {
-        Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0x28000000), Color(0x99FFFFFF)))
+    var rowHeightPx by remember { mutableIntStateOf(0) }
+    var dockWidthPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var localDragPos by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+
+    val latestPagePos by rememberUpdatedState(pagePosition)
+    val latestOnDragOffset by rememberUpdatedState(onDragOffset)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+
+    val effectivePos = if (isDragging && onDragOffset == null) {
+        localDragPos
     } else {
-        Brush.linearGradient(listOf(Color(0x66FFFFFF), LiquidPalette.FireflyTeal.copy(alpha = 0.28f), Color(0x22FFFFFF)))
+        pagePosition
+    }.coerceIn(0f, maxIdx.toFloat())
+
+    val floorIdx = floor(effectivePos).toInt().coerceIn(0, maxIdx)
+    val ceilIdx = ceil(effectivePos).toInt().coerceIn(0, maxIdx)
+    val frac = (effectivePos - floorIdx).coerceIn(0f, 1f)
+    val midTransition = (1f - abs(frac - 0.5f) * 2f).coerceIn(0f, 1f)
+
+    val floorBound = tabBounds.getOrElse(floorIdx) { 0f to 0f }
+    val ceilBound = tabBounds.getOrElse(ceilIdx) { 0f to 0f }
+    val pillLeftPx = lerpFloat(floorBound.first, ceilBound.first, frac)
+    val pillWidthPx = lerpFloat(floorBound.second, ceilBound.second, frac)
+    val normalizedLightX = if (dockWidthPx > 1f && pillWidthPx > 0f) {
+        ((pillLeftPx + pillWidthPx * 0.5f) / dockWidthPx).coerceIn(0.08f, 0.92f)
+    } else if (maxIdx > 0) {
+        lerpFloat(0.16f, 0.84f, (effectivePos / maxIdx.toFloat()).coerceIn(0f, 1f))
+    } else {
+        0.5f
     }
+
+    val dragScaleX by animateFloatAsState(
+        targetValue = if (isDragging) 1.06f else 1f,
+        animationSpec = iosBouncySpring(195f, 0.76f),
+        label = "dockPillScaleX"
+    )
+    val dragScaleY by animateFloatAsState(
+        targetValue = if (isDragging) 0.94f else 1f,
+        animationSpec = iosBouncySpring(195f, 0.76f),
+        label = "dockPillScaleY"
+    )
+    val dragLift by animateFloatAsState(
+        targetValue = if (isDragging) 1f else 0f,
+        animationSpec = iosBouncySpring(195f, 0.76f),
+        label = "dockPillDragLift"
+    )
+
     Box(
         modifier = modifier
+            .onSizeChanged { dockWidthPx = it.width.toFloat() }
             .shadow(
-                elevation = if (isLight) 16.dp else 24.dp,
+                elevation = if (isLight) 12.dp else 16.dp,
                 shape = dockShape,
-                ambientColor = Color(0x66000000),
-                spotColor = Color(0x88000000)
+                ambientColor = Color.Black.copy(alpha = if (isLight) 0.14f else 0.28f),
+                spotColor = Color.Black.copy(alpha = if (isLight) 0.18f else 0.34f),
+                clip = false
             )
-            .clip(dockShape)
-            .background(dockBg)
-            .border(width = 0.85.dp, brush = dockBorder, shape = dockShape)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            items.forEachIndexed { idx, item ->
-                val selected = idx == selectedIndex
-                val pillShape = RoundedCornerShape(24.dp)
-                val pillFill = if (selected) {
-                    if (isLight) LiquidPalette.FireflyTeal.copy(alpha = 0.14f)
-                    else Color(0x24FFFFFF)
-                } else {
-                    Color.Transparent
+            .liquidGlassSurface(
+                shape = dockShape,
+                isLight = isLight,
+                baseAlpha = if (isLight) 0.52f else 0.38f,
+                borderWidth = 0.85.dp,
+                rimAlphaScale = 1.0f,
+                lightX = normalizedLightX,
+                glassIntensity = 1.4f
+            )
+            .pointerInput(items.size) {
+                if (items.size <= 1) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val velocityTracker = VelocityTracker()
+                    var dragStarted = false
+                    val dragResult = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                        change.consume()
+                        dragStarted = true
+                        isDragging = true
+                        localDragPos = latestPagePos.coerceIn(0f, maxIdx.toFloat())
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val firstLeft = tabBounds.firstOrNull()?.first ?: 0f
+                        val lastLeft = tabBounds.lastOrNull()?.first ?: 0f
+                        val firstWidth = tabBounds.firstOrNull()?.second ?: 0f
+                        val stepPx = when {
+                            lastLeft > firstLeft -> (lastLeft - firstLeft) / maxIdx.toFloat()
+                            firstWidth > 0f -> firstWidth
+                            else -> (size.width.toFloat() / items.size.coerceAtLeast(1)).coerceAtLeast(1f)
+                        }
+                        val deltaPages = over / stepPx
+                        localDragPos = (localDragPos + deltaPages).coerceIn(0f, maxIdx.toFloat())
+                        latestOnDragOffset?.invoke(deltaPages)
+                    }
+                    if (dragResult != null || dragStarted) {
+                        val completed = horizontalDrag(down.id) { change ->
+                            val deltaX = change.positionChange().x
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            val firstLeft = tabBounds.firstOrNull()?.first ?: 0f
+                            val lastLeft = tabBounds.lastOrNull()?.first ?: 0f
+                            val firstWidth = tabBounds.firstOrNull()?.second ?: 0f
+                            val stepPx = when {
+                                lastLeft > firstLeft -> (lastLeft - firstLeft) / maxIdx.toFloat()
+                                firstWidth > 0f -> firstWidth
+                                else -> (size.width.toFloat() / items.size.coerceAtLeast(1)).coerceAtLeast(1f)
+                            }
+                            val deltaPages = deltaX / stepPx
+                            localDragPos = (localDragPos + deltaPages).coerceIn(0f, maxIdx.toFloat())
+                            latestOnDragOffset?.invoke(deltaPages)
+                        }
+                        isDragging = false
+                        val velocityX = velocityTracker.calculateVelocity().x
+                        val currentPos = if (latestOnDragOffset != null) latestPagePos else localDragPos
+                        val target = if (completed) {
+                            when {
+                                velocityX > 480f -> ceil(currentPos).toInt()
+                                velocityX < -480f -> floor(currentPos).toInt()
+                                else -> currentPos.roundToInt()
+                            }.coerceIn(0, maxIdx)
+                        } else {
+                            currentPos.roundToInt().coerceIn(0, maxIdx)
+                        }
+                        latestOnDragEnd?.invoke(target) ?: latestOnSelect(target)
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(pillShape)
-                        .background(pillFill)
-                        .then(
-                            if (selected) Modifier.border(
-                                0.75.dp,
-                                if (isLight) LiquidPalette.FireflyTeal.copy(alpha = 0.28f) else Color(0x4DFFFFFF),
-                                pillShape
-                            ) else Modifier
+            }
+            .padding(horizontal = 6.dp, vertical = 5.dp)
+    ) {
+        Box(contentAlignment = Alignment.CenterStart) {
+            if (items.isNotEmpty() && rowHeightPx > 0) {
+                if (pillWidthPx > 0f) {
+                    val pillShape = RoundedCornerShape(AppleDockSliderRadius)
+                    val pillBaseColor = if (isLight) {
+                        Color.White.copy(alpha = lerpFloat(0.68f, 0.86f, dragLift))
+                    } else {
+                        Color.White.copy(alpha = lerpFloat(0.11f, 0.20f, dragLift))
+                    }
+                    val pillSheenBrush = if (isLight) {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = lerpFloat(0.45f, 0.64f, dragLift)),
+                                Color.Transparent
+                            )
                         )
-                        .clickable { onSelect(idx) }
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    } else {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = lerpFloat(0.18f, 0.30f, dragLift)),
+                                Color.White.copy(alpha = 0.03f),
+                                Color.Transparent
+                            )
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(pillLeftPx.roundToInt(), 0) }
+                            .width(with(density) { pillWidthPx.toDp() })
+                            .height(with(density) { rowHeightPx.toDp() })
+                            .graphicsLayer {
+                                scaleX = dragScaleX + midTransition * 0.06f
+                                scaleY = dragScaleY - midTransition * 0.03f
+                            }
+                            .shadow(
+                                elevation = lerpFloat(2f, 7f, dragLift).dp,
+                                shape = pillShape,
+                                ambientColor = Color.Black.copy(alpha = if (isLight) 0.08f else 0.22f),
+                                spotColor = Color.Black.copy(alpha = if (isLight) 0.12f else 0.28f),
+                                clip = false
+                            )
+                            .clip(pillShape)
+                            .background(pillBaseColor)
+                            .background(pillSheenBrush)
+                            .appleLiquidGlassOverlay(
+                                cornerRadius = AppleDockSliderRadius,
+                                lightX = normalizedLightX,
+                                intensity = lerpFloat(1.6f, 1.85f, dragLift),
+                                isDark = !isLight
+                            )
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.onSizeChanged { rowHeightPx = it.height },
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEachIndexed { idx, item ->
+                    val focusWeight = (1f - abs(effectivePos - idx)).coerceIn(0f, 1f)
+                    val isNearSelected = focusWeight >= 0.5f
+                    val fgColor = lerp(LiquidPalette.TextSecondary, accent, focusWeight)
+                    val pillShape = RoundedCornerShape(AppleDockSliderRadius)
+                    Box(
+                        modifier = Modifier
+                            .onGloballyPositioned { coords ->
+                                val left = coords.positionInParent().x
+                                val width = coords.size.width.toFloat()
+                                if (idx < tabBounds.size && (tabBounds[idx].first != left || tabBounds[idx].second != width)) {
+                                    tabBounds[idx] = left to width
+                                }
+                            }
+                            .clip(pillShape)
+                            .iosPressScale(pressedScale = 0.97f, enabled = !isDragging) {
+                                if (!isDragging) onSelect(idx)
+                            }
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.title,
-                            tint = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = item.title,
-                            color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.title,
+                                tint = fgColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = item.title,
+                                color = fgColor,
+                                fontSize = 14.sp,
+                                fontWeight = if (isNearSelected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
@@ -492,23 +968,23 @@ fun LiquidGlassDock(
 }
 
 /**
- * iOS 18 / 26 Inset Grouped 液态玻璃分组容器
+ * iOS Inset Grouped 液态玻璃分组容器
  */
 @Composable
 fun IosGroupedSection(
     title: String? = null,
     footer: String? = null,
     modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    val isLight = LiquidPalette.IsLightTheme
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(AppleCardRadius)
+
     Column(modifier = modifier.fillMaxWidth()) {
         if (!title.isNullOrBlank()) {
             Text(
                 text = title,
                 color = LiquidPalette.TextMuted,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
             )
@@ -516,16 +992,7 @@ fun IosGroupedSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(cardShape)
-                .background(LiquidPalette.GroupedSurface)
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.verticalGradient(
-                        if (isLight) listOf(Color(0xFFFFFFFF), Color(0x18000000))
-                        else listOf(Color(0x38FFFFFF), Color(0x0DFFFFFF))
-                    ),
-                    shape = cardShape
-                ),
+                .liquidGlassSurface(shape = cardShape),
             content = content
         )
         if (!footer.isNullOrBlank()) {
@@ -554,7 +1021,7 @@ fun IosHairlineDivider(startIndent: Dp = 16.dp) {
 }
 
 /**
- * iOS 18 / 26 分组行项（支持彩色圆角方标 + 标题/副标题 + 右侧控件）
+ * iOS 分组行项
  */
 @Composable
 fun IosGroupedRow(
@@ -577,7 +1044,7 @@ fun IosGroupedRow(
             if (icon != null) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(28.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(iconTint),
                     contentAlignment = Alignment.Center
@@ -586,7 +1053,7 @@ fun IosGroupedRow(
                         imageVector = icon,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -595,14 +1062,14 @@ fun IosGroupedRow(
                 Text(
                     text = title,
                     color = LiquidPalette.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Normal
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         color = LiquidPalette.TextSecondary,
-                        fontSize = 12.sp
+                        fontSize = 14.sp
                     )
                 }
             }
@@ -612,13 +1079,13 @@ fun IosGroupedRow(
             }
         }
         if (showDivider) {
-            IosHairlineDivider(startIndent = if (icon != null) 58.dp else 16.dp)
+            IosHairlineDivider(startIndent = if (icon != null) 56.dp else 16.dp)
         }
     }
 }
 
 /**
- * 原生感 iOS 苹果绿开关（#34C759 / #30D158 + 弹簧滑块）
+ * 原生感 iOS 开关（临界阻尼物理弹簧滑块）
  */
 @Composable
 fun IosSwitch(
@@ -626,24 +1093,26 @@ fun IosSwitch(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true
 ) {
-    val thumbOffset by androidx.compose.animation.core.animateDpAsState(
+    val thumbOffset by animateDpAsState(
         targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-        ),
+        animationSpec = appleSpring(stiffness = 420f, dampingRatio = 0.86f),
         label = "iosSwitchThumb"
     )
-    val trackColor = when {
+    val targetTrackColor = when {
         checked -> LiquidPalette.SystemGreen
         LiquidPalette.IsLightTheme -> Color(0x29787880)
         else -> Color(0x52787880)
     }
+    val trackColor by animateColorAsState(
+        targetValue = if (enabled) targetTrackColor else targetTrackColor.copy(alpha = 0.45f),
+        animationSpec = appleTween(220),
+        label = "iosSwitchTrack"
+    )
     Box(
         modifier = Modifier
             .size(width = 51.dp, height = 31.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) trackColor else trackColor.copy(alpha = 0.45f))
+            .background(trackColor)
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(2.dp),
         contentAlignment = Alignment.CenterStart
@@ -660,7 +1129,7 @@ fun IosSwitch(
 }
 
 /**
- * iOS 18 / 26 大标题顶部导航栏
+ * iOS 大标题顶部导航栏
  */
 @Composable
 fun IosLargeHeader(
@@ -687,7 +1156,7 @@ fun IosLargeHeader(
                 Text(
                     text = subtitle,
                     color = LiquidPalette.TextSecondary,
-                    fontSize = 13.sp
+                    fontSize = 14.sp
                 )
             }
         }
@@ -696,4 +1165,37 @@ fun IosLargeHeader(
             trailing()
         }
     }
+}
+
+/**
+ * 苹果大圆角液态玻璃输入框（20.dp 连续曲率圆角）
+ */
+@Composable
+fun GlassInput(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    isSecret: Boolean = false
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, color = LiquidPalette.TextSecondary, fontSize = 12.sp) },
+        placeholder = { Text(placeholder, color = LiquidPalette.TextMuted, fontSize = 14.sp) },
+        textStyle = TextStyle(color = LiquidPalette.TextPrimary, fontSize = 14.sp),
+        singleLine = true,
+        visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+        shape = RoundedCornerShape(AppleInputRadius),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = LiquidPalette.TextPrimary,
+            unfocusedTextColor = LiquidPalette.TextPrimary,
+            focusedBorderColor = LiquidPalette.FireflyTeal,
+            unfocusedBorderColor = LiquidPalette.CardBorder,
+            focusedContainerColor = LiquidPalette.SecondarySurface,
+            unfocusedContainerColor = LiquidPalette.SecondarySurface
+        ),
+        modifier = modifier.fillMaxWidth()
+    )
 }

@@ -57,6 +57,7 @@ import io.github.auconputer.app.ui.glass.IosGroupedRow
 import io.github.auconputer.app.ui.glass.IosGroupedSection
 import io.github.auconputer.app.ui.glass.IosHairlineDivider
 import io.github.auconputer.app.ui.glass.IosSwitch
+import io.github.auconputer.app.ui.glass.liquidGlassSurface
 import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
@@ -68,35 +69,34 @@ data class WorldCityPreset(
     val id: String,
     val displayName: String,
     val timeZoneId: String,
-    val emoji: String = "",
 )
 
 val WORLD_CITY_PRESETS: List<WorldCityPreset> = listOf(
-    WorldCityPreset("beijing",       "北京 / 上海", "Asia/Shanghai",        "🇨🇳"),
-    WorldCityPreset("hongkong",      "香港",       "Asia/Hong_Kong",       "🇭🇰"),
-    WorldCityPreset("tokyo",         "东京",       "Asia/Tokyo",           "🇯🇵"),
-    WorldCityPreset("seoul",         "首尔",       "Asia/Seoul",           "🇰🇷"),
-    WorldCityPreset("singapore",     "新加坡",     "Asia/Singapore",       "🇸🇬"),
-    WorldCityPreset("bangkok",       "曼谷",       "Asia/Bangkok",         "🇹🇭"),
-    WorldCityPreset("mumbai",        "孟买",       "Asia/Kolkata",         "🇮🇳"),
-    WorldCityPreset("dubai",         "迪拜",       "Asia/Dubai",           "🇦🇪"),
-    WorldCityPreset("moscow",        "莫斯科",     "Europe/Moscow",        "🇷🇺"),
-    WorldCityPreset("istanbul",      "伊斯坦布尔", "Europe/Istanbul",      "🇹🇷"),
-    WorldCityPreset("cairo",         "开罗",       "Africa/Cairo",         "🇪🇬"),
-    WorldCityPreset("berlin",        "柏林",       "Europe/Berlin",        "🇩🇪"),
-    WorldCityPreset("paris",         "巴黎",       "Europe/Paris",         "🇫🇷"),
-    WorldCityPreset("london",        "伦敦",       "Europe/London",        "🇬🇧"),
-    WorldCityPreset("amsterdam",     "阿姆斯特丹", "Europe/Amsterdam",     "🇳🇱"),
-    WorldCityPreset("zurich",        "苏黎世",     "Europe/Zurich",        "🇨🇭"),
-    WorldCityPreset("stockholm",     "斯德哥尔摩", "Europe/Stockholm",     "🇸🇪"),
-    WorldCityPreset("newyork",       "纽约",       "America/New_York",     "🇺🇸"),
-    WorldCityPreset("chicago",       "芝加哥",     "America/Chicago",      "🇺🇸"),
-    WorldCityPreset("losangeles",    "洛杉矶",     "America/Los_Angeles",  "🇺🇸"),
-    WorldCityPreset("toronto",       "多伦多",     "America/Toronto",      "🇨🇦"),
-    WorldCityPreset("mexicocity",    "墨西哥城",   "America/Mexico_City",  "🇲🇽"),
-    WorldCityPreset("saopaulo",      "圣保罗",     "America/Sao_Paulo",    "🇧🇷"),
-    WorldCityPreset("sydney",        "悉尼",       "Australia/Sydney",     "🇦🇺"),
-    WorldCityPreset("auckland",      "奥克兰",     "Pacific/Auckland",     "🇳🇿"),
+    WorldCityPreset("beijing",       "北京 / 上海", "Asia/Shanghai"),
+    WorldCityPreset("hongkong",      "香港",       "Asia/Hong_Kong"),
+    WorldCityPreset("tokyo",         "东京",       "Asia/Tokyo"),
+    WorldCityPreset("seoul",         "首尔",       "Asia/Seoul"),
+    WorldCityPreset("singapore",     "新加坡",     "Asia/Singapore"),
+    WorldCityPreset("bangkok",       "曼谷",       "Asia/Bangkok"),
+    WorldCityPreset("mumbai",        "孟买",       "Asia/Kolkata"),
+    WorldCityPreset("dubai",         "迪拜",       "Asia/Dubai"),
+    WorldCityPreset("moscow",        "莫斯科",     "Europe/Moscow"),
+    WorldCityPreset("istanbul",      "伊斯坦布尔", "Europe/Istanbul"),
+    WorldCityPreset("cairo",         "开罗",       "Africa/Cairo"),
+    WorldCityPreset("berlin",        "柏林",       "Europe/Berlin"),
+    WorldCityPreset("paris",         "巴黎",       "Europe/Paris"),
+    WorldCityPreset("london",        "伦敦",       "Europe/London"),
+    WorldCityPreset("amsterdam",     "阿姆斯特丹", "Europe/Amsterdam"),
+    WorldCityPreset("zurich",        "苏黎世",     "Europe/Zurich"),
+    WorldCityPreset("stockholm",     "斯德哥尔摩", "Europe/Stockholm"),
+    WorldCityPreset("newyork",       "纽约",       "America/New_York"),
+    WorldCityPreset("chicago",       "芝加哥",     "America/Chicago"),
+    WorldCityPreset("losangeles",    "洛杉矶",     "America/Los_Angeles"),
+    WorldCityPreset("toronto",       "多伦多",     "America/Toronto"),
+    WorldCityPreset("mexicocity",    "墨西哥城",   "America/Mexico_City"),
+    WorldCityPreset("saopaulo",      "圣保罗",     "America/Sao_Paulo"),
+    WorldCityPreset("sydney",        "悉尼",       "Australia/Sydney"),
+    WorldCityPreset("auckland",      "奥克兰",     "Pacific/Auckland"),
 )
 
 fun cityDisplayName(id: String): String =
@@ -124,6 +124,7 @@ fun parseHexColorSafe(hex: String): Color? {
 private const val MAX_WORLD_CLOCK_CITIES = 6
 
 private val DIGIT_COLOR_SWATCHES = listOf(
+    Color(0xFFF5F5F7),
     Color(0xFFFFFFFF),
     Color(0xFFB4B4B8),
     Color(0xFF0A84FF),
@@ -133,11 +134,10 @@ private val DIGIT_COLOR_SWATCHES = listOf(
     Color(0xFFBF5AF2),
     Color(0xFFFFD60A),
     Color(0xFF64D2FF),
-    Color(0xFF2DD4BF),
 )
 
 private val CARD_COLOR_SWATCHES = listOf(
-    Color(0xFF1A1C22),
+    Color(0xFF1C1C1E),
     Color(0xFF131418),
     Color(0xFF0F1013),
     Color(0xFF2C3E50),
@@ -167,9 +167,9 @@ private fun argbToHex(argb: Int): String =
 // 共享外观：iOS 26 深色磨砂弹窗容器 / 标题栏 / 组件
 // ---------------------------------------------------------------------------
 
-private val ModalSurfaceColor  = Color(0xF216171C)
-private val ModalBorderColor   = Color(0x38FFFFFF)
-private val ModalShape         = RoundedCornerShape(28.dp)
+private val ModalSurfaceColor  = Color(0xFF1C1C1E)
+private val ModalBorderColor   = Color(0x14FFFFFF)
+private val ModalShape         = RoundedCornerShape(20.dp)
 private val ScrimBackdrop      = Color(0xB805070C)
 private val HairlineTextDim    = Color(0xFFA1A1A6)
 private val PillDim            = Color(0x1AFFFFFF)
@@ -200,9 +200,12 @@ private fun GlassModal(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.94f)
-                    .clip(ModalShape)
-                    .background(ModalSurfaceColor)
-                    .border(0.6.dp, ModalBorderColor, ModalShape)
+                    .liquidGlassSurface(
+                        shape = ModalShape,
+                        isLight = false,
+                        baseAlpha = 0.78f,
+                        borderWidth = 0.75.dp
+                    )
                     .padding(horizontal = 16.dp, vertical = 16.dp),
             ) {
                 content()
@@ -673,6 +676,17 @@ fun HubClockAppearanceDialog(
             // ---------------- AI 通知 ----------------
             IosGroupedSection(title = "AI 通知") {
                 IosGroupedRow(
+                    title = "在时钟屏幕显示 AI 通知",
+                    subtitle = "默认关闭，改由 K80U 接收",
+                    showDivider = true,
+                    trailing = {
+                        IosSwitch(
+                            checked = config.aiOverlayEnabled,
+                            onCheckedChange = { onUpdate(config.copy(aiOverlayEnabled = it)) },
+                        )
+                    },
+                )
+                IosGroupedRow(
                     title = "提示音",
                     showDivider = true,
                     trailing = {
@@ -757,7 +771,7 @@ fun HubWorldClockDialog(
                         val isSelected = city.timeZoneId in selected
                         val isPrimary = isSelected && city.timeZoneId == effectivePrimary
                         IosGroupedRow(
-                            title = "${city.emoji} ${city.displayName}".trim(),
+                            title = city.displayName,
                             showDivider = index < filtered.lastIndex,
                             trailing = {
                                 if (isSelected) {

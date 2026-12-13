@@ -3,14 +3,14 @@ package io.github.auconputer.app.ui.screens
 import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import io.github.auconputer.app.ui.glass.AppleEaseOut
+import io.github.auconputer.app.ui.glass.appleSpring
+import io.github.auconputer.app.ui.glass.appleTween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -110,15 +110,15 @@ fun HubChibiPetStage(
         }
     }
 
-    fun triggerBounce(peak: Float = 1.07f) {
+    fun triggerBounce(peak: Float = 1.05f) {
         scope.launch {
             bounce.animateTo(
                 targetValue = peak,
-                animationSpec = spring(dampingRatio = 0.55f, stiffness = 380f)
+                animationSpec = appleSpring(stiffness = 420f, dampingRatio = 0.86f)
             )
             bounce.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.55f, stiffness = 380f)
+                animationSpec = appleSpring(stiffness = 420f, dampingRatio = 0.86f)
             )
         }
     }
@@ -177,7 +177,7 @@ fun HubChibiPetStage(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3200, easing = AppleEaseOut),
             repeatMode = RepeatMode.Reverse
         ),
         label = "chibiBreath"
@@ -187,7 +187,7 @@ fun HubChibiPetStage(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
+            animation = tween(durationMillis = 900, easing = AppleEaseOut),
             repeatMode = RepeatMode.Reverse
         ),
         label = "chibiWave"
@@ -197,8 +197,8 @@ fun HubChibiPetStage(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 11000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
+            animation = tween(durationMillis = 11000, easing = AppleEaseOut),
+            repeatMode = RepeatMode.Reverse
         ),
         label = "chibiParticles"
     )
@@ -250,7 +250,7 @@ fun HubChibiPetStage(
         ) {
             Crossfade(
                 targetState = state,
-                animationSpec = tween(durationMillis = 220),
+                animationSpec = appleTween(240),
                 label = "chibiPetStateCrossfade"
             ) { s ->
                 val bmp = bitmaps.value[s]

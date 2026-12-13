@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   将家中 OPPO Find N 轻 NAS (423GB) 挂载为 Windows 本地盘符 Z:
   自动择优：在家优先走局域网 WiFi 直连，在外自动切换 Tailscale；所有缓存严格落在 D 盘。

@@ -1,9 +1,12 @@
 package io.github.auconputer.app.edition
 
+import android.app.NotificationManager
 import android.content.Context
 import androidx.compose.runtime.Composable
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.network.TailscaleAutoManager
+import io.github.auconputer.app.service.AiPushService
+import io.github.auconputer.app.ui.screens.ClientAiPushSettingsCard
 import io.github.auconputer.app.ui.screens.ClientOutdoorTailscaleBanner
 import io.github.auconputer.app.ui.screens.ClientTailscaleSettingsCard
 import io.github.auconputer.app.ui.screens.FilesScreen
@@ -18,11 +21,33 @@ object EditionRuntime {
 
     fun getTailscaleController(): TailscaleController? = TailscaleAutoManager
 
+    fun syncAiPushService(context: Context, enabled: Boolean) {
+        AiPushService.sync(context, enabled)
+    }
+
+    fun dismissAiAlertNotification(context: Context, eventId: String) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.cancel(AiPushService.ALERT_NOTIF_ID)
+        }
+        AiPushService.markEventHandledLocally(eventId)
+    }
+
     suspend fun shouldDefaultLaunchClock(context: Context): Boolean = false
 
     @Composable
-    fun RenderClientFilesScreen(config: ServerConfig, onBackToHome: () -> Unit) {
-        FilesScreen(config = config, onBackToHome = onBackToHome)
+    fun RenderClientFilesScreen(
+        config: ServerConfig,
+        onBackToHome: () -> Unit,
+        isActiveTab: Boolean = true,
+        onInternalBackActiveChange: (Boolean) -> Unit = {}
+    ) {
+        FilesScreen(
+            config = config,
+            onBackToHome = onBackToHome,
+            isActiveTab = isActiveTab,
+            onInternalBackActiveChange = onInternalBackActiveChange
+        )
     }
 
     @Composable
@@ -42,6 +67,11 @@ object EditionRuntime {
     @Composable
     fun RenderHubSettingsScreen(config: ServerConfig, onSave: (ServerConfig) -> Unit) {
         // 客户端使用标准 SettingsScreen
+    }
+
+    @Composable
+    fun RenderClientAiPushSettingsCard(config: ServerConfig, onConfigChanged: (ServerConfig) -> Unit) {
+        ClientAiPushSettingsCard(config = config, onConfigChanged = onConfigChanged)
     }
 
     @Composable

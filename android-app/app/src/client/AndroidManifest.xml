@@ -67,5 +67,22 @@
             android:name=".service.TailscaleGuardService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".service.AiPushService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".service.AiNotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.AiPushBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

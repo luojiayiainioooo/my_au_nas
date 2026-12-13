@@ -20,11 +20,24 @@ object EditionRuntime {
 
     fun getTailscaleController(): TailscaleController? = null
 
+    fun syncAiPushService(context: Context, enabled: Boolean) {
+        // 服务端不使用客户端 AI 推送通知常驻服务
+    }
+
+    fun dismissAiAlertNotification(context: Context, eventId: String) {
+        // 服务端不使用客户端 AI 通知单槽位弹窗
+    }
+
     suspend fun shouldDefaultLaunchClock(context: Context): Boolean =
         HubClockStore(context).configFlow.first().defaultLaunchClock
 
     @Composable
-    fun RenderClientFilesScreen(config: ServerConfig, onBackToHome: () -> Unit) {
+    fun RenderClientFilesScreen(
+        config: ServerConfig,
+        onBackToHome: () -> Unit,
+        isActiveTab: Boolean = true,
+        onInternalBackActiveChange: (Boolean) -> Unit = {}
+    ) {
         // 服务端不集成客户端网盘浏览器与图库/播放器重依赖
     }
 
@@ -45,6 +58,11 @@ object EditionRuntime {
     @Composable
     fun RenderHubSettingsScreen(config: ServerConfig, onSave: (ServerConfig) -> Unit) {
         HubSettingsScreen(config = config, onSave = onSave)
+    }
+
+    @Composable
+    fun RenderClientAiPushSettingsCard(config: ServerConfig, onConfigChanged: (ServerConfig) -> Unit) {
+        // 服务端不使用客户端 AI 通知常驻卡片
     }
 
     @Composable

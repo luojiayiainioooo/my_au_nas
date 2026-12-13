@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.service.PhotoBackupService
+import io.github.auconputer.app.ui.glass.AppleButtonRadius
+import io.github.auconputer.app.ui.glass.AppleCardRadius
+import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -109,7 +113,8 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xF20F1B33),
+        shape = RoundedCornerShape(AppleCardRadius),
+        containerColor = LiquidPalette.DialogSurface,
         titleContentColor = LiquidPalette.TextPrimary,
         title = {
             Column {
@@ -124,7 +129,7 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                LiquidGlassCard(cornerRadius = 14.dp, contentPadding = 12.dp) {
+                LiquidGlassCard(cornerRadius = AppleButtonRadius, contentPadding = 12.dp) {
                     Text("已安全备份：$backedCount 个照片/视频", color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     localCounts?.let { (imgs, vids) ->
                         Text("本机相册统计：图片 $imgs 张 · 视频 $vids 个", color = LiquidPalette.FireflyTeal, fontSize = 12.sp)
@@ -142,12 +147,12 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(CircleShape)
                                     .background(if (selected) LiquidPalette.FireflyTeal.copy(alpha = 0.28f) else Color(0x18FFFFFF))
                                     .border(
                                         1.dp,
                                         if (selected) LiquidPalette.FireflyTeal else Color(0x28FFFFFF),
-                                        RoundedCornerShape(10.dp)
+                                        CircleShape
                                     )
                                     .clickable {
                                         backupFilter = key
@@ -223,7 +228,7 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                     },
                     label = { Text("NAS 备份根目录", color = LiquidPalette.TextSecondary, fontSize = 12.sp) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppleInputRadius),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = LiquidPalette.TextPrimary,
                         unfocusedTextColor = LiquidPalette.TextPrimary,
@@ -274,7 +279,7 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(shape = CircleShape, onClick = onDismiss) {
                 Text("完成", color = LiquidPalette.FireflyTeal)
             }
         }

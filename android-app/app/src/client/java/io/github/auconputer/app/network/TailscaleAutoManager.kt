@@ -92,7 +92,7 @@ object TailscaleAutoManager : TailscaleController {
         val directIpv6Reachable = config.directHost.isNotBlank() && probeTcp(config.directHost, directPort, 1200)
         if (directIpv6Reachable) {
             val st = TailscaleNetState(
-                label = "🔒 IPv6 TLS 直连",
+                label = "IPv6 TLS 直连",
                 isOutdoor = false,
                 vpnActive = tailscaleUp,
                 needsManualLaunch = false,

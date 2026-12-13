@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
@@ -82,13 +83,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
+import io.github.auconputer.app.ui.glass.liquidGlassSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import io.github.auconputer.app.data.SharedHttpPool
@@ -219,15 +219,11 @@ fun ImagePreviewDialog(
 
     val isOriginalLoaded = originalUrlMap.containsKey(currentPhoto.fullPath) || preloadedHd?.first == currentPhoto.fullPath
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF5080A10))
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xF5040812))
-        ) {
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
@@ -366,7 +362,13 @@ fun ImagePreviewDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(Color(0x99060A14))
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(0.dp),
+                        isLight = false,
+                        baseAlpha = 0.58f,
+                        borderWidth = 0.dp
+                    )
+                    .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -402,9 +404,9 @@ fun ImagePreviewDialog(
                     if (!isOriginalLoaded) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.14f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                                 .clickable(enabled = loadingOrigPath == null) {
                                     val targetPath = currentPhoto.fullPath
                                     scope.launch {
@@ -437,7 +439,6 @@ fun ImagePreviewDialog(
                 }
             }
         }
-    }
 }
 
 /**
@@ -514,11 +515,7 @@ fun TextPreviewDialog(
     val iconColor = if (paperLight) Color(0xFF374151) else Color(0xFFD1D5DB)
     val hasChanges = content != null && editedText != content
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Column(modifier = Modifier.fillMaxSize().background(bgColor)) {
+    Column(modifier = Modifier.fillMaxSize().background(bgColor)) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
                 when {
                     err != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -676,5 +673,4 @@ fun TextPreviewDialog(
                 CompactIcon(Icons.Rounded.Close, "关闭") { onDismiss() }
             }
         }
-    }
 }

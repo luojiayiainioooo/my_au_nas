@@ -65,8 +65,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -76,10 +74,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import io.github.auconputer.app.R
 import io.github.auconputer.app.service.MediaPlaybackService
+import io.github.auconputer.app.ui.glass.AppleButtonRadius
+import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
+import io.github.auconputer.app.ui.glass.liquidGlassSurface
 import kotlin.math.abs
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -213,9 +214,11 @@ fun MediaPlayerDialog(
             Column(
                 modifier = Modifier
                     .widthIn(min = 190.dp, max = 250.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xD80A1224))
-                    .border(1.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(AppleCardRadius),
+                        isLight = false,
+                        baseAlpha = 0.72f
+                    )
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -237,31 +240,25 @@ fun MediaPlayerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onMinimizeToBackground,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val dialogView = LocalView.current
-        val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+    val dialogView = LocalView.current
+    val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
 
-        // 横屏看视频时隐藏状态栏与导航栏，进入沉浸式全屏；竖屏时恢复显示
-        LaunchedEffect(isLandscape, isVideo, dialogWindow) {
-            val hideBars = isVideo && isLandscape
-            listOfNotNull(dialogWindow, activity?.window).forEach { win ->
-                val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                if (hideBars) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
-                } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars())
-                }
+    // 横屏看视频时隐藏状态栏与导航栏，进入沉浸式全屏；竖屏时恢复显示
+    LaunchedEffect(isLandscape, isVideo, dialogWindow) {
+        val hideBars = isVideo && isLandscape
+        listOfNotNull(dialogWindow, activity?.window).forEach { win ->
+            val controller = WindowCompat.getInsetsController(win, win.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (hideBars) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
 
+    Box(modifier = Modifier.fillMaxSize()) {
         if (isVideo && isLandscape) {
             // 横屏沉浸式全屏视频模式
             Box(
@@ -373,7 +370,7 @@ fun MediaPlayerDialog(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xF0050914))
+                    .background(Color(0xF0080A10))
                     .padding(14.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -448,7 +445,7 @@ fun MediaPlayerDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(100.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(AppleButtonRadius))
                                         .background(Color.Black)
                                         .then(gestureSeekModifier)
                                 ) {
@@ -526,7 +523,7 @@ fun MediaPlayerDialog(
                                     if (isVideo) Modifier.aspectRatio(16f / 9f)
                                     else Modifier.height(110.dp)
                                 )
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(AppleButtonRadius))
                                 .background(Color.Black)
                                 .then(gestureSeekModifier)
                         ) {

@@ -61,6 +61,9 @@ import io.github.auconputer.app.data.ThemeAppearanceStore
 import io.github.auconputer.app.data.ThemeImageManager
 import io.github.auconputer.app.data.ThemeSkinPresets
 import io.github.auconputer.app.data.parseHexColorOrNull
+import io.github.auconputer.app.ui.glass.AppleButtonRadius
+import io.github.auconputer.app.ui.glass.AppleCardRadius
+import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
@@ -167,9 +170,11 @@ fun ThemeStudioDialog(
                 .padding(horizontal = 14.dp, vertical = 22.dp)
         ) {
             LiquidGlassCard(
-                cornerRadius = 26.dp,
+                cornerRadius = AppleCardRadius,
                 contentPadding = 16.dp,
-                tintColor = if (LiquidPalette.IsLightTheme) Color(0xE8F8FBFF) else Color(0xDC081020),
+                tintColor = Color.Transparent,
+                baseAlpha = if (LiquidPalette.IsLightTheme) 0.84f else 0.64f,
+                intensity = 1.25f,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 720.dp)
@@ -218,9 +223,9 @@ fun ThemeStudioDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(AppleButtonRadius))
                             .background(LiquidPalette.GlassFillTop)
-                            .border(1.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                            .border(1.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.5f), RoundedCornerShape(AppleButtonRadius))
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -232,7 +237,7 @@ fun ThemeStudioDialog(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(CircleShape)
                                 .background(LiquidPalette.FireflyTeal.copy(alpha = 0.22f))
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
@@ -248,12 +253,12 @@ fun ThemeStudioDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(AppleButtonRadius))
                                     .background(if (selected) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else LiquidPalette.GlassFillMid)
                                     .border(
                                         width = if (selected) 1.5.dp else 1.dp,
                                         color = if (selected) LiquidPalette.FireflyTeal else LiquidPalette.GlassRimDim,
-                                        shape = RoundedCornerShape(14.dp)
+                                        shape = RoundedCornerShape(AppleButtonRadius)
                                     )
                                     .clickable {
                                         accentHexInput = ""
@@ -421,8 +426,10 @@ fun ThemeStudioDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = {
-                        ThemeImageManager.clearCustomImage(context, "bg")
+                    TextButton(
+                        shape = CircleShape,
+                        onClick = {
+                            ThemeImageManager.clearCustomImage(context, "bg")
                         ThemeImageManager.clearCustomImage(context, "icon")
                         accentHexInput = ""
                         textPriHexInput = ""
@@ -498,6 +505,7 @@ private fun ColorPickerSection(
             },
             placeholder = { Text("留空跟随皮肤，或输入 #RRGGBB", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
             singleLine = true,
+            shape = RoundedCornerShape(AppleInputRadius),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = LiquidPalette.FireflyTeal,
                 unfocusedBorderColor = LiquidPalette.GlassRimDim,

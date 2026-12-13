@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -51,6 +52,8 @@ import io.github.auconputer.app.data.OpenListClient
 import io.github.auconputer.app.data.PathStatsResult
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.service.TransferService
+import io.github.auconputer.app.ui.glass.AppleButtonRadius
+import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
@@ -169,7 +172,8 @@ fun FolderPropertiesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xF50F1B33),
+        shape = RoundedCornerShape(AppleCardRadius),
+        containerColor = LiquidPalette.DialogSurface,
         titleContentColor = LiquidPalette.TextPrimary,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -223,7 +227,7 @@ fun FolderPropertiesDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // 总览卡片
-                        LiquidGlassCard(cornerRadius = 14.dp, contentPadding = 12.dp, tintColor = Color(0x2838BDF8)) {
+                        LiquidGlassCard(cornerRadius = AppleButtonRadius, contentPadding = 12.dp, tintColor = LiquidPalette.FireflyTeal.copy(alpha = 0.10f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -272,7 +276,7 @@ fun FolderPropertiesDialog(
                         }
 
                         // 完整文件类型分布
-                        LiquidGlassCard(cornerRadius = 14.dp, contentPadding = 12.dp) {
+                        LiquidGlassCard(cornerRadius = AppleButtonRadius, contentPadding = 12.dp) {
                             Text("文件类型分布", color = LiquidPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(6.dp))
                             val totalBytesSafe = s.totalSize.coerceAtLeast(1L)
@@ -326,9 +330,9 @@ fun FolderPropertiesDialog(
                                     s.topExts.forEach { e ->
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .clip(CircleShape)
                                                 .background(Color(0x22FFFFFF))
-                                                .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(10.dp))
+                                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
                                             Text(
@@ -346,7 +350,7 @@ fun FolderPropertiesDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(shape = CircleShape, onClick = onDismiss) {
                 Text("关闭", color = LiquidPalette.FireflyTeal)
             }
         }
@@ -364,9 +368,9 @@ private fun MediaHighlightBox(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AppleButtonRadius))
             .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(AppleButtonRadius))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {

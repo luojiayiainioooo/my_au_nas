@@ -29,12 +29,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import io.github.auconputer.app.ui.glass.appleSpring
+import io.github.auconputer.app.ui.glass.appleTween
+import io.github.auconputer.app.ui.glass.liquidGlassSurface
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -83,8 +85,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -118,21 +118,17 @@ import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.ln
 
-// ---- Apple StandBy × Liquid Glass tokens ----
+// ---- Apple StandBy tokens ----
 private val AppleBlue = Color(0xFF0A84FF)
 private val AppleGreen = Color(0xFF30D158)
 private val AppleOrange = Color(0xFFFF9F0A)
 private val AppleRed = Color(0xFFFF453A)
-private val GlassSpecularTop = Color(0x4DFFFFFF)
-private val GlassSpecularBottom = Color(0x0AFFFFFF)
-private val StandByCardTop = Color(0xD91A1C22)
-private val StandByCardBottom = Color(0xEB101116)
+private val StandByIvory = Color(0xFFF5F5F7)
+private val StandByCardTop = Color(0xFF1C1C1E)
 private val StandBySeam = Color(0xCC06070A)
-private val StandBySeamHighlight = Color(0x1AFFFFFF)
-private val FlipCardEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+private val StandBySeamHighlight = Color(0x14FFFFFF)
 
 @Composable
 fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
@@ -325,11 +321,15 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
     var aiEvents by remember { mutableStateOf<List<AiAssistantEvent>>(emptyList()) }
     var aiAlertTriggerTick by remember { mutableIntStateOf(0) }
     var fullscreenAlertEvent by remember { mutableStateOf<AiAssistantEvent?>(null) }
-    var fullscreenRemSec by remember { mutableIntStateOf(0) }
-    var fullscreenProgress by remember { mutableFloatStateOf(0f) }
     var showAiSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(config.hubPort, config.hubToken) {
+    LaunchedEffect(clockCfg.aiOverlayEnabled, config.hubPort, config.hubToken) {
+        if (!clockCfg.aiOverlayEnabled) {
+            aiEvents = emptyList()
+            fullscreenAlertEvent = null
+            showAiSheet = false
+            return@LaunchedEffect
+        }
         var backoffMs = 2_000L
         while (isActive) {
             val res = hubClient.streamAiEvents(
@@ -339,19 +339,19 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 onSnapshot = { list ->
                     backoffMs = 2_000L
                     scope.launch {
+                        if (!latestClockCfg.aiOverlayEnabled) return@launch
                         aiEvents = list.sortedByDescending { it.createdAtMs }.take(64)
                     }
                 },
                 onCreated = { ev ->
                     scope.launch {
+                        if (!latestClockCfg.aiOverlayEnabled) return@launch
                         aiEvents = (listOf(ev) + aiEvents.filterNot { it.id == ev.id }).take(64)
                         aiAlertTriggerTick++
                         fullscreenAlertEvent = ev
-                        fullscreenRemSec = 5
-                        fullscreenProgress = 1f
                         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                         val isNight = hour >= 23 || hour < 7
-                        if (latestClockCfg.aiChimeEnabled && !(isNight && latestClockCfg.aiNightMuteEnabled)) {
+                        if (latestClockCfg.aiOverlayEnabled && latestClockCfg.aiChimeEnabled && !(isNight && latestClockCfg.aiNightMuteEnabled)) {
                             playChime()
                         }
                     }
@@ -387,33 +387,19 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                                 aiEvents = fetched.events.sortedByDescending { it.createdAtMs }.take(64)
                             }
                     }
+                },
+                onDecided = { id, action ->
+                    scope.launch {
+                        aiEvents = aiEvents.map {
+                            if (it.id == id) it.copy(acked = true, decision = action) else it
+                        }
+                        if (fullscreenAlertEvent?.id == id) fullscreenAlertEvent = null
+                    }
                 }
             )
             if (!isActive) break
             delay(backoffMs)
             backoffMs = if (res.isSuccess) 2_000L else (backoffMs * 2L).coerceAtMost(15_000L)
-        }
-    }
-
-    // ---------- Fullscreen alert countdown (5s → auto collapse to pill) ----------
-    LaunchedEffect(fullscreenAlertEvent?.id) {
-        val current = fullscreenAlertEvent
-        if (current == null) {
-            fullscreenRemSec = 0
-            fullscreenProgress = 0f
-            return@LaunchedEffect
-        }
-        var remaining = 5f
-        fullscreenRemSec = 5
-        fullscreenProgress = 1f
-        while (remaining > 0f && fullscreenAlertEvent?.id == current.id) {
-            delay(100L)
-            remaining = (remaining - 0.1f).coerceAtLeast(0f)
-            fullscreenRemSec = ceil(remaining.toDouble()).toInt().coerceAtLeast(0)
-            fullscreenProgress = (remaining / 5f).coerceIn(0f, 1f)
-        }
-        if (fullscreenAlertEvent?.id == current.id) {
-            fullscreenAlertEvent = null
         }
     }
 
@@ -468,7 +454,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         parseHexColor(clockCfg.cardTintColorHex, StandByCardTop)
     }
     val digitColor = remember(clockCfg.clockTextColorHex) {
-        parseHexColor(clockCfg.clockTextColorHex, Color.White)
+        parseHexColor(clockCfg.clockTextColorHex, StandByIvory)
     }
     val fontWeight = remember(clockCfg.clockFontWeight) {
         FontWeight(clockCfg.clockFontWeight.coerceIn(100, 900))
@@ -483,6 +469,16 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         if (fullscreenAlertEvent?.id == ev.id) fullscreenAlertEvent = null
         scope.launch {
             hubClient.ackAiEvent("127.0.0.1", config.hubPort, config.hubToken, id = ev.id)
+        }
+    }
+
+    fun decideAiEventItem(ev: AiAssistantEvent, action: String) {
+        aiEvents = aiEvents.map {
+            if (it.id == ev.id) it.copy(acked = true, decision = action) else it
+        }
+        if (fullscreenAlertEvent?.id == ev.id) fullscreenAlertEvent = null
+        scope.launch {
+            hubClient.decideAiEvent("127.0.0.1", config.hubPort, config.hubToken, ev.id, action)
         }
     }
 
@@ -503,7 +499,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
     }
 
     // ---------- Root ----------
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF07080B))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF000000))) {
         val screenW = maxWidth
         val screenH = maxHeight
         val isWide = screenW >= 480.dp
@@ -600,7 +596,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (activeAi != null && fullscreenAlertEvent == null) {
+                    if (clockCfg.aiOverlayEnabled && activeAi != null && fullscreenAlertEvent == null) {
                         IosAiDynamicIslandPill(
                             active = activeAi,
                             unreadCount = unreadAiCount,
@@ -674,7 +670,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 )
             }
 
-            // World time strip (centered horizontally below the cards)
+            // World time strip (single-line borderless lightweight text below the cards)
             val zones = clockCfg.worldZoneIds
             if (zones.isNotEmpty()) {
                 Spacer(Modifier.height(if (isWide) 16.dp else 12.dp))
@@ -689,29 +685,37 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 ) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        for (zoneId in zones) {
+                        zones.forEachIndexed { idx, zoneId ->
                             val selected = zoneId == clockCfg.primaryZoneId
                             val zoneTime = remember(nowMs, zoneId, use24h) {
                                 formatTime(nowMs, TimeZone.getTimeZone(zoneId), use24h)
                             }
-                            LiquidGlassPill(
-                                height = 32.dp,
-                                onClick = {
-                                    val nextPrimary = if (selected) "" else zoneId
-                                    scope.launch { clockStore.save(latestClockCfg.copy(primaryZoneId = nextPrimary)) }
-                                }
-                            ) {
+                            if (idx > 0) {
                                 Text(
-                                    "${cityDisplayName(zoneId)} $zoneTime",
-                                    color = if (selected) AppleBlue else Color.White.copy(alpha = 0.85f),
+                                    text = "  ·  ",
+                                    color = StandByIvory.copy(alpha = 0.35f),
                                     fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                    fontWeight = FontWeight.Normal
                                 )
                             }
+                            val shortName = if (zoneId == "Asia/Shanghai") "北京" else cityDisplayName(zoneId)
+                            Text(
+                                text = "$shortName $zoneTime",
+                                color = StandByIvory.copy(alpha = if (selected) 0.96f else 0.62f),
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .iosPressScale(0.97f) {
+                                        val nextPrimary = if (selected) "" else zoneId
+                                        scope.launch { clockStore.save(latestClockCfg.copy(primaryZoneId = nextPrimary)) }
+                                    }
+                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                            )
                         }
                     }
                 }
@@ -737,9 +741,9 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                         remindTriggerTick = remindTriggerTick,
                         onPetTapped = { mood ->
                             petBubble = when (mood) {
-                                "happy" -> "好开心~ 主人来看我啦 ✨"
+                                "happy" -> "好开心，主人来看我啦"
                                 "shy" -> "唔…突然摸头会害羞的…"
-                                else -> "一切正常，随时待命中 ♪"
+                                else -> "一切正常，随时待命中"
                             }
                         },
                         onModelLoadError = { err ->
@@ -759,9 +763,9 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                         aiAlertTriggerTick = aiAlertTriggerTick,
                         onPetTapped = {
                             petBubble = listOf(
-                                "我在陪着主人看时间哦 ♪",
-                                "注意休息，别太累啦 ✨",
-                                "一切正常，Hub 运转良好~"
+                                "我在陪着主人看时间哦",
+                                "注意休息，别太累啦",
+                                "一切正常，Hub 运转良好"
                             ).random()
                         },
                         modifier = Modifier.size(petBoxSize)
@@ -769,28 +773,41 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 }
             }
 
-            // Liquid Glass speech bubble positioned cleanly to the RIGHT of the pet
-            petBubble?.let { msg ->
+            // Speech bubble positioned cleanly to the RIGHT of the pet
+            AnimatedVisibility(
+                visible = petBubble != null,
+                enter = fadeIn(appleTween(220)) + scaleIn(
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0f, 0.5f),
+                    animationSpec = appleSpring()
+                ),
+                exit = fadeOut(appleTween(180)) + scaleOut(
+                    targetScale = 0.94f,
+                    transformOrigin = TransformOrigin(0f, 0.5f),
+                    animationSpec = appleTween(180)
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = petBoxSize + 6.dp, bottom = 54.dp)
+                    .graphicsLayer {
+                        translationX = oledOffsetX * 0.5f
+                        translationY = oledOffsetY * 0.5f
+                    }
+            ) {
                 Box(
                     Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = petBoxSize + 6.dp, bottom = 54.dp)
-                        .graphicsLayer {
-                            translationX = oledOffsetX * 0.5f
-                            translationY = oledOffsetY * 0.5f
-                        }
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.verticalGradient(listOf(Color(0xCC1E1F24), Color(0xDF131418))))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF1C1C1E))
                         .border(
-                            0.55.dp,
-                            Brush.verticalGradient(listOf(GlassSpecularTop, GlassSpecularBottom)),
-                            RoundedCornerShape(16.dp)
+                            0.5.dp,
+                            Color.White.copy(alpha = 0.08f),
+                            RoundedCornerShape(14.dp)
                         )
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        msg,
-                        color = Color.White,
+                        petBubble.orEmpty(),
+                        color = StandByIvory,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         style = TextStyle(fontFeatureSettings = "tnum")
@@ -799,37 +816,39 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
             }
         }
 
-        // ---------- Fullscreen AI alert (always mounted, internal AnimatedVisibility) ----------
-        IosAiFullscreenAlertModal(
-            event = fullscreenAlertEvent,
-            remainingSeconds = fullscreenRemSec,
-            progress = fullscreenProgress,
-            onDismissToPill = { fullscreenAlertEvent = null },
-            onMarkHandled = { ev -> ackAiEventItem(ev) }
-        )
+        if (clockCfg.aiOverlayEnabled) {
+            // ---------- Fullscreen AI alert (always mounted, internal AnimatedVisibility) ----------
+            IosAiFullscreenAlertModal(
+                event = fullscreenAlertEvent,
+                onDismissToPill = { fullscreenAlertEvent = null },
+                onMarkHandled = { ev -> ackAiEventItem(ev) },
+                onDecide = { ev, act -> decideAiEventItem(ev, act) }
+            )
 
-        // ---------- Notification sheet (always mounted, internal AnimatedVisibility) ----------
-        IosAiNotificationSheet(
-            visible = showAiSheet,
-            events = aiEvents,
-            onDismiss = { showAiSheet = false },
-            onAck = { ev -> ackAiEventItem(ev) },
-            onDelete = { ev -> deleteAiEventItem(ev) },
-            onClearAll = { clearAllAiEvents() }
-        )
+            // ---------- Notification sheet (always mounted, internal AnimatedVisibility) ----------
+            IosAiNotificationSheet(
+                visible = showAiSheet,
+                events = aiEvents,
+                onDismiss = { showAiSheet = false },
+                onAck = { ev -> ackAiEventItem(ev) },
+                onDecide = { ev, act -> decideAiEventItem(ev, act) },
+                onDelete = { ev -> deleteAiEventItem(ev) },
+                onClearAll = { clearAllAiEvents() }
+            )
+        }
 
         // ---------- Appearance dialog (origin-aware AnimatedVisibility) ----------
         AnimatedVisibility(
             visible = showAppearance,
-            enter = fadeIn(tween(220)) + scaleIn(
-                initialScale = 0.92f,
+            enter = fadeIn(appleTween(240)) + scaleIn(
+                initialScale = 0.94f,
                 transformOrigin = TransformOrigin(0.12f, 0.06f),
-                animationSpec = tween(220, easing = FlipCardEasing)
+                animationSpec = appleSpring()
             ),
-            exit = fadeOut(tween(180)) + scaleOut(
-                targetScale = 0.92f,
+            exit = fadeOut(appleTween(200)) + scaleOut(
+                targetScale = 0.94f,
                 transformOrigin = TransformOrigin(0.12f, 0.06f),
-                animationSpec = tween(180)
+                animationSpec = appleTween(200)
             )
         ) {
             HubClockAppearanceDialog(
@@ -860,15 +879,15 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         // ---------- World clock dialog (origin-aware AnimatedVisibility) ----------
         AnimatedVisibility(
             visible = showWorldClock,
-            enter = fadeIn(tween(220)) + scaleIn(
-                initialScale = 0.92f,
+            enter = fadeIn(appleTween(240)) + scaleIn(
+                initialScale = 0.94f,
                 transformOrigin = TransformOrigin(0.24f, 0.06f),
-                animationSpec = tween(220, easing = FlipCardEasing)
+                animationSpec = appleSpring()
             ),
-            exit = fadeOut(tween(180)) + scaleOut(
-                targetScale = 0.92f,
+            exit = fadeOut(appleTween(200)) + scaleOut(
+                targetScale = 0.94f,
                 transformOrigin = TransformOrigin(0.24f, 0.06f),
-                animationSpec = tween(180)
+                animationSpec = appleTween(200)
             )
         ) {
             HubWorldClockDialog(
@@ -880,7 +899,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
     }
 }
 
-// ---------- LiquidGlassPill (unified 36dp/32dp top & strip pill) ----------
+// ---------- LiquidGlassPill (iOS 26 36dp 液态玻璃控制胶囊) ----------
 @Composable
 private fun LiquidGlassPill(
     height: Dp = 36.dp,
@@ -892,21 +911,20 @@ private fun LiquidGlassPill(
     Row(
         modifier = modifier
             .height(height)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xD916171C), Color(0xE8101115))))
-            .border(
-                width = 0.55.dp,
-                brush = Brush.verticalGradient(listOf(GlassSpecularTop, GlassSpecularBottom)),
-                shape = shape
+            .liquidGlassSurface(
+                shape = shape,
+                isLight = false,
+                baseAlpha = 0.62f,
+                borderWidth = 0.75.dp
             )
-            .then(if (onClick != null) Modifier.iosPressScale(0.95f, onClick) else Modifier)
+            .then(if (onClick != null) Modifier.iosPressScale(0.97f, onClick) else Modifier)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content
     )
 }
 
-// ---------- StandByFlipCard (Apple StandBy × iOS 26 Liquid Glass 3D flip card) ----------
+// ---------- StandByFlipCard (Apple StandBy 3D flip card) ----------
 @Composable
 private fun StandByFlipCard(
     value: String,
@@ -932,7 +950,7 @@ private fun StandByFlipCard(
             flipAnim.snapTo(0f)
             flipAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 260, easing = FlipCardEasing)
+                animationSpec = appleTween(durationMs = 260)
             )
         }
     }
@@ -941,29 +959,16 @@ private fun StandByFlipCard(
     val shape = RoundedCornerShape(corner)
     val halfHeight = cardHeight / 2f
     val digitSp = minOf(cardWidth.value * 0.72f, cardHeight.value * 0.70f).sp
-    val labelSp = if (cardWidth >= 220.dp) 13.sp else 11.sp
+    val labelSp = if (cardWidth >= 220.dp) 13.sp else 12.sp
     val secondsSp = if (cardWidth >= 220.dp) 22.sp else 16.sp
 
-    val topBrush = remember(cardColor) {
-        Brush.verticalGradient(
-            listOf(
-                cardColor.copy(alpha = 0.88f),
-                cardColor.copy(alpha = 0.78f)
-            )
-        )
-    }
-    val bottomBrush = remember(cardColor) {
-        val darkBottom = Color(
-            red = (cardColor.red * 0.62f).coerceIn(0f, 1f),
-            green = (cardColor.green * 0.62f).coerceIn(0f, 1f),
-            blue = (cardColor.blue * 0.62f).coerceIn(0f, 1f),
-            alpha = 0.94f
-        )
-        Brush.verticalGradient(
-            listOf(
-                cardColor.copy(alpha = 0.80f),
-                darkBottom
-            )
+    val topBg = remember(cardColor) { cardColor }
+    val bottomBg = remember(cardColor) {
+        Color(
+            red = (cardColor.red * 0.86f).coerceIn(0f, 1f),
+            green = (cardColor.green * 0.86f).coerceIn(0f, 1f),
+            blue = (cardColor.blue * 0.86f).coerceIn(0f, 1f),
+            alpha = cardColor.alpha
         )
     }
 
@@ -973,7 +978,6 @@ private fun StandByFlipCard(
     Box(
         modifier = modifier
             .size(cardWidth, cardHeight)
-            .shadow(14.dp, shape, ambientColor = Color(0x66000000))
             .clip(shape)
     ) {
         // Static top half (reveals new value during flip)
@@ -983,7 +987,7 @@ private fun StandByFlipCard(
             cardWidth = cardWidth,
             cardHeight = cardHeight,
             halfHeight = halfHeight,
-            backgroundBrush = topBrush,
+            backgroundColor = topBg,
             digitColor = digitColor,
             fontWeight = fontWeight,
             digitSp = digitSp,
@@ -997,7 +1001,7 @@ private fun StandByFlipCard(
             cardWidth = cardWidth,
             cardHeight = cardHeight,
             halfHeight = halfHeight,
-            backgroundBrush = bottomBrush,
+            backgroundColor = bottomBg,
             digitColor = digitColor,
             fontWeight = fontWeight,
             digitSp = digitSp,
@@ -1014,7 +1018,7 @@ private fun StandByFlipCard(
                     cardWidth = cardWidth,
                     cardHeight = cardHeight,
                     halfHeight = halfHeight,
-                    backgroundBrush = topBrush,
+                    backgroundColor = topBg,
                     digitColor = digitColor,
                     fontWeight = fontWeight,
                     digitSp = digitSp,
@@ -1035,7 +1039,7 @@ private fun StandByFlipCard(
                     cardWidth = cardWidth,
                     cardHeight = cardHeight,
                     halfHeight = halfHeight,
-                    backgroundBrush = bottomBrush,
+                    backgroundColor = bottomBg,
                     digitColor = digitColor,
                     fontWeight = fontWeight,
                     digitSp = digitSp,
@@ -1051,13 +1055,28 @@ private fun StandByFlipCard(
             }
         }
 
-        // Specular Liquid Glass rim border
+        // iOS 26 极克制顶部镜面光泽 + 1px 斜向高光折射边（无彩色发光）
         Box(
             Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.08f),
+                            Color.White.copy(alpha = 0.02f),
+                            Color.Transparent
+                        )
+                    )
+                )
                 .border(
-                    width = 0.6.dp,
-                    brush = Brush.verticalGradient(listOf(GlassSpecularTop, GlassSpecularBottom)),
+                    width = 0.75.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.34f),
+                            Color.White.copy(alpha = 0.08f),
+                            Color.White.copy(alpha = 0.18f)
+                        )
+                    ),
                     shape = shape
                 )
         )
@@ -1127,7 +1146,7 @@ private fun FlipCardHalf(
     cardWidth: Dp,
     cardHeight: Dp,
     halfHeight: Dp,
-    backgroundBrush: Brush,
+    backgroundColor: Color,
     digitColor: Color,
     fontWeight: FontWeight,
     digitSp: androidx.compose.ui.unit.TextUnit,
@@ -1139,7 +1158,7 @@ private fun FlipCardHalf(
             .width(cardWidth)
             .height(halfHeight)
             .clipToBounds()
-            .background(backgroundBrush),
+            .background(backgroundColor),
         contentAlignment = if (isTop) Alignment.TopCenter else Alignment.BottomCenter
     ) {
         Box(

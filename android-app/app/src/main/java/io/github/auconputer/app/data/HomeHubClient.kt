@@ -1,6 +1,9 @@
 package io.github.auconputer.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,7 +42,8 @@ data class AiAssistantEvent(
     val detail: String = "",
     val project: String = "",
     val createdAtMs: Long = 0L,
-    val acked: Boolean = false
+    val acked: Boolean = false,
+    val decision: String = ""
 ) {
     val isApproval: Boolean get() = kind == "approval" || kind == "error"
     val sourceLabel: String
@@ -621,7 +625,8 @@ class HomeHubClient {
         detail = if (o.isNull("detail")) "" else o.optString("detail", ""),
         project = if (o.isNull("project")) "" else o.optString("project", ""),
         createdAtMs = o.optLong("created_at_ms", 0L),
-        acked = o.optBoolean("acked", false)
+        acked = o.optBoolean("acked", false),
+        decision = if (o.isNull("decision")) "" else o.optString("decision", "")
     )
 
     suspend fun fetchAiEvents(host: String, port: Int, token: String): Result<AiEventListResult> = runCatching {
@@ -652,6 +657,12 @@ class HomeHubClient {
         true
     }
 
+    suspend fun decideAiEvent(host: String, port: Int, token: String, id: String, action: String): Result<Boolean> = runCatching {
+        val body = JSONObject().put("id", id).put("action", action)
+        requestJson(statusHttp, host, port, "/api/ai/decide", token, body, defaultErr = "提交 AI 审批决策失败")
+        true
+    }
+
     /**
      * 订阅服务端 /api/ai/events SSE 实时流（0 轮询耗电，由调用方协程控制生命周期与退避重连）
      */
@@ -663,7 +674,8 @@ class HomeHubClient {
         onCreated: (AiAssistantEvent) -> Unit,
         onAcked: (List<String>, Boolean) -> Unit,
         onDeleted: (List<String>, Boolean) -> Unit,
-        onResync: () -> Unit
+        onResync: () -> Unit,
+        onDecided: (id: String, action: String) -> Unit = { _, _ -> }
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${SharedHttpPool.buildUrlFor(host, port, isNas = false)}/api/ai/events"
@@ -672,45 +684,67 @@ class HomeHubClient {
                 .header("Accept", "text/event-stream")
                 .apply { if (token.isNotBlank()) header("X-Hub-Token", token) }
                 .build()
-            streamHttp.newCall(req).execute().use { resp ->
-                if (resp.code == 401) error("Hub Token 鉴权失败")
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val stream = resp.body?.byteStream() ?: error("无 SSE 流")
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val payload = line.removePrefix("data:").trim()
-                        if (payload.isEmpty() || payload == "ping") continue
-                        val j = runCatching { JSONObject(payload) }.getOrNull() ?: continue
-                        when (j.optString("op")) {
-                            "snapshot" -> {
-                                val arr = j.optJSONArray("events")
-                                val list = ArrayList<AiAssistantEvent>()
-                                if (arr != null) {
-                                    for (i in 0 until arr.length()) {
-                                        arr.optJSONObject(i)?.let { list += parseAiEvent(it) }
+            val call = streamHttp.newCall(req)
+            val job = currentCoroutineContext()[Job]
+            val cancelHandle = job?.invokeOnCompletion { runCatching { call.cancel() } }
+            try {
+                call.execute().use { resp ->
+                    if (resp.code == 401) error("Hub Token 鉴权失败")
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val stream = resp.body?.byteStream() ?: error("无 SSE 流")
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var currentEvent = ""
+                        while (currentCoroutineContext().isActive) {
+                            val line = reader.readLine() ?: break
+                            if (line.isBlank()) {
+                                currentEvent = ""
+                                continue
+                            }
+                            if (line.startsWith("event:")) {
+                                currentEvent = line.removePrefix("event:").trim()
+                                continue
+                            }
+                            if (!line.startsWith("data:")) continue
+                            val payload = line.removePrefix("data:").trim()
+                            if (payload.isEmpty() || payload == "ping") continue
+                            val j = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                            val op = j.optString("op").ifBlank { currentEvent }
+                            when (op) {
+                                "snapshot" -> {
+                                    val arr = j.optJSONArray("events")
+                                    val list = ArrayList<AiAssistantEvent>()
+                                    if (arr != null) {
+                                        for (i in 0 until arr.length()) {
+                                            arr.optJSONObject(i)?.let { list += parseAiEvent(it) }
+                                        }
                                     }
+                                    onSnapshot(list)
                                 }
-                                onSnapshot(list)
+                                "created" -> j.optJSONObject("event")?.let { onCreated(parseAiEvent(it)) }
+                                "acked" -> {
+                                    val ids = mutableListOf<String>()
+                                    val arr = j.optJSONArray("ids")
+                                    if (arr != null) for (i in 0 until arr.length()) ids += arr.optString(i)
+                                    onAcked(ids, j.optBoolean("all", false))
+                                }
+                                "deleted" -> {
+                                    val ids = mutableListOf<String>()
+                                    val arr = j.optJSONArray("ids")
+                                    if (arr != null) for (i in 0 until arr.length()) ids += arr.optString(i)
+                                    onDeleted(ids, j.optBoolean("all", false))
+                                }
+                                "decided" -> {
+                                    val id = j.optString("id", "")
+                                    val action = j.optString("action", "")
+                                    if (id.isNotBlank()) onDecided(id, action)
+                                }
+                                "resync" -> onResync()
                             }
-                            "created" -> j.optJSONObject("event")?.let { onCreated(parseAiEvent(it)) }
-                            "acked" -> {
-                                val ids = mutableListOf<String>()
-                                val arr = j.optJSONArray("ids")
-                                if (arr != null) for (i in 0 until arr.length()) ids += arr.optString(i)
-                                onAcked(ids, j.optBoolean("all", false))
-                            }
-                            "deleted" -> {
-                                val ids = mutableListOf<String>()
-                                val arr = j.optJSONArray("ids")
-                                if (arr != null) for (i in 0 until arr.length()) ids += arr.optString(i)
-                                onDeleted(ids, j.optBoolean("all", false))
-                            }
-                            "resync" -> onResync()
                         }
                     }
                 }
+            } finally {
+                cancelHandle?.dispose()
             }
         }
     }

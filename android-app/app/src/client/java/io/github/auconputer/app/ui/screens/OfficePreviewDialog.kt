@@ -41,8 +41,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.auconputer.app.data.ExcelSheet
 import io.github.auconputer.app.data.OfficeDocumentCodec
 import io.github.auconputer.app.data.ParsedOfficeDoc
@@ -129,10 +127,7 @@ fun OfficePreviewDialog(
         canvasScale = 1f; panX = 0f; panY = 0f
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
+    Box(Modifier.fillMaxSize()) {
         Surface(Modifier.fillMaxSize(), color = bg) {
             Column(Modifier.fillMaxSize()) {
                 // ---- Viewport: pinch scales canvas only, font size untouched ----

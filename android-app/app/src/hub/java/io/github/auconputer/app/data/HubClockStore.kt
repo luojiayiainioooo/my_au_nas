@@ -28,9 +28,9 @@ data class HubClockConfig(
     val worldZoneIds: List<String> = listOf("Asia/Shanghai", "Asia/Tokyo", "Europe/London", "America/New_York"),
     val bgImagePath: String = "",
     val bgScrimAlpha: Float = 0.42f,
-    val clockTextColorHex: String = "#F8FAFC",
-    val clockAccentColorHex: String = "#2DD4BF",
-    val cardTintColorHex: String = "#141B2D",
+    val clockTextColorHex: String = "#F5F5F7",
+    val clockAccentColorHex: String = "#0A84FF",
+    val cardTintColorHex: String = "#1C1C1E",
     val oledPixelShiftEnabled: Boolean = true,
     val autoAmbientBrightness: Boolean = true,
     val thermalGuardEnabled: Boolean = true,
@@ -43,6 +43,7 @@ data class HubClockConfig(
     val clockFontWeight: Int = 800,
     val aiChimeEnabled: Boolean = true,
     val aiNightMuteEnabled: Boolean = true,
+    val aiOverlayEnabled: Boolean = false,
     val petMode: String = "chibi",
     val petSkin: String = "classic"
 )
@@ -70,6 +71,7 @@ class HubClockStore(private val context: Context) {
         val FONT_WEIGHT = intPreferencesKey("clock_font_weight")
         val AI_CHIME = booleanPreferencesKey("ai_chime_enabled")
         val AI_NIGHT_MUTE = booleanPreferencesKey("ai_night_mute_enabled")
+        val AI_OVERLAY = booleanPreferencesKey("ai_overlay_enabled")
         val PET_MODE = stringPreferencesKey("pet_mode")
         val PET_SKIN = stringPreferencesKey("pet_skin")
     }
@@ -88,9 +90,9 @@ class HubClockStore(private val context: Context) {
             worldZoneIds = zones,
             bgImagePath = p[Keys.BG_PATH] ?: "",
             bgScrimAlpha = (p[Keys.BG_SCRIM] ?: 0.42f).coerceIn(0f, 0.92f),
-            clockTextColorHex = p[Keys.TEXT_HEX] ?: "#F8FAFC",
-            clockAccentColorHex = p[Keys.ACCENT_HEX] ?: "#2DD4BF",
-            cardTintColorHex = p[Keys.CARD_HEX] ?: "#141B2D",
+            clockTextColorHex = p[Keys.TEXT_HEX] ?: "#F5F5F7",
+            clockAccentColorHex = p[Keys.ACCENT_HEX] ?: "#0A84FF",
+            cardTintColorHex = p[Keys.CARD_HEX] ?: "#1C1C1E",
             oledPixelShiftEnabled = p[Keys.PIXEL_SHIFT] ?: true,
             autoAmbientBrightness = p[Keys.AUTO_AMBIENT] ?: true,
             thermalGuardEnabled = p[Keys.THERMAL_GUARD] ?: true,
@@ -109,6 +111,7 @@ class HubClockStore(private val context: Context) {
             clockFontWeight = (p[Keys.FONT_WEIGHT] ?: 800).coerceIn(300, 900),
             aiChimeEnabled = p[Keys.AI_CHIME] ?: true,
             aiNightMuteEnabled = p[Keys.AI_NIGHT_MUTE] ?: true,
+            aiOverlayEnabled = p[Keys.AI_OVERLAY] ?: false,
             petMode = p[Keys.PET_MODE] ?: "chibi",
             petSkin = p[Keys.PET_SKIN] ?: "classic"
         )
@@ -137,6 +140,7 @@ class HubClockStore(private val context: Context) {
             p[Keys.FONT_WEIGHT] = cfg.clockFontWeight
             p[Keys.AI_CHIME] = cfg.aiChimeEnabled
             p[Keys.AI_NIGHT_MUTE] = cfg.aiNightMuteEnabled
+            p[Keys.AI_OVERLAY] = cfg.aiOverlayEnabled
             p[Keys.PET_MODE] = cfg.petMode
             p[Keys.PET_SKIN] = cfg.petSkin
         }

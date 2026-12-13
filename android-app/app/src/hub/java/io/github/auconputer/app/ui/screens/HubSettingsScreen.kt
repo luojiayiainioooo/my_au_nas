@@ -3,37 +3,38 @@ package io.github.auconputer.app.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.auconputer.app.data.ServerConfig
+import io.github.auconputer.app.ui.glass.IosGroupedRow
+import io.github.auconputer.app.ui.glass.IosGroupedSection
+import io.github.auconputer.app.ui.glass.IosLargeHeader
 import io.github.auconputer.app.ui.glass.IosSwitch
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
-import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LocalThemeAppearance
 
@@ -50,117 +51,111 @@ fun HubSettingsScreen(
     var hubPortText by remember(config.hubPort) { mutableStateOf(config.hubPort.toString()) }
     var hubToken by remember(config.hubToken) { mutableStateOf(config.hubToken) }
     var useRootFeatures by remember(config.hubUseRootFeatures) { mutableStateOf(config.hubUseRootFeatures) }
+    var showThemeStudio by remember { mutableStateOf(false) }
+    val currentAppearance = LocalThemeAppearance.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = "服务端中枢配置",
-            color = LiquidPalette.TextPrimary,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
-        )
+        IosLargeHeader(title = "中枢配置")
 
-        LiquidGlassCard {
-            Text("本机连接参数（固定连接 127.0.0.1）", color = LiquidPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
-
+        IosGroupedSection(title = "本机连接 (127.0.0.1)") {
             val tfColors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = LiquidPalette.FireflyTeal,
-                unfocusedBorderColor = LiquidPalette.GlassRimDim,
+                unfocusedBorderColor = LiquidPalette.CardBorder,
+                focusedContainerColor = LiquidPalette.SecondarySurface,
+                unfocusedContainerColor = LiquidPalette.SecondarySurface,
                 focusedTextColor = LiquidPalette.TextPrimary,
                 unfocusedTextColor = LiquidPalette.TextPrimary,
                 focusedLabelColor = LiquidPalette.FireflyTeal,
-                unfocusedLabelColor = LiquidPalette.TextMuted
+                unfocusedLabelColor = LiquidPalette.TextSecondary
             )
 
-            OutlinedTextField(
-                value = terminalName,
-                onValueChange = { terminalName = it },
-                label = { Text("中枢名称") },
-                singleLine = true,
-                colors = tfColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = hubPortText,
-                onValueChange = { hubPortText = it.filter { c -> c.isDigit() } },
-                label = { Text("本机 Home Hub 端口 (默认 5245)") },
-                singleLine = true,
-                colors = tfColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = hubToken,
-                onValueChange = { hubToken = it },
-                label = { Text("Home Hub Token (X-Hub-Token)") },
-                singleLine = true,
-                colors = tfColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        LiquidGlassCard {
-            var showThemeStudio by remember { mutableStateOf(false) }
-            val currentAppearance = LocalThemeAppearance.current
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("外观与皮肤自定义", color = LiquidPalette.FireflyTeal, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "当前皮肤：${currentAppearance.resolvedPreset().name} · 支持背景图、图标与字体颜色自定义",
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                LiquidGlassButton(
-                    text = "换肤",
-                    icon = Icons.Rounded.Palette,
-                    onClick = { showThemeStudio = true }
+                OutlinedTextField(
+                    value = terminalName,
+                    onValueChange = { terminalName = it },
+                    label = { Text("中枢名称", fontSize = 12.sp) },
+                    textStyle = TextStyle(fontSize = 14.sp),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = tfColors,
+                    modifier = Modifier.fillMaxWidth()
                 )
-            }
-            if (showThemeStudio) {
-                ThemeStudioDialog(
-                    current = currentAppearance,
-                    isFirstLaunch = false,
-                    onDismiss = { showThemeStudio = false }
+                OutlinedTextField(
+                    value = hubPortText,
+                    onValueChange = { hubPortText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Home Hub 端口", fontSize = 12.sp) },
+                    textStyle = TextStyle(fontSize = 14.sp),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = tfColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = hubToken,
+                    onValueChange = { hubToken = it },
+                    label = { Text("Home Hub Token", fontSize = 12.sp) },
+                    textStyle = TextStyle(fontSize = 14.sp),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = tfColors,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
-        LiquidGlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("启用 Root 硬件增强能力", color = LiquidPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "有 Root 时启用电池充电阈值控制与翻页时钟后台强跳；无 Root 设备自动忽略，不报错。",
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 12.sp
+        IosGroupedSection(title = "外观") {
+            IosGroupedRow(
+                title = "外观与皮肤",
+                subtitle = currentAppearance.resolvedPreset().name,
+                icon = Icons.Rounded.Palette,
+                iconTint = LiquidPalette.FireflyTeal,
+                showDivider = false,
+                onClick = { showThemeStudio = true },
+                trailing = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = LiquidPalette.TextMuted
                     )
                 }
-                IosSwitch(
-                    checked = useRootFeatures,
-                    onCheckedChange = { useRootFeatures = it }
-                )
-            }
+            )
+        }
+
+        if (showThemeStudio) {
+            ThemeStudioDialog(
+                current = currentAppearance,
+                isFirstLaunch = false,
+                onDismiss = { showThemeStudio = false }
+            )
+        }
+
+        IosGroupedSection(title = "硬件能力") {
+            IosGroupedRow(
+                title = "启用 Root 增强",
+                subtitle = "充电阈值控制与时钟强跳，无 Root 自动跳过",
+                showDivider = false,
+                trailing = {
+                    IosSwitch(
+                        checked = useRootFeatures,
+                        onCheckedChange = { useRootFeatures = it }
+                    )
+                }
+            )
         }
 
         LiquidGlassButton(
-            text = "保存服务端配置",
+            text = "保存",
             icon = Icons.Rounded.Check,
+            accentStart = LiquidPalette.FireflyTeal,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 val updated = config.copy(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
@@ -43,6 +44,8 @@ import io.github.auconputer.app.data.OfflineTaskItem
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.service.TransferService
+import io.github.auconputer.app.ui.glass.AppleCardRadius
+import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
@@ -96,7 +99,8 @@ fun OfflineDownloadDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xF20F1B33),
+        shape = RoundedCornerShape(AppleCardRadius),
+        containerColor = LiquidPalette.DialogSurface,
         titleContentColor = LiquidPalette.TextPrimary,
         title = {
             Column {
@@ -119,7 +123,7 @@ fun OfflineDownloadDialog(
                     onValueChange = { urlInput = it },
                     placeholder = { Text("粘贴直链、magnet:? 或 B站/YouTube/抖音分享链接", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
                     maxLines = 3,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppleInputRadius),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = LiquidPalette.TextPrimary,
                         unfocusedTextColor = LiquidPalette.TextPrimary,
@@ -133,7 +137,7 @@ fun OfflineDownloadDialog(
                     onValueChange = { targetDir = it },
                     label = { Text("保存到 NAS 目录", color = LiquidPalette.TextSecondary, fontSize = 11.sp) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(AppleInputRadius),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = LiquidPalette.TextPrimary,
                         unfocusedTextColor = LiquidPalette.TextPrimary,
@@ -182,7 +186,7 @@ fun OfflineDownloadDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(tasks, key = { it.id }) { t ->
-                            LiquidGlassCard(cornerRadius = 12.dp, contentPadding = 10.dp) {
+                            LiquidGlassCard(cornerRadius = AppleInputRadius, contentPadding = 10.dp) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -223,7 +227,7 @@ fun OfflineDownloadDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(shape = CircleShape, onClick = onDismiss) {
                 Text("关闭", color = LiquidPalette.FireflyTeal)
             }
         }

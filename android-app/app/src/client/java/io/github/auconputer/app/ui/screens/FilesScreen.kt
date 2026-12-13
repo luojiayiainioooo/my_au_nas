@@ -8,9 +8,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,6 +105,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,6 +113,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -130,11 +134,20 @@ import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.service.MediaPlaybackService
 import io.github.auconputer.app.service.MediaQueueItem
 import io.github.auconputer.app.service.TransferService
+import io.github.auconputer.app.ui.glass.AnimatedPreviewDialogHost
+import io.github.auconputer.app.ui.glass.AppleButtonRadius
+import io.github.auconputer.app.ui.glass.AppleCardRadius
+import io.github.auconputer.app.ui.glass.AppleDockRadius
+import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidPillBadge
 import io.github.auconputer.app.ui.glass.LiquidProgressBar
+import io.github.auconputer.app.ui.glass.iosBouncySpring
+import io.github.auconputer.app.ui.glass.liquidGlassSurface
+import io.github.auconputer.app.ui.glass.predictiveBackGraphicsLayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -287,7 +300,12 @@ private fun isArchiveFile(name: String): Boolean {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
+fun FilesScreen(
+    config: ServerConfig,
+    onBackToHome: () -> Unit = {},
+    isActiveTab: Boolean = true,
+    onInternalBackActiveChange: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val client = remember { OpenListClient() }
@@ -457,21 +475,54 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         loading = false
     }
 
-    // 拦截网盘页面的系统返回手势（右滑）：优先退出多选/搜索/回收站/返回上级目录，根目录再返回主控页，避免误退 App
-    BackHandler(enabled = true) {
-        when {
-            multiSelectMode -> exitMultiSelect()
-            showSearchBar || globalSearchResults != null -> {
-                showSearchBar = false
-                searchQuery = ""
-                globalSearchResults = null
+    // 拦截网盘内部的系统可预测返回手势：优先退出多选/搜索/回收站/返回上级目录；根目录交由主容器可预测返回首页
+    val hasInternalBack = multiSelectMode || showSearchBar || globalSearchResults != null || isTrashMode || currentPath != "/"
+    LaunchedEffect(hasInternalBack) {
+        onInternalBackActiveChange(hasInternalBack)
+    }
+
+    val dirBackProgress = remember { Animatable(0f) }
+    var dirBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val dirEntryScale = remember { Animatable(1f) }
+    var prevAnimatedPath by remember { mutableStateOf(currentPath) }
+    LaunchedEffect(currentPath) {
+        if (currentPath != prevAnimatedPath) {
+            prevAnimatedPath = currentPath
+            dirEntryScale.snapTo(0.955f)
+            dirEntryScale.animateTo(1f, animationSpec = iosBouncySpring())
+        }
+    }
+
+    PredictiveBackHandler(enabled = isActiveTab && hasInternalBack) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                dirBackEdge = event.swipeEdge
+                dirBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
             }
-            isTrashMode -> scope.launch { loadDir("/", false) }
-            currentPath != "/" -> {
-                val parent = currentPath.trimEnd('/').substringBeforeLast('/').ifBlank { "/" }
-                scope.launch { loadDir(parent, false) }
+            when {
+                multiSelectMode -> exitMultiSelect()
+                showSearchBar || globalSearchResults != null -> {
+                    showSearchBar = false
+                    searchQuery = ""
+                    globalSearchResults = null
+                }
+                isTrashMode -> scope.launch { loadDir("/", false) }
+                currentPath != "/" -> {
+                    val parent = currentPath.trimEnd('/').substringBeforeLast('/').ifBlank { "/" }
+                    scope.launch { loadDir(parent, false) }
+                }
+                else -> onBackToHome()
             }
-            else -> onBackToHome()
+            scope.launch {
+                if (dirBackProgress.value < 0.05f) {
+                    dirBackProgress.snapTo(0.42f)
+                }
+                dirBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
+            }
+        } catch (e: CancellationException) {
+            scope.launch {
+                dirBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
+            }
         }
     }
 
@@ -745,7 +796,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     if (showMkdirDialog) {
         AlertDialog(
             onDismissRequest = { showMkdirDialog = false },
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
             title = { Text("新建文件夹", fontWeight = FontWeight.Bold) },
             text = {
@@ -753,6 +805,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                     value = mkdirName,
                     onValueChange = { mkdirName = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(AppleInputRadius),
                     placeholder = { Text("输入文件夹名称", color = LiquidPalette.TextMuted) },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = LiquidPalette.TextPrimary,
@@ -786,7 +839,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         val count = selectedNames.size
         AlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
             textContentColor = LiquidPalette.TextSecondary,
             title = { Text(if (isTrashMode) "确认永久删除？" else "移入回收站？", fontWeight = FontWeight.Bold) },
@@ -813,7 +867,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     if (showEmptyTrashConfirm) {
         AlertDialog(
             onDismissRequest = { showEmptyTrashConfirm = false },
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
             textContentColor = LiquidPalette.TextSecondary,
             title = { Text("确认清空回收站？", fontWeight = FontWeight.Bold) },
@@ -843,7 +898,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
             title = { Text("重命名", fontWeight = FontWeight.Bold) },
             text = {
@@ -851,6 +907,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                     value = renameText,
                     onValueChange = { renameText = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(AppleInputRadius),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = LiquidPalette.TextPrimary,
                         unfocusedTextColor = LiquidPalette.TextPrimary,
@@ -910,7 +967,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         val prog = archiveProgress
         AlertDialog(
             onDismissRequest = {},
-            containerColor = Color(0xEE0F1B33),
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             titleContentColor = LiquidPalette.TextPrimary,
             title = { Text("正在处理", fontWeight = FontWeight.Bold) },
             text = {
@@ -951,7 +1009,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     privateEnterTarget?.let { (lockedRoot, targetPath) ->
         AlertDialog(
             onDismissRequest = { privateEnterTarget = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("🔒 隐私文件夹验证", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -960,6 +1019,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = privateEnterPwd,
                         onValueChange = { privateEnterPwd = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("隐私密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -998,7 +1058,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     privateSetupTarget?.let { (fullPath, dirName) ->
         AlertDialog(
             onDismissRequest = { privateSetupTarget = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("🔒 设为隐私文件夹「$dirName」", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1011,6 +1072,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = privateSetupPwd1,
                         onValueChange = { privateSetupPwd1 = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("设置隐私密码（至少 4 位）") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1023,6 +1085,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = privateSetupPwd2,
                         onValueChange = { privateSetupPwd2 = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("再次确认密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1070,7 +1133,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     privateRemoveTarget?.let { (fullPath, dirName) ->
         AlertDialog(
             onDismissRequest = { privateRemoveTarget = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("🔓 取消隐私保护「$dirName」", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1079,6 +1143,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = privateRemovePwd,
                         onValueChange = { privateRemovePwd = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("原隐私密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1140,7 +1205,10 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         previewGallery = items to idx
     }
 
-    previewGallery?.let { (galleryItems, startIdx) ->
+    AnimatedPreviewDialogHost(
+        targetState = previewGallery,
+        onDismissRequest = { previewGallery = null }
+    ) { (galleryItems, startIdx), requestClose ->
         ImagePreviewDialog(
             photos = galleryItems,
             initialIndex = startIdx,
@@ -1159,7 +1227,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 TransferService.startDownload(context, photo.fullPath, photo.name)
                 Toast.makeText(context, "⬇️ 已转入后台下载: ${photo.name}", Toast.LENGTH_SHORT).show()
             },
-            onDismiss = { previewGallery = null }
+            onDismiss = requestClose
         )
     }
 
@@ -1179,37 +1247,46 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         ).onSuccess { loadDir(currentPath, forceRefresh = true) }
     }
 
-    previewText?.let { (name, url, fullPath) ->
+    AnimatedPreviewDialogHost(
+        targetState = previewText,
+        onDismissRequest = { previewText = null }
+    ) { (name, url, fullPath), requestClose ->
         TextPreviewDialog(
             fileName = name,
             fileUrl = url,
             onSaveToNas = { editedFile -> saveEditedFileToNas(fullPath, name, editedFile) },
-            onDismiss = { previewText = null }
+            onDismiss = requestClose
         )
     }
 
-    previewPdf?.let { (name, url, fullPath) ->
+    AnimatedPreviewDialogHost(
+        targetState = previewPdf,
+        onDismissRequest = { previewPdf = null }
+    ) { (name, url, fullPath), requestClose ->
         PdfPreviewDialog(
             fileName = name,
             fileUrl = url,
             onDownload = {
-                previewPdf = null
+                requestClose()
                 TransferService.startDownload(context, fullPath, name)
                 Toast.makeText(context, "⬇️ 已转入后台下载: $name", Toast.LENGTH_SHORT).show()
             },
             onOpenExternal = {
                 openStreamInExternalApp(context, url, PreviewKind.PDF, name)
             },
-            onDismiss = { previewPdf = null }
+            onDismiss = requestClose
         )
     }
 
-    previewOffice?.let { (name, url, fullPath) ->
+    AnimatedPreviewDialogHost(
+        targetState = previewOffice,
+        onDismissRequest = { previewOffice = null }
+    ) { (name, url, fullPath), requestClose ->
         OfficePreviewDialog(
             fileName = name,
             fileUrl = url,
             onDownload = {
-                previewOffice = null
+                requestClose()
                 TransferService.startDownload(context, fullPath, name)
                 Toast.makeText(context, "⬇️ 已转入后台下载: $name", Toast.LENGTH_SHORT).show()
             },
@@ -1217,22 +1294,25 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 openStreamInExternalApp(context, url, PreviewKind.OFFICE, name)
             },
             onSaveToNas = { editedFile -> saveEditedFileToNas(fullPath, name, editedFile) },
-            onDismiss = { previewOffice = null }
+            onDismiss = requestClose
         )
     }
 
-    if (showMediaPlayer && mediaState.active) {
+    AnimatedPreviewDialogHost(
+        targetState = if (showMediaPlayer && mediaState.active) mediaState else null,
+        onDismissRequest = { showMediaPlayer = false }
+    ) { activeMedia, requestClose ->
         MediaPlayerDialog(
-            title = mediaState.title,
-            isVideo = mediaState.isVideo,
-            queueIndex = mediaState.queueIndex,
-            queueSize = mediaState.queueSize,
-            resumedFromMs = mediaState.resumedFromMs,
+            title = activeMedia.title,
+            isVideo = activeMedia.isVideo,
+            queueIndex = activeMedia.queueIndex,
+            queueSize = activeMedia.queueSize,
+            resumedFromMs = activeMedia.resumedFromMs,
             onPrev = { MediaPlaybackService.skipPrevious(context) },
             onNext = { MediaPlaybackService.skipNext(context) },
-            onMinimizeToBackground = { showMediaPlayer = false },
+            onMinimizeToBackground = requestClose,
             onStopAndClose = {
-                showMediaPlayer = false
+                requestClose()
                 MediaPlaybackService.stopPlayback(context)
             }
         )
@@ -1242,7 +1322,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     compressPromptTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { compressPromptTargets = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("打包压缩（${targets.size} 项）", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1255,6 +1336,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = compressPasswordInput,
                         onValueChange = { compressPasswordInput = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("可选压缩密码（留空不加密）") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1283,7 +1365,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     extractPasswordTarget?.let { (fullPath, fileName) ->
         AlertDialog(
             onDismissRequest = { extractPasswordTarget = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("输入解压密码", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1292,6 +1375,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = extractPasswordInput,
                         onValueChange = { extractPasswordInput = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("解压密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1321,7 +1405,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     vaultLockTarget?.let { (fullPath, dirName) ->
         AlertDialog(
             onDismissRequest = { vaultLockTarget = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("🔒 加密文件夹「$dirName」", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1334,6 +1419,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = vaultLockPwd1,
                         onValueChange = { vaultLockPwd1 = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("设置加密密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1346,6 +1432,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = vaultLockPwd2,
                         onValueChange = { vaultLockPwd2 = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("再次确认密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1392,7 +1479,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     vaultUnlockTarget?.let { (fullPath, fileName) ->
         AlertDialog(
             onDismissRequest = { vaultUnlockTarget = null },
-            containerColor = LiquidPalette.MidnightNavy,
+            shape = RoundedCornerShape(AppleCardRadius),
+            containerColor = LiquidPalette.DialogSurface,
             title = { Text("🔓 解锁加密保险箱", color = LiquidPalette.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1401,6 +1489,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         value = vaultUnlockPwd,
                         onValueChange = { vaultUnlockPwd = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(AppleInputRadius),
                         visualTransformation = PasswordVisualTransformation(),
                         label = { Text("保险箱密码") },
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1438,7 +1527,8 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     selectedItem?.let { item ->
         ModalBottomSheet(
             onDismissRequest = { selectedItem = null },
-            containerColor = Color(0xF00D182D),
+            shape = RoundedCornerShape(topStart = AppleDockRadius, topEnd = AppleDockRadius),
+            containerColor = LiquidPalette.DialogSurface,
             contentColor = LiquidPalette.TextPrimary
         ) {
             val fullPath = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
@@ -1750,13 +1840,26 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .predictiveBackGraphicsLayer(
+                progress = dirBackProgress.value,
+                swipeEdge = dirBackEdge,
+                maxCornerDp = 28f
+            )
+            .graphicsLayer {
+                val s = dirEntryScale.value
+                scaleX = s
+                scaleY = s
+            }
             .padding(horizontal = 18.dp)
             .padding(top = 14.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // 顶部路径与操作栏
+        // 顶部路径与操作栏（iOS 26 液态玻璃浮层顶栏）
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassSurface(shape = RoundedCornerShape(AppleButtonRadius))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1904,23 +2007,31 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = {
-                        searchQuery = it
-                        if (it.isBlank()) globalSearchResults = null
-                    },
-                    singleLine = true,
-                    placeholder = { Text("输入文件名（当前目录实时滤，点右侧全盘搜）", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = LiquidPalette.TextPrimary,
-                        unfocusedTextColor = LiquidPalette.TextPrimary,
-                        focusedBorderColor = LiquidPalette.FireflyTeal,
-                        unfocusedBorderColor = Color(0x38FFFFFF)
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .liquidGlassSurface(shape = RoundedCornerShape(AppleButtonRadius))
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = {
+                            searchQuery = it
+                            if (it.isBlank()) globalSearchResults = null
+                        },
+                        singleLine = true,
+                        placeholder = { Text("输入文件名（当前目录实时滤，点右侧全盘搜）", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
+                        shape = RoundedCornerShape(AppleButtonRadius),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LiquidPalette.TextPrimary,
+                            unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 LiquidGlassButton(
                     text = if (searchingGlobal) "..." else "全盘搜",
                     icon = Icons.Rounded.Search,
@@ -1939,10 +2050,15 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(FileTypeFilter.entries) { f ->
                     val sel = typeFilter == f
-                    LiquidPillBadge(
-                        tint = if (sel) Color(0x442DD4BF) else Color(0x18FFFFFF),
-                        borderTint = if (sel) LiquidPalette.FireflyTeal else Color(0x30FFFFFF),
-                        modifier = Modifier.clickable { typeFilter = f }
+                    Box(
+                        modifier = Modifier
+                            .liquidGlassSurface(
+                                shape = CircleShape,
+                                tintColor = if (sel) LiquidPalette.FireflyTeal.copy(alpha = 0.18f) else Color.Transparent
+                            )
+                            .clickable { typeFilter = f }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(f.label, color = if (sel) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary, fontSize = 12.sp)
                     }
@@ -1954,7 +2070,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         if (multiSelectMode && selectedNames.isNotEmpty()) {
             val chosenItems = displayedFiles.filter { it.name in selectedNames }
             val chosenNames = chosenItems.map { it.name }
-            LiquidGlassCard(contentPadding = 12.dp, tintColor = Color(0x2A0EA5E9)) {
+            LiquidGlassCard(contentPadding = 12.dp, tintColor = LiquidPalette.FireflyTeal.copy(alpha = 0.10f)) {
                 LiquidGlassButton(
                     text = "批量下载到手机 (${chosenItems.size} 项)",
                     icon = Icons.Rounded.Download,
@@ -2046,7 +2162,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
         // 网盘剪贴板粘贴快捷条
         clipboard?.let { clip ->
             if (!isTrashMode) {
-                LiquidGlassCard(contentPadding = 12.dp, tintColor = Color(0x2E2DD4BF)) {
+                LiquidGlassCard(contentPadding = 12.dp, tintColor = LiquidPalette.FireflyTeal.copy(alpha = 0.10f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2195,7 +2311,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                 }
                 items(gResults, key = { it.path }) { hit ->
                     LiquidGlassCard(
-                        cornerRadius = 16.dp,
+                        cornerRadius = 24.dp,
                         contentPadding = 12.dp,
                         modifier = Modifier.clickable {
                             globalSearchResults = null
@@ -2314,7 +2430,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(CircleShape)
                                             .background(LiquidPalette.FireflyTeal.copy(alpha = 0.14f))
                                             .clickable {
                                                 if (!multiSelectMode) multiSelectMode = true
@@ -2420,9 +2536,9 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                         buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
                     } else ""
                     LiquidGlassCard(
-                        cornerRadius = 18.dp,
+                        cornerRadius = 24.dp,
                         contentPadding = 13.dp,
-                        tintColor = if (isChecked) Color(0x332DD4BF) else Color(0x1CFFFFFF),
+                        tintColor = if (isChecked) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else Color.Transparent,
                         modifier = Modifier.combinedClickable(
                             onClick = {
                                 if (multiSelectMode) {
@@ -2465,7 +2581,7 @@ fun FilesScreen(config: ServerConfig, onBackToHome: () -> Unit = {}) {
                                 Box(
                                     modifier = Modifier
                                         .size(44.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(Color(0x28000000)),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -2568,9 +2684,9 @@ private fun GridMediaTile(
     onLongClick: () -> Unit
 ) {
     LiquidGlassCard(
-        cornerRadius = 14.dp,
+        cornerRadius = 22.dp,
         contentPadding = 0.dp,
-        tintColor = if (isChecked) Color(0x442DD4BF) else Color(0x1CFFFFFF),
+        tintColor = if (isChecked) LiquidPalette.FireflyTeal.copy(alpha = 0.20f) else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
@@ -2675,10 +2791,15 @@ private fun ActionChip(
     highlighted: Boolean,
     onClick: () -> Unit
 ) {
-    LiquidPillBadge(
-        tint = if (highlighted) Color(0x382DD4BF) else Color(0x1CFFFFFF),
-        borderTint = if (highlighted) LiquidPalette.FireflyTeal else Color(0x32FFFFFF),
-        modifier = Modifier.clickable(onClick = onClick)
+    Box(
+        modifier = Modifier
+            .liquidGlassSurface(
+                shape = CircleShape,
+                tintColor = if (highlighted) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else Color.Transparent
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(icon, contentDescription = null, tint = if (highlighted) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary, modifier = Modifier.size(15.dp))

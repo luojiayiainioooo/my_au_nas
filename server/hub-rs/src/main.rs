@@ -1163,6 +1163,8 @@ struct AiIdActionReq {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    dedupe_key: Option<String>,
+    #[serde(default)]
     all: bool,
 }
 
@@ -1190,6 +1192,14 @@ async fn get_ai_list(State(st): State<AppState>, headers: HeaderMap) -> Response
     Json(st.ai_events.list_summary()).into_response()
 }
 
+#[derive(Deserialize)]
+struct AiDecideReq {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    action: String,
+}
+
 async fn post_ai_ack(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -1201,6 +1211,27 @@ async fn post_ai_ack(
     Json(st.ai_events.ack(body.id.as_deref(), body.all)).into_response()
 }
 
+async fn post_ai_decide(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AiDecideReq>,
+) -> Response {
+    if !check_auth_header_only(&headers) {
+        return unauthorized();
+    }
+    match st.ai_events.decide(&body.id, &body.action) {
+        Ok(v) => Json(v).into_response(),
+        Err(code) => {
+            let status = if code == "not_found" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "ok": false, "error": code }))).into_response()
+        }
+    }
+}
+
 async fn post_ai_delete(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -1209,7 +1240,7 @@ async fn post_ai_delete(
     if !check_auth_header_only(&headers) {
         return unauthorized();
     }
-    Json(st.ai_events.delete(body.id.as_deref(), body.all)).into_response()
+    Json(st.ai_events.delete(body.id.as_deref(), body.dedupe_key.as_deref(), body.all)).into_response()
 }
 
 async fn get_ai_events(State(st): State<AppState>, headers: HeaderMap) -> Response {
@@ -1241,6 +1272,7 @@ async fn get_ai_events(State(st): State<AppState>, headers: HeaderMap) -> Respon
                         ai_events::AiWireFrame::Snapshot { .. } => "snapshot",
                         ai_events::AiWireFrame::Created { .. } => "created",
                         ai_events::AiWireFrame::Acked { .. } => "acked",
+                        ai_events::AiWireFrame::Decided { .. } => "decided",
                         ai_events::AiWireFrame::Deleted { .. } => "deleted",
                         ai_events::AiWireFrame::Resync { .. } => "resync",
                     };
@@ -1870,6 +1902,10 @@ async fn main() {
         .route("/api/ai/events", get(get_ai_events))
         .route("/api/ai/list", get(get_ai_list))
         .route("/api/ai/ack", post(post_ai_ack))
+        .route(
+            "/api/ai/decide",
+            post(post_ai_decide).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/api/ai/delete", post(post_ai_delete))
         .route("/api/ble/state", get(get_ble_state))
         .route("/api/ble/scan", post(post_ble_scan))

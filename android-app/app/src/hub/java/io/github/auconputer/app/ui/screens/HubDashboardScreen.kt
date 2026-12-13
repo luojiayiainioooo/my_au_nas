@@ -59,11 +59,13 @@ import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.BleBridgeClient
 import io.github.auconputer.app.service.PowerActionService
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
-import io.github.auconputer.app.ui.glass.LiquidGlassButton
+import io.github.auconputer.app.ui.glass.IosHairlineDivider
 import io.github.auconputer.app.ui.glass.IosSwitch
+import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.LiquidPillBadge
+import io.github.auconputer.app.ui.glass.iosPressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -157,11 +159,11 @@ fun HubDashboardScreen(
                     Text(
                         text = "my_au_nas · Hub",
                         color = LiquidPalette.TextPrimary,
-                        fontSize = 21.sp,
+                        fontSize = 28.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "本机 127.0.0.1:${config.hubPort} · 家庭轻 NAS 与蓝牙灯带中枢",
+                        text = "127.0.0.1:${config.hubPort}",
                         color = LiquidPalette.TextSecondary,
                         fontSize = 12.sp
                     )
@@ -187,7 +189,7 @@ fun HubDashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("中枢运行状态", color = LiquidPalette.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("中枢运行状态", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 HubStatusPill(
                     text = if (status != null) "本机在线" else if (loading) "探测中..." else "待连接",
                     dotColor = if (status != null) LiquidPalette.FireflyEmerald else LiquidPalette.FireflyGold
@@ -219,9 +221,9 @@ fun HubDashboardScreen(
             if (st != null) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "电脑状态：${st.pcState} · 电池 ${st.battery.capacity}% (${st.battery.tempC}°C) · 剩余空间 ${st.storage.freeGb} GB",
+                    text = "电脑：${st.pcState} · 电池 ${st.battery.capacity}% (${st.battery.tempC}°C) · 可用 ${st.storage.freeGb} GB",
                     color = LiquidPalette.TextSecondary,
-                    fontSize = 13.sp
+                    fontSize = 14.sp
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -230,25 +232,23 @@ fun HubDashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LiquidGlassButton(
-                    text = "唤醒家里电脑",
+                    text = "唤醒电脑",
                     icon = Icons.Rounded.PowerSettingsNew,
                     accentStart = LiquidPalette.FireflyTeal,
-                    accentEnd = LiquidPalette.SkyCyan,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         PowerActionService.start(context, "wake")
-                        Toast.makeText(context, "已发送 WOL 唤醒指令", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已发送唤醒指令", Toast.LENGTH_SHORT).show()
                     }
                 )
                 LiquidGlassButton(
                     text = "休眠电脑",
                     icon = Icons.Rounded.PowerSettingsNew,
-                    accentStart = Color(0xFF475569),
-                    accentEnd = Color(0xFF334155),
+                    accentStart = LiquidPalette.SecondarySurface,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         PowerActionService.start(context, "sleep")
-                        Toast.makeText(context, "已通知电脑进入休眠", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已通知电脑休眠", Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -262,20 +262,20 @@ fun HubDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(20.dp))
-                    Text("本地蓝牙设备控制", color = LiquidPalette.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp))
+                    Text("本地蓝牙灯光", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LiquidPalette.SkyCyan.copy(alpha = 0.2f))
-                        .clickable { bleBridge.scanNearby(3500L) }
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(LiquidPalette.SecondarySurface)
+                        .iosPressScale(0.97f) { bleBridge.scanNearby(3500L) }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, tint = LiquidPalette.SkyCyan, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(14.dp))
                         Text(
-                            text = if (bleState.scanning) "扫描中..." else "扫描设备",
+                            text = if (bleState.scanning) "扫描中" else "扫描",
                             color = LiquidPalette.TextPrimary,
                             fontSize = 12.sp
                         )
@@ -310,16 +310,14 @@ fun HubDashboardScreen(
                 LiquidGlassButton(
                     text = "开灯",
                     icon = Icons.Rounded.Lightbulb,
-                    accentStart = LiquidPalette.FireflyGold,
-                    accentEnd = LiquidPalette.FireflyTeal,
+                    accentStart = LiquidPalette.FireflyTeal,
                     modifier = Modifier.weight(1f),
                     onClick = { bleBridge.sendLedControl(power = true) }
                 )
                 LiquidGlassButton(
                     text = "关灯",
                     icon = Icons.Rounded.PowerSettingsNew,
-                    accentStart = Color(0xFF475569),
-                    accentEnd = Color(0xFF1E293B),
+                    accentStart = LiquidPalette.SecondarySurface,
                     modifier = Modifier.weight(1f),
                     onClick = { bleBridge.sendLedControl(power = false) }
                 )
@@ -348,7 +346,7 @@ fun HubDashboardScreen(
                                 .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape)
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 11.sp)
+                        Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
                     }
                 }
             }
@@ -362,25 +360,25 @@ fun HubDashboardScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.1f))
-                            .clickable { bleBridge.sendLedControl(power = true, brightness = bri) }
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(LiquidPalette.SecondarySurface)
+                            .iosPressScale(0.97f) { bleBridge.sendLedControl(power = true, brightness = bri) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("亮度 $label", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
+                        Text(label, color = LiquidPalette.TextPrimary, fontSize = 12.sp)
                     }
                 }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LiquidPalette.SoftViolet.copy(alpha = 0.25f))
-                        .clickable { bleBridge.sendLedControl(power = true, modeCode = 0x8B) }
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(LiquidPalette.SecondarySurface)
+                        .iosPressScale(0.97f) { bleBridge.sendLedControl(power = true, modeCode = 0x8B) }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("流萤呼吸", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
+                    Text("呼吸", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
                 }
             }
 
@@ -403,12 +401,12 @@ fun HubDashboardScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (dev.isLedLikely) "★ ${dev.name}" else dev.name,
+                                text = dev.name,
                                 color = LiquidPalette.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             )
-                            Text(dev.address, color = LiquidPalette.TextMuted, fontSize = 11.sp)
+                            Text(dev.address, color = LiquidPalette.TextMuted, fontSize = 12.sp)
                         }
                         Text(
                             text = if (selected) "已绑定" else "${dev.rssi} dBm",
@@ -428,8 +426,8 @@ fun HubDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = LiquidPalette.FireflyEmerald, modifier = Modifier.size(20.dp))
-                    Text("电池充电保护 (可选 Root)", color = LiquidPalette.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = LiquidPalette.SystemGreen, modifier = Modifier.size(18.dp))
+                    Text("充电保护", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
                 val pol = batteryPolicy
                 HubStatusPill(
@@ -473,13 +471,13 @@ fun HubDashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (pol.enabled) "充电区间保护已开启 (${pol.minCap}% ~ ${pol.maxCap}%)" else "充电保护已暂停（允许正常充满 100%）",
+                            text = if (pol.enabled) "充电保护已开启 (${pol.minCap}% ~ ${pol.maxCap}%)" else "充电保护已暂停",
                             color = LiquidPalette.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "实时电量 ${pol.liveCapacity}% · ${pol.liveTempC}°C · 电路：${if (pol.chargingEnabled) "导通充电" else "已停充保护"}",
+                            text = "${pol.liveCapacity}% · ${pol.liveTempC}°C · ${if (pol.chargingEnabled) "充电中" else "已停充"}",
                             color = LiquidPalette.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -528,14 +526,9 @@ fun HubDashboardScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) LiquidPalette.FireflyEmerald.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
-                                .border(
-                                    width = 1.dp,
-                                    color = if (active) LiquidPalette.FireflyEmerald else Color.Transparent,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable(enabled = !savingPolicy) {
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) LiquidPalette.FireflyTeal.copy(alpha = 0.2f) else LiquidPalette.SecondarySurface)
+                                .iosPressScale(pressedScale = 0.97f, enabled = !savingPolicy) {
                                     editMinCap = minV
                                     editMaxCap = maxV
                                     scope.launch {
@@ -574,59 +567,56 @@ fun HubDashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("家庭微服套件（Rust 托管）", color = LiquidPalette.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "套件合计内存 ${suite.totalRssMb} MB · yt-dlp ${if (suite.ytdlpAvailable) "已就绪" else "未装"}",
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
+                    Text("微服套件", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "${suite.totalRssMb} MB",
+                        color = LiquidPalette.TextSecondary,
+                        fontSize = 12.sp
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    suite.items.forEach { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "${item.name}  :${item.port}",
-                                    color = LiquidPalette.TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    "${if (item.running) "运行中 · ${item.rssMb} MB" else if (item.installed) "已停止" else "未安装"} · ${item.desc}",
-                                    color = if (item.running) LiquidPalette.FireflyEmerald else LiquidPalette.TextMuted,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            IosSwitch(
-                                checked = item.enabled,
-                                enabled = item.installed && togglingSuiteId == null,
-                                onCheckedChange = { want ->
-                                    togglingSuiteId = item.id
-                                    scope.launch {
-                                        hubClient.toggleSuiteService(localHost, config.hubPort, config.hubToken, item.id, want)
-                                            .onSuccess {
-                                                Toast.makeText(context, "${item.name} 已${if (want) "启动" else "停止"}", Toast.LENGTH_SHORT).show()
-                                                refreshAll()
-                                            }
-                                            .onFailure { err ->
-                                                Toast.makeText(context, "操作失败：${err.message}", Toast.LENGTH_SHORT).show()
-                                            }
-                                        togglingSuiteId = null
-                                    }
-                                }
+                Spacer(Modifier.height(8.dp))
+                suite.items.forEachIndexed { idx, item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${item.name}  :${item.port}",
+                                color = LiquidPalette.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "${if (item.running) "运行中 · ${item.rssMb} MB" else if (item.installed) "已停止" else "未安装"} · ${item.desc}",
+                                color = if (item.running) LiquidPalette.SystemGreen else LiquidPalette.TextMuted,
+                                fontSize = 12.sp
                             )
                         }
+                        IosSwitch(
+                            checked = item.enabled,
+                            enabled = item.installed && togglingSuiteId == null,
+                            onCheckedChange = { want ->
+                                togglingSuiteId = item.id
+                                scope.launch {
+                                    hubClient.toggleSuiteService(localHost, config.hubPort, config.hubToken, item.id, want)
+                                        .onSuccess {
+                                            Toast.makeText(context, "${item.name} 已${if (want) "启动" else "停止"}", Toast.LENGTH_SHORT).show()
+                                            refreshAll()
+                                        }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, "操作失败：${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    togglingSuiteId = null
+                                }
+                            }
+                        )
+                    }
+                    if (idx < suite.items.lastIndex) {
+                        IosHairlineDivider(startIndent = 0.dp)
                     }
                 }
             }
@@ -638,10 +628,10 @@ fun HubDashboardScreen(
 
 @Composable
 private fun HubStatusPill(text: String, dotColor: Color) {
-    LiquidPillBadge(tint = dotColor.copy(alpha = 0.16f), borderTint = dotColor.copy(alpha = 0.48f)) {
+    LiquidPillBadge(tint = LiquidPalette.SecondarySurface, borderTint = LiquidPalette.CardBorder) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-            Text(text = text, color = LiquidPalette.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+            Text(text = text, color = LiquidPalette.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }

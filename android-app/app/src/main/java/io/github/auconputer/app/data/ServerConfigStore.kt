@@ -99,7 +99,9 @@ data class ServerConfig(
     val tailscaleAutoDisconnectAtHome: Boolean = true,
     val offlineSystemTtsFallback: Boolean = false,
     // 服务端可选 Root 能力开关（无 Root 设备自动降级）
-    val hubUseRootFeatures: Boolean = true
+    val hubUseRootFeatures: Boolean = true,
+    // 客户端 AI 助手系统通知后台常驻开关（默认开启）
+    val aiPushEnabled: Boolean = true
 ) {
     val isConfigured: Boolean
         get() = lanHost.isNotBlank() || directHost.isNotBlank() || tailscaleHost.isNotBlank()
@@ -127,6 +129,7 @@ data class ServerConfig(
             put("tailscaleAutoDisconnectAtHome", tailscaleAutoDisconnectAtHome)
             put("offlineSystemTtsFallback", offlineSystemTtsFallback)
             put("hubUseRootFeatures", hubUseRootFeatures)
+            put("aiPushEnabled", aiPushEnabled)
         }.toString(2)
     }
 
@@ -154,7 +157,8 @@ data class ServerConfig(
                 tailscaleBackgroundGuard = j.optBoolean("tailscaleBackgroundGuard", false),
                 tailscaleAutoDisconnectAtHome = j.optBoolean("tailscaleAutoDisconnectAtHome", true),
                 offlineSystemTtsFallback = j.optBoolean("offlineSystemTtsFallback", false),
-                hubUseRootFeatures = j.optBoolean("hubUseRootFeatures", true)
+                hubUseRootFeatures = j.optBoolean("hubUseRootFeatures", true),
+                aiPushEnabled = j.optBoolean("aiPushEnabled", true)
             )
         }
     }
@@ -183,6 +187,7 @@ class ServerConfigStore(private val context: Context) {
         val TAILSCALE_AUTO_DISC_HOME = booleanPreferencesKey("tailscale_auto_disc_home")
         val OFFLINE_SYS_TTS = booleanPreferencesKey("offline_sys_tts")
         val HUB_USE_ROOT = booleanPreferencesKey("hub_use_root")
+        val AI_PUSH_ENABLED = booleanPreferencesKey("ai_push_enabled")
     }
 
     val configFlow: Flow<ServerConfig> = context.configDataStore.data.map { p ->
@@ -207,7 +212,8 @@ class ServerConfigStore(private val context: Context) {
             tailscaleBackgroundGuard = p[Keys.TAILSCALE_BG_GUARD] ?: false,
             tailscaleAutoDisconnectAtHome = p[Keys.TAILSCALE_AUTO_DISC_HOME] ?: true,
             offlineSystemTtsFallback = p[Keys.OFFLINE_SYS_TTS] ?: false,
-            hubUseRootFeatures = p[Keys.HUB_USE_ROOT] ?: true
+            hubUseRootFeatures = p[Keys.HUB_USE_ROOT] ?: true,
+            aiPushEnabled = p[Keys.AI_PUSH_ENABLED] ?: true
         )
     }
 
@@ -236,6 +242,7 @@ class ServerConfigStore(private val context: Context) {
             p[Keys.TAILSCALE_AUTO_DISC_HOME] = config.tailscaleAutoDisconnectAtHome
             p[Keys.OFFLINE_SYS_TTS] = config.offlineSystemTtsFallback
             p[Keys.HUB_USE_ROOT] = config.hubUseRootFeatures
+            p[Keys.AI_PUSH_ENABLED] = config.aiPushEnabled
         }
     }
 }

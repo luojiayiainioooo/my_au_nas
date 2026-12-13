@@ -8,58 +8,110 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.ServerConfigStore
+import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.ThemeAppearanceConfig
 import io.github.auconputer.app.data.ThemeAppearanceStore
 import io.github.auconputer.app.edition.EditionRuntime
 import io.github.auconputer.app.service.PhotoBackupService
 import io.github.auconputer.app.service.TransferService
+import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AuroraMeshBackground
 import io.github.auconputer.app.ui.glass.DockTabItem
+import io.github.auconputer.app.ui.glass.IosHairlineDivider
+import io.github.auconputer.app.ui.glass.LiquidGlassButton
+import io.github.auconputer.app.ui.glass.LiquidGlassCard
 import io.github.auconputer.app.ui.glass.LiquidGlassDock
+import io.github.auconputer.app.ui.glass.LiquidPalette
 import io.github.auconputer.app.ui.glass.MyAuConputerTheme
+import io.github.auconputer.app.ui.glass.iosBouncySpring
+import io.github.auconputer.app.ui.glass.lerpFloat
+import io.github.auconputer.app.ui.glass.predictiveBackGraphicsLayer
 import io.github.auconputer.app.ui.screens.DashboardScreen
 import io.github.auconputer.app.ui.screens.NasDirectoryPickerDialog
 import io.github.auconputer.app.ui.screens.SettingsScreen
 import io.github.auconputer.app.ui.screens.ThemeStudioDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 data class PendingIncomingShare(
     val cachedFiles: List<Pair<String, String>>,
     val presetTargetDir: String = "/Inbox"
+)
+
+data class PendingAiEventModal(
+    val id: String,
+    val title: String,
+    val body: String,
+    val isApproval: Boolean
 )
 
 class MainActivity : ComponentActivity() {
@@ -67,14 +119,30 @@ class MainActivity : ComponentActivity() {
         const val ACTION_EXTERNAL_UPLOAD = "io.github.auconputer.action.UPLOAD"
         const val EXTRA_TARGET_DIR = "target_dir"
         const val EXTRA_OPEN_TAB = "open_tab"
+        const val EXTRA_AI_EVENT_ID = "extra_ai_event_id"
+        const val EXTRA_AI_EVENT_TITLE = "extra_ai_event_title"
+        const val EXTRA_AI_EVENT_BODY = "extra_ai_event_body"
+        const val EXTRA_AI_EVENT_IS_APPROVAL = "extra_ai_event_is_approval"
     }
 
     private val incomingShareFlow = MutableStateFlow<PendingIncomingShare?>(null)
     private val requestedTabFlow = MutableStateFlow<Int?>(null)
+    private val pendingAiEventFlow = MutableStateFlow<PendingAiEventModal?>(null)
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) { grants ->
+        if (!BuildConfig.IS_HUB_EDITION &&
+            (grants[Manifest.permission.POST_NOTIFICATIONS] == true || hasNotificationPermission())
+        ) {
+            lifecycleScope.launch {
+                val cfg = ServerConfigStore(applicationContext).getCurrent()
+                if (cfg.aiPushEnabled && cfg.isConfigured) {
+                    EditionRuntime.syncAiPushService(applicationContext, true)
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,6 +165,7 @@ class MainActivity : ComponentActivity() {
         requestRuntimePermissions()
         if (!BuildConfig.IS_HUB_EDITION) {
             handleIncomingShareIntent(intent)
+            handleAiEventIntent(intent)
             triggerAutoPhotoBackupIfEnabled()
         }
         handleRequestedTabIntent(intent)
@@ -110,9 +179,15 @@ class MainActivity : ComponentActivity() {
                 val config by configStore.configFlow.collectAsState(initial = ServerConfig())
                 val pendingShare by incomingShareFlow.collectAsState()
                 val reqTab by requestedTabFlow.collectAsState()
-                var selectedTab by remember { mutableIntStateOf(0) }
-                var hubClockMode by remember { androidx.compose.runtime.mutableStateOf(BuildConfig.IS_HUB_EDITION) }
-                androidx.compose.runtime.LaunchedEffect(Unit) {
+                val aiEventModal by pendingAiEventFlow.collectAsState()
+                val pageCount = if (BuildConfig.IS_HUB_EDITION) 2 else 3
+                val maxTabIdx = pageCount - 1
+                val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
+                var pagerWidthPx by remember { mutableFloatStateOf(0f) }
+                var filesConsumesBack by remember { mutableStateOf(false) }
+
+                var hubClockMode by remember { mutableStateOf(BuildConfig.IS_HUB_EDITION) }
+                LaunchedEffect(Unit) {
                     if (BuildConfig.IS_HUB_EDITION) {
                         hubClockMode = EditionRuntime.shouldDefaultLaunchClock(applicationContext)
                     }
@@ -120,10 +195,32 @@ class MainActivity : ComponentActivity() {
                 var tunnelRefreshTick by remember { mutableIntStateOf(0) }
                 val scope = rememberCoroutineScope()
 
-                val maxTabIdx = if (BuildConfig.IS_HUB_EDITION) 1 else 2
-                androidx.compose.runtime.LaunchedEffect(reqTab) {
+                val dockDragChannel = remember { Channel<Float>(Channel.UNLIMITED) }
+                LaunchedEffect(pagerState) {
+                    for (deltaPages in dockDragChannel) {
+                        if (pagerWidthPx > 0f) {
+                            pagerState.scroll(MutatePriority.UserInput) {
+                                var total = deltaPages
+                                while (true) {
+                                    val more = dockDragChannel.tryReceive().getOrNull() ?: break
+                                    total += more
+                                }
+                                scrollBy(total * pagerWidthPx)
+                            }
+                        }
+                    }
+                }
+
+                val navigateToTab: (Int) -> Unit = { target ->
+                    val safeTarget = target.coerceIn(0, maxTabIdx)
+                    scope.launch {
+                        pagerState.animateScrollToPage(safeTarget, animationSpec = iosBouncySpring())
+                    }
+                }
+
+                LaunchedEffect(reqTab) {
                     reqTab?.let { target ->
-                        selectedTab = target.coerceIn(0, maxTabIdx)
+                        pagerState.animateScrollToPage(target.coerceIn(0, maxTabIdx), animationSpec = iosBouncySpring())
                         requestedTabFlow.value = null
                     }
                 }
@@ -135,6 +232,19 @@ class MainActivity : ComponentActivity() {
                         if (config.tailscaleBackgroundGuard) {
                             EditionRuntime.getTailscaleController()?.syncBackgroundGuard(applicationContext, true)
                         }
+                    }
+                }
+
+                // 客户端 AI 助手系统通知常驻服务按开关与配置自动拉起/停止
+                androidx.compose.runtime.LaunchedEffect(
+                    config.aiPushEnabled,
+                    config.lanHost,
+                    config.directHost,
+                    config.tailscaleHost
+                ) {
+                    if (!BuildConfig.IS_HUB_EDITION) {
+                        val shouldRun = config.aiPushEnabled && config.isConfigured && hasNotificationPermission()
+                        EditionRuntime.syncAiPushService(applicationContext, shouldRun)
                     }
                 }
 
@@ -155,18 +265,67 @@ class MainActivity : ComponentActivity() {
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (BuildConfig.IS_HUB_EDITION && hubClockMode) {
-                        BackHandler(enabled = true) {
-                            hubClockMode = false
-                            selectedTab = 0
-                        }
-                        EditionRuntime.RenderHubClockScreen(
-                            config = config,
-                            onOpenDashboard = {
+                        val clockBackProgress = remember { Animatable(0f) }
+                        var clockBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+                        PredictiveBackHandler(enabled = true) { progressFlow ->
+                            try {
+                                progressFlow.collect { event ->
+                                    clockBackEdge = event.swipeEdge
+                                    clockBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                                }
                                 hubClockMode = false
-                                selectedTab = 0
+                                scope.launch {
+                                    pagerState.scrollToPage(0)
+                                    clockBackProgress.snapTo(0f)
+                                }
+                            } catch (e: CancellationException) {
+                                scope.launch {
+                                    clockBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
+                                }
                             }
-                        )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .predictiveBackGraphicsLayer(
+                                    progress = clockBackProgress.value,
+                                    swipeEdge = clockBackEdge,
+                                    maxCornerDp = 24f
+                                )
+                        ) {
+                            EditionRuntime.RenderHubClockScreen(
+                                config = config,
+                                onOpenDashboard = {
+                                    hubClockMode = false
+                                    scope.launch { pagerState.scrollToPage(0) }
+                                }
+                            )
+                        }
                     } else {
+                        val mainBackProgress = remember { Animatable(0f) }
+                        var mainBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+                        val shouldMainHandleBack = pagerState.currentPage != 0 &&
+                            (BuildConfig.IS_HUB_EDITION || pagerState.currentPage != 1 || !filesConsumesBack)
+
+                        PredictiveBackHandler(enabled = shouldMainHandleBack) { progressFlow ->
+                            try {
+                                progressFlow.collect { event ->
+                                    mainBackEdge = event.swipeEdge
+                                    mainBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                                }
+                                scope.launch {
+                                    launch {
+                                        mainBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
+                                    }
+                                    pagerState.animateScrollToPage(0, animationSpec = iosBouncySpring())
+                                }
+                            } catch (e: CancellationException) {
+                                scope.launch {
+                                    mainBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
+                                }
+                            }
+                        }
+
                         AuroraMeshBackground()
 
                         Column(
@@ -180,52 +339,88 @@ class MainActivity : ComponentActivity() {
                                     onTunnelReady = { tunnelRefreshTick++ }
                                 )
                             }
-                            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                                if (BuildConfig.IS_HUB_EDITION) {
-                                    when (selectedTab) {
-                                        0 -> EditionRuntime.RenderHubHomeScreen(
-                                            config = config,
-                                            onOpenSettings = { selectedTab = 1 },
-                                            onOpenClock = { hubClockMode = true }
-                                        )
-                                        1 -> {
-                                            BackHandler(enabled = true) { selectedTab = 0 }
-                                            EditionRuntime.RenderHubSettingsScreen(
-                                                config = config,
-                                                onSave = { updated -> scope.launch { configStore.save(updated) } }
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    when (selectedTab) {
-                                        0 -> DashboardScreen(
-                                            config = config,
-                                            onOpenSettings = { selectedTab = 2 },
-                                            onOpenFiles = { selectedTab = 1 },
-                                            onUpdatePcName = { newName ->
-                                                scope.launch { configStore.save(config.copy(pcName = newName)) }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .predictiveBackGraphicsLayer(
+                                        progress = mainBackProgress.value,
+                                        swipeEdge = mainBackEdge,
+                                        maxCornerDp = 24f
+                                    )
+                            ) {
+                                HorizontalPager(
+                                    state = pagerState,
+                                    beyondViewportPageCount = 1,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .onSizeChanged { pagerWidthPx = it.width.toFloat() }
+                                ) { page ->
+                                    val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                                    val absOffset = abs(pageOffset).coerceIn(0f, 1f)
+                                    val pageScale = lerpFloat(0.95f, 1f, 1f - absOffset)
+                                    val pageAlpha = lerpFloat(0.86f, 1f, 1f - absOffset)
+                                    val pageCornerDp = lerpFloat(20f, 0f, 1f - absOffset)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                scaleX = pageScale
+                                                scaleY = pageScale
+                                                alpha = pageAlpha
+                                                if (pageCornerDp > 0.5f) {
+                                                    shape = RoundedCornerShape(pageCornerDp.dp)
+                                                    clip = true
+                                                }
                                             }
-                                        )
-                                        1 -> EditionRuntime.RenderClientFilesScreen(
-                                            config = config,
-                                            onBackToHome = { selectedTab = 0 }
-                                        )
-                                        2 -> {
-                                            BackHandler(enabled = true) { selectedTab = 0 }
-                                            SettingsScreen(
-                                                config = config,
-                                                onSave = { updated -> scope.launch { configStore.save(updated) } }
-                                            )
+                                    ) {
+                                        if (BuildConfig.IS_HUB_EDITION) {
+                                            when (page) {
+                                                0 -> EditionRuntime.RenderHubHomeScreen(
+                                                    config = config,
+                                                    onOpenSettings = { navigateToTab(1) },
+                                                    onOpenClock = { hubClockMode = true }
+                                                )
+                                                1 -> EditionRuntime.RenderHubSettingsScreen(
+                                                    config = config,
+                                                    onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                                )
+                                            }
+                                        } else {
+                                            when (page) {
+                                                0 -> DashboardScreen(
+                                                    config = config,
+                                                    onOpenSettings = { navigateToTab(2) },
+                                                    onOpenFiles = { navigateToTab(1) },
+                                                    onUpdatePcName = { newName ->
+                                                        scope.launch { configStore.save(config.copy(pcName = newName)) }
+                                                    }
+                                                )
+                                                1 -> EditionRuntime.RenderClientFilesScreen(
+                                                    config = config,
+                                                    onBackToHome = { navigateToTab(0) },
+                                                    isActiveTab = pagerState.currentPage == 1,
+                                                    onInternalBackActiveChange = { filesConsumesBack = it }
+                                                )
+                                                2 -> SettingsScreen(
+                                                    config = config,
+                                                    onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
+                        val pagePosition = pagerState.currentPage + pagerState.currentPageOffsetFraction
                         LiquidGlassDock(
                             items = tabs,
-                            selectedIndex = selectedTab,
-                            onSelect = { selectedTab = it },
+                            selectedIndex = pagerState.currentPage,
+                            pagePosition = pagePosition,
+                            onSelect = { navigateToTab(it) },
+                            onDragOffset = { deltaPages -> dockDragChannel.trySend(deltaPages) },
+                            onDragEnd = { targetPage -> navigateToTab(targetPage) },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
@@ -254,7 +449,7 @@ class MainActivity : ComponentActivity() {
                             onConfirm = { targetDir ->
                                 incomingShareFlow.value = null
                                 TransferService.startUploadCachedFiles(applicationContext, targetDir, share.cachedFiles)
-                                selectedTab = 1
+                                navigateToTab(1)
                                 Toast.makeText(
                                     applicationContext,
                                     "📤 已开始后台上传 (${share.cachedFiles.size} 个文件) -> $targetDir",
@@ -265,6 +460,17 @@ class MainActivity : ComponentActivity() {
                                 incomingShareFlow.value = null
                                 share.cachedFiles.forEach { runCatching { File(it.first).delete() } }
                             }
+                        )
+                    }
+
+                    // 点击系统通知弹出纯净液态玻璃「通知全文阅读弹窗」
+                    aiEventModal?.let { ev ->
+                        AiEventFullReaderDialog(
+                            event = ev,
+                            onApprove = { handleAiEventDecision(ev, "approve") },
+                            onDeny = { handleAiEventDecision(ev, "deny") },
+                            onDone = { handleAiEventDecision(ev, "done") },
+                            onDismiss = { pendingAiEventFlow.value = null }
                         )
                     }
                 }
@@ -278,17 +484,56 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 val cfg = ServerConfigStore(applicationContext).getCurrent()
                 EditionRuntime.getTailscaleController()?.checkAndEnsureTunnel(applicationContext, cfg, forceBroadcast = false)
+                val shouldRun = cfg.aiPushEnabled && cfg.isConfigured && hasNotificationPermission()
+                EditionRuntime.syncAiPushService(applicationContext, shouldRun)
             }
         }
     }
+
+    private fun hasNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!BuildConfig.IS_HUB_EDITION) {
             handleIncomingShareIntent(intent)
+            handleAiEventIntent(intent)
         }
         handleRequestedTabIntent(intent)
+    }
+
+    private fun handleAiEventIntent(intent: Intent?) {
+        if (intent == null) return
+        val eventId = intent.getStringExtra(EXTRA_AI_EVENT_ID)?.trim().orEmpty()
+        if (eventId.isEmpty()) return
+        val title = intent.getStringExtra(EXTRA_AI_EVENT_TITLE)?.takeIf { it.isNotBlank() } ?: "AI 助手通知"
+        val body = intent.getStringExtra(EXTRA_AI_EVENT_BODY).orEmpty()
+        val isApproval = intent.getBooleanExtra(EXTRA_AI_EVENT_IS_APPROVAL, false)
+        pendingAiEventFlow.value = PendingAiEventModal(
+            id = eventId,
+            title = title,
+            body = body,
+            isApproval = isApproval
+        )
+        intent.removeExtra(EXTRA_AI_EVENT_ID)
+    }
+
+    private fun handleAiEventDecision(ev: PendingAiEventModal, action: String) {
+        pendingAiEventFlow.value = null
+        EditionRuntime.dismissAiAlertNotification(applicationContext, ev.id)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val cfg = ServerConfigStore(applicationContext).getCurrent()
+            if (!cfg.isConfigured) return@launch
+            val ep = SmartEndpointResolver.resolve(cfg)
+            if (ep.host.isBlank()) return@launch
+            val client = HomeHubClient()
+            when (action) {
+                "approve", "deny" -> client.decideAiEvent(ep.host, ep.hubPort, cfg.hubToken, ev.id, action)
+                else -> client.deleteAiEvent(ep.host, ep.hubPort, cfg.hubToken, id = ev.id)
+            }
+        }
     }
 
     private fun handleRequestedTabIntent(intent: Intent?) {
@@ -416,6 +661,128 @@ class MainActivity : ComponentActivity() {
         }
         if (hasPerm) {
             PhotoBackupService.startBackup(applicationContext, forceRun = false)
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun AiEventFullReaderDialog(
+    event: PendingAiEventModal,
+    onApprove: () -> Unit,
+    onDeny: () -> Unit,
+    onDone: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+        ) {
+            LiquidGlassCard(
+                cornerRadius = AppleCardRadius,
+                contentPadding = 20.dp,
+                baseAlpha = if (LiquidPalette.IsLightTheme) 0.92f else 0.78f,
+                intensity = 1.25f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = LiquidPalette.FireflyTeal,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = event.title,
+                            color = LiquidPalette.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = LiquidPalette.TextSecondary
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                IosHairlineDivider(startIndent = 0.dp)
+                Spacer(Modifier.height(12.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = event.body.ifBlank { "无详细正文" },
+                        color = LiquidPalette.TextPrimary,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                if (event.isApproval) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiquidGlassButton(
+                            text = "批准",
+                            icon = Icons.Rounded.Check,
+                            accentStart = LiquidPalette.SystemGreen,
+                            modifier = Modifier.weight(1f),
+                            onClick = onApprove
+                        )
+                        LiquidGlassButton(
+                            text = "拒绝",
+                            icon = Icons.Rounded.Close,
+                            accentStart = LiquidPalette.SystemRed,
+                            modifier = Modifier.weight(1f),
+                            onClick = onDeny
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LiquidGlassButton(
+                        text = "已完成",
+                        icon = Icons.Rounded.DoneAll,
+                        accentStart = LiquidPalette.SecondarySurface,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDone
+                    )
+                } else {
+                    LiquidGlassButton(
+                        text = "已完成",
+                        icon = Icons.Rounded.Check,
+                        accentStart = LiquidPalette.FireflyTeal,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDone
+                    )
+                }
+            }
         }
     }
 }
