@@ -24,6 +24,10 @@ object OfficeDocumentCodec {
     private const val MB = 1048576L
     private const val CHUNK = 65536
     private const val TTL = 7200000L
+    private const val MAX_OFFICE_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+    private const val MAX_REMOTE_RANGE_BYTES = 16L * 1024L * 1024L
+    private const val MAX_REMOTE_CD_BYTES = 10L * 1024L * 1024L
+    private const val MAX_OFFICE_TOTAL_MEM_BYTES = 64L * 1024L * 1024L
     private data class ZE(val name: String, val method: Int, val comp: Long, val uncomp: Long, val off: Long)
 
     private fun client(ctx: Context): OkHttpClient = SharedHttpPool.newClient(connectSec = 10, readSec = 60, writeSec = 30)
@@ -41,34 +45,72 @@ object OfficeDocumentCodec {
     // ---------------- download ----------------
 
     suspend fun fetchFileMultiThread(
-        context: Context, fileUrl: String, fileName: String, onProgress: (Float) -> Unit = {}
+        context: Context,
+        fileUrl: String,
+        fileName: String,
+        bypassCache: Boolean = false,
+        ephemeral: Boolean = false,
+        onProgress: (Float) -> Unit = {}
     ): File {
-        val dir = dirOf(context)
-        val name = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        ArchiveSecurity.resolveSafeLocalFile(context, fileUrl)?.let { local ->
+            onProgress(1f)
+            return local
+        }
+        if (fileUrl.trim().startsWith("file://", ignoreCase = true)) {
+            throw SecurityException("已拦截非安全沙盒本地路径")
+        }
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dir = if (ephemeral) context.cacheDir else dirOf(context)
+        val name = if (ephemeral) {
+            "ephemeral_preview_${System.nanoTime()}_$safeName"
+        } else {
+            val keyHash = fileUrl.substringBefore('?').hashCode().toUInt().toString(16)
+            "${keyHash}_$safeName"
+        }
         val target = File(dir, name)
-        if (target.isFile && target.length() > 0) { onProgress(1f); return target }
+        if (!ephemeral && !bypassCache && target.isFile && target.length() > 0) { onProgress(1f); return target }
         val client = client(context)
         val (total, ranged) = probe(client, fileUrl)
+        if (total > MAX_OFFICE_DOWNLOAD_BYTES) {
+            throw SecurityException("文件体积超过 256 MB 安全上限")
+        }
         val part = File(dir, "$name.part")
-        if (total >= 4 * MB && ranged) multiDownload(client, fileUrl, total, part, onProgress)
-        else singleDownload(client, fileUrl, total, part, onProgress)
-        if (target.exists()) target.delete()
-        if (!part.renameTo(target)) { part.copyTo(target, overwrite = true); part.delete() }
+        try {
+            if (total >= 4 * MB && ranged) multiDownload(client, fileUrl, total, part, onProgress)
+            else singleDownload(client, fileUrl, total, part, onProgress)
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) { part.copyTo(target, overwrite = true); part.delete() }
+        } catch (t: Throwable) {
+            runCatching { part.delete() }
+            if (ephemeral) runCatching { target.delete() }
+            throw t
+        }
         onProgress(1f)
         return target
     }
 
-    private fun probe(client: OkHttpClient, url: String): Pair<Long, Boolean> = try {
-        client.newCall(rangeReq(url, 0, 0)).execute().use { r ->
-            val t = r.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
-            if (r.code == 206 && t != null) t to true
-            else (r.header("Content-Length")?.toLongOrNull() ?: 0L) to false
+    private fun probe(client: OkHttpClient, url: String): Pair<Long, Boolean> {
+        val result = try {
+            client.newCall(rangeReq(url, 0, 0)).execute().use { r ->
+                val t = r.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                if (r.code == 206 && t != null) t to true
+                else (r.header("Content-Length")?.toLongOrNull() ?: 0L) to false
+            }
+        } catch (_: Throwable) {
+            0L to false
         }
-    } catch (_: Throwable) { 0L to false }
+        if (result.first > MAX_OFFICE_DOWNLOAD_BYTES) {
+            throw SecurityException("文件体积超过 256 MB 安全上限")
+        }
+        return result
+    }
 
     private suspend fun multiDownload(
         client: OkHttpClient, url: String, total: Long, out: File, onProgress: (Float) -> Unit
     ) = coroutineScope {
+        require(total in 1L..MAX_OFFICE_DOWNLOAD_BYTES) { "下载文件体积异常或超过 256 MB 安全上限" }
+        val spaceDir = out.parentFile ?: out
+        require(spaceDir.usableSpace > total + 16L * MB) { "设备可用缓存空间不足" }
         if (out.exists()) out.delete()
         RandomAccessFile(out, "rw").use { it.setLength(total) }
         val done = AtomicLong(0L)
@@ -78,15 +120,18 @@ object OfficeDocumentCodec {
                 val s = i.toLong() * per
                 val e = if (i == 3) total - 1 else minOf(s + per - 1, total - 1)
                 if (s > e) return@async
+                val expectedLen = e - s + 1
+                var written = 0L
                 RandomAccessFile(out, "rw").use { raf ->
                     client.newCall(rangeReq(url, s, e)).execute().use { resp ->
                         check(resp.isSuccessful) { "HTTP ${resp.code}" }
                         val inp = (resp.body ?: error("empty body")).byteStream()
                         val buf = ByteArray(CHUNK)
                         var pos = s
-                        while (true) {
-                            val n = inp.read(buf); if (n <= 0) break
-                            raf.seek(pos); raf.write(buf, 0, n); pos += n
+                        while (written < expectedLen) {
+                            val toRead = minOf(buf.size.toLong(), expectedLen - written).toInt()
+                            val n = inp.read(buf, 0, toRead); if (n <= 0) break
+                            raf.seek(pos); raf.write(buf, 0, n); pos += n; written += n
                             onProgress((done.addAndGet(n.toLong()).toDouble() / total).toFloat().coerceIn(0f, 1f))
                         }
                     }
@@ -98,17 +143,28 @@ object OfficeDocumentCodec {
     private suspend fun singleDownload(
         client: OkHttpClient, url: String, total: Long, out: File, onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
+        if (total > MAX_OFFICE_DOWNLOAD_BYTES) {
+            throw SecurityException("文件体积超过 256 MB 安全上限")
+        }
         val req = Request.Builder().url(url).build()
         client.newCall(req).execute().use { resp ->
             check(resp.isSuccessful) { "HTTP ${resp.code}" }
             val len = if (total > 0) total else (resp.body?.contentLength() ?: -1L)
+            if (len > MAX_OFFICE_DOWNLOAD_BYTES) {
+                throw SecurityException("文件体积超过 256 MB 安全上限")
+            }
             var done = 0L
             (resp.body ?: error("empty body")).byteStream().use { inp ->
                 FileOutputStream(out).use { os ->
                     val buf = ByteArray(CHUNK)
                     while (true) {
                         val n = inp.read(buf); if (n <= 0) break
-                        os.write(buf, 0, n); done += n
+                        done += n
+                        if (done > MAX_OFFICE_DOWNLOAD_BYTES) {
+                            runCatching { out.delete() }
+                            throw SecurityException("下载文件体积超过 256 MB 安全上限")
+                        }
+                        os.write(buf, 0, n)
                         if (len > 0) onProgress((done.toDouble() / len).toFloat().coerceIn(0f, 1f))
                     }
                 }
@@ -119,8 +175,20 @@ object OfficeDocumentCodec {
     // ---------------- remote parse ----------------
 
     suspend fun parseOfficeFromRemoteUrl(
-        context: Context, fileUrl: String, fileName: String, onProgress: (Float) -> Unit = {}
+        context: Context,
+        fileUrl: String,
+        fileName: String,
+        bypassCache: Boolean = false,
+        ephemeral: Boolean = false,
+        onProgress: (Float) -> Unit = {}
     ): Pair<ParsedOfficeDoc, File?> {
+        ArchiveSecurity.resolveSafeLocalFile(context, fileUrl)?.let { local ->
+            onProgress(1f)
+            return parseOfficeFile(local, fileName) to local
+        }
+        if (fileUrl.trim().startsWith("file://", ignoreCase = true)) {
+            throw SecurityException("已拦截非安全沙盒本地路径")
+        }
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val client = client(context)
         if (ext == "csv") {
@@ -128,34 +196,38 @@ object OfficeDocumentCodec {
             return ParsedOfficeDoc.Excel(parseCsv(txt), true) to null
         }
         suspend fun fallback(): Pair<ParsedOfficeDoc, File?> {
-            val f = fetchFileMultiThread(context, fileUrl, fileName, onProgress)
+            val f = fetchFileMultiThread(
+                context = context,
+                fileUrl = fileUrl,
+                fileName = fileName,
+                bypassCache = bypassCache,
+                ephemeral = ephemeral,
+                onProgress = onProgress
+            )
             return parseOfficeFile(f, fileName) to f
         }
         if (ext !in setOf("docx", "xlsx", "pptx")) return fallback()
-        return try {
-            val (total, ranged) = probe(client, fileUrl)
-            if (!ranged || total <= MB) fallback()
-            else {
-                onProgress(0.05f)
-                val files = fetchRemoteZip(client, fileUrl, total, ext)
-                onProgress(1f)
-                toDoc(files, ext) to null
-            }
-        } catch (_: Throwable) { fallback() }
+        val (total, ranged) = probe(client, fileUrl)
+        if (!ranged || total <= MB) return fallback()
+        onProgress(0.05f)
+        val files = fetchRemoteZip(client, fileUrl, total, ext)
+        onProgress(1f)
+        return toDoc(files, ext) to null
     }
 
     private fun fetchRange(client: OkHttpClient, url: String, s: Long, e: Long): ByteArray {
+        require(s >= 0L && e >= s) { "非法 Range 区间: $s-$e" }
         client.newCall(rangeReq(url, s, e)).execute().use { r ->
             check(r.isSuccessful && (s == 0L || r.code == 206)) { "HTTP ${r.code}" }
-            val limit = if (r.code == 200 && e >= s) e - s + 1 else Long.MAX_VALUE
+            val limit = (e - s + 1).coerceAtMost(MAX_REMOTE_RANGE_BYTES)
             val out = ByteArrayOutputStream()
             val buf = ByteArray(CHUNK)
             var got = 0L
             (r.body ?: error("empty body")).byteStream().use { inp ->
-                while (true) {
-                    val n = inp.read(buf); if (n <= 0) break
+                while (got < limit) {
+                    val toRead = minOf(buf.size.toLong(), limit - got).toInt()
+                    val n = inp.read(buf, 0, toRead); if (n <= 0) break
                     out.write(buf, 0, n); got += n
-                    if (got >= limit) break
                 }
             }
             return out.toByteArray()
@@ -172,23 +244,36 @@ object OfficeDocumentCodec {
         check(eocd >= 0) { "EOCD not found" }
         val cdSize = u32(tail, eocd + 12)
         val cdOffset = u32(tail, eocd + 16)
+        require(cdSize in 0L..MAX_REMOTE_CD_BYTES) { "ZIP 中央目录体积超过 10 MB 安全上限" }
+        require(cdOffset in 0L until total && cdOffset + cdSize <= total) { "ZIP 中央目录偏移越界" }
         val base = (cdOffset - tailStart).toInt()
-        val cd = if (cdOffset >= tailStart && cdOffset + cdSize <= total) {
+        val cd = if (cdOffset >= tailStart && base >= 0 && base + cdSize.toInt() <= tail.size) {
             tail.copyOfRange(base, base + cdSize.toInt())
-        } else fetchRange(client, url, cdOffset, cdOffset + cdSize - 1)
+        } else {
+            require(cdSize > 0L) { "ZIP 中央目录为空" }
+            fetchRange(client, url, cdOffset, cdOffset + cdSize - 1)
+        }
         val files = HashMap<String, ByteArray>()
+        var totalMemBytes = 0L
         for (e in parseCentralDirectory(cd)) {
-            if (!isNeeded(e.name, ext) || e.comp > 8 * MB || files.containsKey(e.name)) continue
-            files[e.name] = fetchEntry(client, url, e, total)
+            val normName = ArchiveSecurity.normalizeZipEntryPath(e.name) ?: continue
+            if (!isNeeded(normName, ext) || e.comp > 8 * MB || files.containsKey(normName)) continue
+            val entryBytes = fetchEntry(client, url, e, total)
+            totalMemBytes += entryBytes.size.toLong()
+            require(totalMemBytes <= MAX_OFFICE_TOTAL_MEM_BYTES) { "文档总解压内存超过 64MB 安全上限" }
+            files[normName] = entryBytes
         }
         files
     }
 
     private fun fetchEntry(client: OkHttpClient, url: String, e: ZE, total: Long): ByteArray {
-        val end = minOf(e.off + 30 + e.name.length + 256L + e.comp, total) - 1
+        require(e.off in 0L until total && e.comp in 0L..(8L * MB)) { "ZIP 条目偏移或大小非法" }
+        val end = minOf(e.off + 30 + e.name.toByteArray(Charsets.UTF_8).size + 256L + e.comp, total) - 1
+        require(end >= e.off) { "ZIP 条目范围非法" }
         val raw = fetchRange(client, url, e.off, end)
-        check(u32(raw, 0) == 0x04034b50L) { "bad local header" }
+        check(raw.size >= 30 && u32(raw, 0) == 0x04034b50L) { "bad local header" }
         val start = 30 + u16(raw, 26) + u16(raw, 28)
+        require(start >= 30 && start.toLong() + e.comp <= raw.size.toLong()) { "ZIP 本地头长度越界" }
         val data = raw.copyOfRange(start, start + e.comp.toInt())
         return if (e.method == 0) data else inflate(data, e.uncomp)
     }
@@ -224,12 +309,25 @@ object OfficeDocumentCodec {
     private fun parseCentralDirectory(cd: ByteArray): List<ZE> {
         val list = ArrayList<ZE>()
         var i = 0
-        while (i + 46 <= cd.size) {
-            if (u32(cd, i) != 0x02014b50L) { i++; continue }
-            val nameLen = u16(cd, i + 24); val extraLen = u16(cd, i + 26)
-            list.add(ZE(String(cd, i + 42, nameLen, Charsets.UTF_8), u16(cd, i + 8),
-                u32(cd, i + 18), u32(cd, i + 22), u32(cd, i + 38)))
-            i += 46 + nameLen + extraLen + u16(cd, i + 28)
+        while (i < cd.size) {
+            require(i + 46 <= cd.size) { "ZIP 中央目录条目截断" }
+            require(u32(cd, i) == 0x02014b50L) { "ZIP 中央目录签名非法" }
+            val method = u16(cd, i + 10)
+            val comp = u32(cd, i + 20)
+            val uncomp = u32(cd, i + 24)
+            val nameLen = u16(cd, i + 28)
+            val extraLen = u16(cd, i + 30)
+            val commentLen = u16(cd, i + 32)
+            val offset = u32(cd, i + 42)
+            require(nameLen in 0..4096) { "ZIP 文件名长度异常: $nameLen" }
+            require(i + 46 + nameLen <= cd.size) { "ZIP 文件名越界" }
+            val totalEntryLen = 46L + nameLen + extraLen + commentLen
+            require(i + totalEntryLen <= cd.size) { "ZIP 中央目录条目越界" }
+            list.add(ZE(String(cd, i + 46, nameLen, Charsets.UTF_8), method, comp, uncomp, offset))
+            require(list.size <= ArchiveSecurity.MAX_ZIP_ENTRIES) {
+                "ZIP 条目数超过 ${ArchiveSecurity.MAX_ZIP_ENTRIES} 安全上限"
+            }
+            i += totalEntryLen.toInt()
         }
         return list
     }
@@ -245,12 +343,32 @@ object OfficeDocumentCodec {
 
     fun parseOfficeFile(file: File, fileName: String): ParsedOfficeDoc {
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        if (ext == "csv") return ParsedOfficeDoc.Excel(parseCsv(file.readText()), true)
+        if (ext == "csv") {
+            val maxBytes = 512 * 1024
+            val bytes = file.inputStream().use { inp ->
+                val buf = ByteArray(maxBytes)
+                var total = 0
+                while (total < maxBytes) {
+                    val n = inp.read(buf, total, maxBytes - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                buf.copyOf(total)
+            }
+            return ParsedOfficeDoc.Excel(parseCsv(String(bytes, Charsets.UTF_8)), true)
+        }
         val files = HashMap<String, ByteArray>()
+        var entryCount = 0
+        var totalMemBytes = 0L
         ZipInputStream(file.inputStream().buffered()).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
-                if (isNeeded(e.name, ext)) {
+                entryCount++
+                require(entryCount <= ArchiveSecurity.MAX_ZIP_ENTRIES) {
+                    "文档压缩条目超过 ${ArchiveSecurity.MAX_ZIP_ENTRIES} 安全上限"
+                }
+                val normName = ArchiveSecurity.normalizeZipEntryPath(e.name)
+                if (normName != null && isNeeded(normName, ext)) {
                     val baos = ByteArrayOutputStream()
                     val buf = ByteArray(16384)
                     var total = 0L
@@ -258,10 +376,12 @@ object OfficeDocumentCodec {
                         val n = z.read(buf)
                         if (n <= 0) break
                         total += n
+                        totalMemBytes += n
                         require(total <= MAX_XML_ENTRY_BYTES) { "文档内容超过 16MB 安全上限（疑似压缩炸弹）" }
+                        require(totalMemBytes <= MAX_OFFICE_TOTAL_MEM_BYTES) { "文档总解压内存超过 64MB 安全上限（疑似压缩炸弹）" }
                         baos.write(buf, 0, n)
                     }
-                    files[e.name] = baos.toByteArray()
+                    files[normName] = baos.toByteArray()
                 }
                 z.closeEntry()
             }
@@ -343,10 +463,12 @@ object OfficeDocumentCodec {
                     val raw = c.getElementsByTagName("v").let { if (it.length > 0) it.item(0).textContent else "" }
                     if (t == "s") shared.getOrElse(raw.toIntOrNull() ?: -1) { "" } else raw
                 }
-                map[idx] = v
-                if (idx > max) max = idx
+                if (idx in 0..255) {
+                    map[idx] = v
+                    if (idx > max) max = idx
+                }
             }
-            out.add((0..max).map { map[it] ?: "" })
+            out.add(if (max >= 0) (0..max).map { map[it] ?: "" } else emptyList())
         }
         return out
     }

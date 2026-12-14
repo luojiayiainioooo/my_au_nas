@@ -2,14 +2,41 @@ package io.github.auconputer.app.edition
 
 import android.app.NotificationManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.network.TailscaleAutoManager
 import io.github.auconputer.app.service.AiPushService
+import io.github.auconputer.app.service.MediaPlaybackService
+import io.github.auconputer.app.ui.ClientMediaHostState
+import io.github.auconputer.app.ui.glass.appleTween
+import io.github.auconputer.app.ui.glass.iosBouncySpring
 import io.github.auconputer.app.ui.screens.ClientAiPushSettingsCard
 import io.github.auconputer.app.ui.screens.ClientOutdoorTailscaleBanner
+import io.github.auconputer.app.ui.screens.ClientStudyCacheSettingsCard
 import io.github.auconputer.app.ui.screens.ClientTailscaleSettingsCard
 import io.github.auconputer.app.ui.screens.FilesScreen
+import io.github.auconputer.app.ui.screens.LiquidGlassMiniPlayerBar
+import io.github.auconputer.app.ui.screens.MediaPlayerDialog
+import io.github.auconputer.app.ui.screens.MusicPlayerOverlay
 
 /**
  * 客户使用端 (client) 编译期运行时绑定：极轻 NAS 网盘 + 远程开机 + 户外自动 Tailscale
@@ -82,5 +109,120 @@ object EditionRuntime {
     @Composable
     fun RenderClientOutdoorBanner(config: ServerConfig, onTunnelReady: () -> Unit) {
         ClientOutdoorTailscaleBanner(config = config, onTunnelReady = onTunnelReady)
+    }
+
+    @Composable
+    fun RenderClientStudyCacheSettingsCard() {
+        ClientStudyCacheSettingsCard()
+    }
+
+    @Composable
+    fun RenderClientMediaHost(
+        config: ServerConfig,
+        dockHeightPx: Int,
+        isInPipMode: Boolean
+    ) {
+        val context = LocalContext.current
+        val density = LocalDensity.current
+        val mediaState by MediaPlaybackService.uiState.collectAsState()
+        val showVideoPlayer by ClientMediaHostState.showVideoPlayer.collectAsState()
+        val showMusicOverlay by ClientMediaHostState.showMusicOverlay.collectAsState()
+        val videoCtx by ClientMediaHostState.videoContext.collectAsState()
+        val musicCtx by ClientMediaHostState.musicContext.collectAsState()
+
+        LaunchedEffect(mediaState.active) {
+            if (!mediaState.active) {
+                ClientMediaHostState.closeVideoPlayer()
+                ClientMediaHostState.closeMusicOverlay()
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            val dockHeightDp = if (dockHeightPx > 0) with(density) { dockHeightPx.toDp() } else 62.dp
+            val miniBarBottomPadding = dockHeightDp + 14.dp + 8.dp
+            val miniBarVisible = mediaState.active && !showVideoPlayer && !showMusicOverlay && !isInPipMode
+
+            LiquidGlassMiniPlayerBar(
+                state = mediaState,
+                visible = miniBarVisible,
+                onExpand = {
+                    if (mediaState.isVideo && !mediaState.isFromVideoAudio) {
+                        ClientMediaHostState.reopenVideoPlayer()
+                    } else {
+                        ClientMediaHostState.reopenMusicOverlay()
+                    }
+                },
+                onTogglePlayPause = { MediaPlaybackService.togglePlayPause(context) },
+                onNext = { MediaPlaybackService.skipNext(context) },
+                onDismissStop = { MediaPlaybackService.stopPlayback(context) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = miniBarBottomPadding)
+            )
+
+            AnimatedVisibility(
+                visible = showMusicOverlay && mediaState.active && !isInPipMode,
+                enter = slideInVertically(animationSpec = iosBouncySpring()) { it / 4 } + fadeIn(appleTween(220)),
+                exit = slideOutVertically(animationSpec = appleTween(200)) { it / 4 } + fadeOut(appleTween(180)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                MusicPlayerOverlay(
+                    state = mediaState,
+                    config = config,
+                    dirFiles = musicCtx.dirFiles,
+                    activeHost = musicCtx.activeHost,
+                    onDismiss = { ClientMediaHostState.closeMusicOverlay() },
+                    onStopAndClose = {
+                        MediaPlaybackService.stopPlayback(context)
+                        ClientMediaHostState.closeMusicOverlay()
+                    }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showVideoPlayer && mediaState.active,
+                enter = fadeIn(appleTween(200)) + scaleIn(initialScale = 0.94f, animationSpec = iosBouncySpring()),
+                exit = fadeOut(appleTween(180)) + scaleOut(targetScale = 0.94f, animationSpec = appleTween(180)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                MediaPlayerDialog(
+                    title = mediaState.title,
+                    isVideo = mediaState.isVideo,
+                    queueIndex = mediaState.queueIndex,
+                    queueSize = mediaState.queueSize,
+                    resumedFromMs = mediaState.resumedFromMs,
+                    onPrev = { MediaPlaybackService.skipPrevious(context) },
+                    onNext = { MediaPlaybackService.skipNext(context) },
+                    onMinimizeToBackground = { ClientMediaHostState.closeVideoPlayer() },
+                    onStopAndClose = {
+                        ClientMediaHostState.closeVideoPlayer()
+                        MediaPlaybackService.stopPlayback(context)
+                    },
+                    remotePath = mediaState.remotePath,
+                    siblingFiles = videoCtx.siblingFiles,
+                    currentDirPath = videoCtx.currentDirPath,
+                    onResolveUrl = videoCtx.onResolveUrl,
+                    onSelectEpisode = videoCtx.onSelectEpisode,
+                    onSwitchBackgroundAudio = { track ->
+                        val pos = MediaPlaybackService.sharedPlayer?.currentPosition?.coerceAtLeast(0L)
+                            ?: MediaPlaybackService.uiState.value.positionMs.coerceAtLeast(0L)
+                        if (track.url.isNotBlank()) {
+                            MediaPlaybackService.play(
+                                context = context,
+                                url = track.url,
+                                title = track.title,
+                                isVideo = false,
+                                remotePath = track.remotePath,
+                                startPositionMs = pos,
+                                isFromVideoAudio = true
+                            )
+                        }
+                        ClientMediaHostState.closeVideoPlayer()
+                    }
+                )
+            }
+        }
     }
 }

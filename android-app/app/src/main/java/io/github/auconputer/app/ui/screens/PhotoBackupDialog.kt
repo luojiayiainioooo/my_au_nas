@@ -74,6 +74,10 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
     var backupDir by remember { mutableStateOf(store.photoBackupDir) }
     var backupFilter by remember { mutableStateOf(store.photoBackupFilter) }
     var splitByType by remember { mutableStateOf(store.photoSplitByType) }
+    var excludeScreenshots by remember { mutableStateOf(store.photoExcludeScreenshots) }
+    var chargingOnly by remember { mutableStateOf(store.photoChargingOnly) }
+    var albumWhitelist by remember { mutableStateOf(store.photoAlbumWhitelist) }
+    var scheduleWindow by remember { mutableStateOf(store.photoScheduleWindow) }
     var localCounts by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     val backedCount = remember(liveState.running, liveState.doneCount) { store.getBackedUpCount() }
@@ -105,7 +109,7 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
         if (res.values.any { it }) {
             store.photoBackupDir = backupDir.trim().ifBlank { "/Backups/Photos" }
             PhotoBackupService.startBackup(context, forceRun = true)
-            Toast.makeText(context, "📸 已开始后台增量备份相册", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已开始后台增量备份相册", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "需要相册读取权限才能备份照片和视频", Toast.LENGTH_LONG).show()
         }
@@ -220,6 +224,66 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                     )
                 }
 
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("仅在充电时自动备份", color = LiquidPalette.TextPrimary, fontSize = 14.sp)
+                    Switch(
+                        checked = chargingOnly,
+                        onCheckedChange = {
+                            chargingOnly = it
+                            store.photoChargingOnly = it
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LiquidPalette.FireflyTeal)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("排除手机截图目录", color = LiquidPalette.TextPrimary, fontSize = 14.sp)
+                    Switch(
+                        checked = excludeScreenshots,
+                        onCheckedChange = {
+                            excludeScreenshots = it
+                            store.photoExcludeScreenshots = it
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LiquidPalette.FireflyTeal)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = albumWhitelist,
+                    onValueChange = {
+                        albumWhitelist = it
+                        store.photoAlbumWhitelist = it
+                    },
+                    label = { Text("相册白名单（逗号分隔，留空全部）", color = LiquidPalette.TextSecondary, fontSize = 12.sp) },
+                    placeholder = { Text("例如：Camera, DCIM", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(AppleInputRadius),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = LiquidPalette.TextPrimary,
+                        unfocusedTextColor = LiquidPalette.TextPrimary,
+                        focusedBorderColor = LiquidPalette.FireflyTeal
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = scheduleWindow,
+                    onValueChange = {
+                        scheduleWindow = it
+                        store.photoScheduleWindow = it
+                    },
+                    label = { Text("计划备份时段（留空不限）", color = LiquidPalette.TextSecondary, fontSize = 12.sp) },
+                    placeholder = { Text("例如：23:00-07:00", color = LiquidPalette.TextMuted, fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(AppleInputRadius),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = LiquidPalette.TextPrimary,
+                        unfocusedTextColor = LiquidPalette.TextPrimary,
+                        focusedBorderColor = LiquidPalette.FireflyTeal
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 OutlinedTextField(
                     value = backupDir,
                     onValueChange = {
@@ -269,7 +333,7 @@ fun PhotoBackupDialog(onDismiss: () -> Unit) {
                             store.photoBackupDir = backupDir.trim().ifBlank { "/Backups/Photos" }
                             if (hasMediaPerm()) {
                                 PhotoBackupService.startBackup(context, forceRun = true)
-                                Toast.makeText(context, "📸 已转入后台增量备份相册", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "已转入后台增量备份相册", Toast.LENGTH_SHORT).show()
                             } else {
                                 permLauncher.launch(mediaPerms)
                             }

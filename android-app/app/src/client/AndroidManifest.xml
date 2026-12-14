@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 客户使用端独占：网盘相册备份、媒体播放与 Tailscale 户外自动守护 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -27,7 +28,10 @@
         android:name=".ClientApplication">
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
+            tools:replace="android:configChanges">
             <!-- 系统分享入口：其他 App 单文件/纯文本直接上传至 NAS -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -66,12 +70,20 @@
         <service
             android:name=".service.TailscaleGuardService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Persistent local NAS event push and network route guard" />
+        </service>
 
         <service
             android:name=".service.AiPushService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Persistent local NAS event push and network route guard" />
+        </service>
 
         <receiver
             android:name=".service.AiNotificationActionReceiver"

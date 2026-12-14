@@ -443,6 +443,9 @@ fun SettingsScreen(
             }
         )
 
+        // 客户端专属：学习与离线缓存管理
+        EditionRuntime.RenderClientStudyCacheSettingsCard()
+
         // 备份与导入分组
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             LiquidGlassButton(

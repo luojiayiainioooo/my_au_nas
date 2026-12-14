@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
@@ -14,6 +15,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import io.github.auconputer.app.BuildConfig
 import io.github.auconputer.app.MainActivity
 import io.github.auconputer.app.R
@@ -52,7 +54,9 @@ class PowerActionService : Service() {
 
         fun start(context: Context, action: String) {
             val intent = Intent(context, PowerActionService::class.java).putExtra(EXTRA_ACTION, action)
-            context.startForegroundService(intent)
+            runCatching { context.startForegroundService(intent) }.onFailure { e ->
+                android.util.Log.w("PowerActionService", "startForegroundService failed: ${e.message}")
+            }
         }
 
         fun launchRemoteApp(context: Context, packageName: String): Boolean {
@@ -80,7 +84,18 @@ class PowerActionService : Service() {
         val isWake = action == "wake-wait"
         val initTitle = if (isWake) "⚡ 正在唤醒家中电脑..." else "🌙 正在让电脑进入睡眠..."
 
-        startForeground(NOTIF_ID, buildNotification(initTitle, "正在智能选择最优路由...", 10, ongoing = true))
+        val started = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification(initTitle, "正在智能选择最优路由...", 10, ongoing = true),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        }.onFailure { e ->
+            android.util.Log.w("PowerActionService", "startForeground failed: ${e.message}")
+            stopSelf()
+        }.isSuccess
+        if (!started) return START_NOT_STICKY
         _liveState.value = PowerLiveState(running = true, action = action, progress = 0.1f, title = initTitle, detail = "正在连接终端...")
 
         activeJob?.cancel()
@@ -228,6 +243,13 @@ class PowerActionService : Service() {
 
     private fun vibrateError() {
         runCatching { vibrator().vibrate(VibrationEffect.createOneShot(380, VibrationEffect.DEFAULT_AMPLITUDE)) }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        android.util.Log.w("PowerActionService", "FGS timeout reached (startId=$startId, fgsType=$fgsType), stopping")
+        activeJob?.cancel()
+        runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

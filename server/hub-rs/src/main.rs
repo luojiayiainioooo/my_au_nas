@@ -1,8 +1,12 @@
 mod ai_events;
 mod ddns;
+mod fts;
 mod nas_ops;
+mod reading_sync;
 mod security;
 mod suite;
+mod trash_meta;
+mod versions;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
@@ -1796,6 +1800,430 @@ fn urlencoding_decode_lossy(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[derive(Deserialize)]
+struct VersionSnapshotReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn post_version_snapshot(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<VersionSnapshotReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let path = body.path.clone();
+    let device = body.device_name.clone();
+    let note = body.note.clone();
+    match tokio::task::spawn_blocking(move || versions::create_snapshot(&path, &device, &note)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_version_list(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let path = q.get("path").cloned().unwrap_or_default();
+    match tokio::task::spawn_blocking(move || versions::list_versions(&path)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_version_download(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let path = q.get("path").cloned().unwrap_or_default();
+    let version_id = q.get("version_id").cloned().unwrap_or_default();
+    let resolved = tokio::task::spawn_blocking(move || versions::resolve_version_blob(&path, &version_id)).await;
+    match resolved {
+        Ok(Ok((blob_path, entry))) => match tokio::fs::File::open(&blob_path).await {
+            Ok(file) => {
+                use tokio::io::AsyncReadExt;
+                let stream = futures_util::stream::try_unfold(file, |mut f| async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    match f.read(&mut buf).await {
+                        Ok(0) => Ok(None),
+                        Ok(n) => {
+                            buf.truncate(n);
+                            Ok(Some((buf, f)))
+                        }
+                        Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+                    }
+                });
+                let mut resp = Response::new(Body::from_stream(stream));
+                let safe_name: String = entry
+                    .original_name
+                    .chars()
+                    .map(|c| if c == '"' || c == '\r' || c == '\n' || c == '\\' || c == '/' { '_' } else { c })
+                    .collect();
+                if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+                    resp.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+                }
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
+                resp
+            }
+            Err(_) => (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "读取版本文件失败"}))).into_response(),
+        },
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct VersionTargetReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    version_id: String,
+}
+
+async fn post_version_restore_copy(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<VersionTargetReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let path = body.path.clone();
+    let vid = body.version_id.clone();
+    match tokio::task::spawn_blocking(move || versions::restore_as_copy(&path, &vid)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_version_delete(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<VersionTargetReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let path = body.path.clone();
+    let vid = body.version_id.clone();
+    match tokio::task::spawn_blocking(move || versions::delete_version(&path, &vid)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_reading_sync(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let scope = q.get("scope").cloned().unwrap_or_default();
+    let path = q.get("path").cloned().unwrap_or_default();
+    match tokio::task::spawn_blocking(move || reading_sync::get_progress(&scope, &path)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_reading_sync(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<reading_sync::ReadingProgressRecord>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || reading_sync::push_progress(body)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_fts_config(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(fts::get_config).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FtsConfigReq {
+    #[serde(default)]
+    dirs: Vec<String>,
+}
+
+async fn post_fts_config(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<FtsConfigReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || fts::set_config(body.dirs)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FtsRebuildReq {
+    #[serde(default)]
+    force_full: bool,
+}
+
+async fn post_fts_rebuild(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    body: Option<Json<FtsRebuildReq>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let force_full = body.map(|b| b.0.force_full).unwrap_or(false);
+    match tokio::task::spawn_blocking(move || fts::rebuild_index(force_full)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_fts_status(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(fts::get_status).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FtsRemoveReq {
+    path: String,
+}
+
+async fn post_fts_remove(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<FtsRemoveReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || fts::remove_path(&body.path)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_version_usage(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(versions::get_usage_summary).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct TrashMetaUpsertReq {
+    trash_name: String,
+    original_dir: String,
+    original_name: String,
+    #[serde(default)]
+    op_id: String,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default = "default_trash_status")]
+    status: String,
+}
+
+fn default_trash_status() -> String {
+    "active".to_string()
+}
+
+#[derive(Deserialize)]
+struct TrashMetaRemoveReq {
+    trash_name: String,
+}
+
+#[derive(Deserialize)]
+struct TrashPolicyReq {
+    enabled: bool,
+    retention_days: u32,
+}
+
+#[derive(Deserialize)]
+struct TrashCleanupReq {
+    retention_days: u32,
+}
+
+async fn get_trash_meta(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(trash_meta::list_trash_meta).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_trash_meta_upsert(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<TrashMetaUpsertReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || {
+        trash_meta::upsert_trash_record(
+            &body.trash_name,
+            &body.original_dir,
+            &body.original_name,
+            &body.op_id,
+            &body.device_name,
+            &body.status,
+        )
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_trash_meta_remove(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<TrashMetaRemoveReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || trash_meta::mark_trash_removed(&body.trash_name)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_trash_policy(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<TrashPolicyReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || {
+        trash_meta::set_cleanup_policy(body.enabled, body.retention_days)
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_trash_cleanup_preview(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let days = q
+        .get("retention_days")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(30);
+    match tokio::task::spawn_blocking(move || trash_meta::preview_expired_cleanup(days)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn post_trash_cleanup_execute(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<TrashCleanupReq>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(move || trash_meta::execute_expired_cleanup(body.retention_days)).await {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_fts_search(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let query = q.get("q").cloned().unwrap_or_default();
+    let dir = q.get("dir").cloned().filter(|s| !s.trim().is_empty());
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(40);
+    match tokio::task::spawn_blocking(move || fts::search(&query, dir.as_deref(), limit)).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1890,6 +2318,24 @@ async fn main() {
         .route("/api/nas/private/lock", post(post_private_lock))
         .route("/api/nas/private/verify", post(post_private_verify))
         .route("/api/nas/private/unlock", post(post_private_unlock))
+        .route("/api/nas/versions/snapshot", post(post_version_snapshot).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route("/api/nas/versions/list", get(get_version_list))
+        .route("/api/nas/versions/download", get(get_version_download))
+        .route("/api/nas/versions/restore_copy", post(post_version_restore_copy).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route("/api/nas/versions/delete", post(post_version_delete).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route("/api/nas/versions/usage", get(get_version_usage))
+        .route("/api/nas/reading/get", get(get_reading_sync))
+        .route("/api/nas/reading/push", post(post_reading_sync).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route("/api/nas/fts/config", get(get_fts_config).post(post_fts_config).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route("/api/nas/fts/rebuild", post(post_fts_rebuild).layer(DefaultBodyLimit::max(16 * 1024)))
+        .route("/api/nas/fts/status", get(get_fts_status))
+        .route("/api/nas/fts/search", get(get_fts_search))
+        .route("/api/nas/fts/remove", post(post_fts_remove).layer(DefaultBodyLimit::max(16 * 1024)))
+        .route("/api/nas/trash/meta", get(get_trash_meta).post(post_trash_meta_upsert).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route("/api/nas/trash/meta/remove", post(post_trash_meta_remove).layer(DefaultBodyLimit::max(16 * 1024)))
+        .route("/api/nas/trash/policy", post(post_trash_policy).layer(DefaultBodyLimit::max(16 * 1024)))
+        .route("/api/nas/trash/cleanup_preview", get(get_trash_cleanup_preview))
+        .route("/api/nas/trash/cleanup_execute", post(post_trash_cleanup_execute).layer(DefaultBodyLimit::max(16 * 1024)))
         .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
         .route("/api/hub/security/status", get(get_security_status))
         .route("/api/hub/ddns/sync", post(post_ddns_sync))

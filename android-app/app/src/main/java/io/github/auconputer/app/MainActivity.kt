@@ -3,6 +3,7 @@ package io.github.auconputer.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +79,7 @@ import io.github.auconputer.app.data.ThemeAppearanceStore
 import io.github.auconputer.app.edition.EditionRuntime
 import io.github.auconputer.app.service.PhotoBackupService
 import io.github.auconputer.app.service.TransferService
+import io.github.auconputer.app.ui.PiPController
 import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AuroraMeshBackground
 import io.github.auconputer.app.ui.glass.DockTabItem
@@ -97,14 +100,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 data class PendingIncomingShare(
     val cachedFiles: List<Pair<String, String>>,
-    val presetTargetDir: String = "/Inbox"
+    val presetTargetDir: String = "/Inbox",
+    val id: String = UUID.randomUUID().toString()
 )
 
 data class PendingAiEventModal(
@@ -125,7 +134,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_AI_EVENT_IS_APPROVAL = "extra_ai_event_is_approval"
     }
 
-    private val incomingShareFlow = MutableStateFlow<PendingIncomingShare?>(null)
+    private val incomingShareQueue = MutableStateFlow<List<PendingIncomingShare>>(emptyList())
     private val requestedTabFlow = MutableStateFlow<Int?>(null)
     private val pendingAiEventFlow = MutableStateFlow<PendingAiEventModal?>(null)
 
@@ -164,6 +173,9 @@ class MainActivity : ComponentActivity() {
 
         requestRuntimePermissions()
         if (!BuildConfig.IS_HUB_EDITION) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                TransferService.ensureLoaded(applicationContext)
+            }
             handleIncomingShareIntent(intent)
             handleAiEventIntent(intent)
             triggerAutoPhotoBackupIfEnabled()
@@ -176,15 +188,19 @@ class MainActivity : ComponentActivity() {
             var dismissedWelcomeSkin by remember { androidx.compose.runtime.mutableStateOf(false) }
 
             MyAuConputerTheme(appearance = appearance) {
-                val config by configStore.configFlow.collectAsState(initial = ServerConfig())
-                val pendingShare by incomingShareFlow.collectAsState()
+                val configLoaded by configStore.configFlow.collectAsState(initial = null)
+                val config = configLoaded ?: ServerConfig()
+                val pendingShareQueue by incomingShareQueue.collectAsState()
+                val pendingShare = pendingShareQueue.firstOrNull()
                 val reqTab by requestedTabFlow.collectAsState()
                 val aiEventModal by pendingAiEventFlow.collectAsState()
                 val pageCount = if (BuildConfig.IS_HUB_EDITION) 2 else 3
                 val maxTabIdx = pageCount - 1
                 val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
                 var pagerWidthPx by remember { mutableFloatStateOf(0f) }
+                var dockHeightPx by remember { mutableIntStateOf(0) }
                 var filesConsumesBack by remember { mutableStateOf(false) }
+                val isInPipMode by PiPController.isInPipMode.collectAsState()
 
                 var hubClockMode by remember { mutableStateOf(BuildConfig.IS_HUB_EDITION) }
                 LaunchedEffect(Unit) {
@@ -235,16 +251,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // 客户端 AI 助手系统通知常驻服务按开关与配置自动拉起/停止
+                // 客户端 AI 助手系统通知常驻服务按开关与配置自动拉起/停止（等待 DataStore 加载完成再同步，避免与 onResume 竞态触发 FGS 异常）
                 androidx.compose.runtime.LaunchedEffect(
-                    config.aiPushEnabled,
-                    config.lanHost,
-                    config.directHost,
-                    config.tailscaleHost
+                    configLoaded?.aiPushEnabled,
+                    configLoaded?.lanHost,
+                    configLoaded?.directHost,
+                    configLoaded?.tailscaleHost
                 ) {
+                    val loadedCfg = configLoaded ?: return@LaunchedEffect
                     if (!BuildConfig.IS_HUB_EDITION) {
-                        val shouldRun = config.aiPushEnabled && config.isConfigured && hasNotificationPermission()
+                        val shouldRun = loadedCfg.aiPushEnabled && loadedCfg.isConfigured && hasNotificationPermission()
                         EditionRuntime.syncAiPushService(applicationContext, shouldRun)
+                    }
+                }
+
+                // 客户端配置加载或账号/主机变更时，联动同步逻辑账号 scope 至 TransferService 持久化队列
+                LaunchedEffect(
+                    configLoaded?.lanHost,
+                    configLoaded?.directHost,
+                    configLoaded?.tailscaleHost,
+                    configLoaded?.nasPort,
+                    configLoaded?.nasUsername
+                ) {
+                    val loadedCfg = configLoaded ?: return@LaunchedEffect
+                    if (!BuildConfig.IS_HUB_EDITION) {
+                        val scopeKey = computeAccountScopeKey(loadedCfg)
+                        withContext(Dispatchers.IO) {
+                            TransferService.syncActiveAccount(applicationContext, scopeKey)
+                        }
                     }
                 }
 
@@ -304,8 +338,8 @@ class MainActivity : ComponentActivity() {
                     } else {
                         val mainBackProgress = remember { Animatable(0f) }
                         var mainBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-                        val shouldMainHandleBack = pagerState.currentPage != 0 &&
-                            (BuildConfig.IS_HUB_EDITION || pagerState.currentPage != 1 || !filesConsumesBack)
+                    val onFilesTab = !BuildConfig.IS_HUB_EDITION && pagerState.currentPage == 1
+                    val shouldMainHandleBack = pagerState.currentPage != 0 && !(onFilesTab && filesConsumesBack)
 
                         PredictiveBackHandler(enabled = shouldMainHandleBack) { progressFlow ->
                             try {
@@ -351,6 +385,8 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 HorizontalPager(
                                     state = pagerState,
+                            // 网盘内横滑仅交给内容，主页面通过底栏点按切换。
+                            userScrollEnabled = BuildConfig.IS_HUB_EDITION || pagerState.settledPage != 1,
                                     beyondViewportPageCount = 1,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -414,22 +450,33 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val pagePosition = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                        LiquidGlassDock(
-                            items = tabs,
-                            selectedIndex = pagerState.currentPage,
-                            pagePosition = pagePosition,
-                            onSelect = { navigateToTab(it) },
-                            onDragOffset = { deltaPages -> dockDragChannel.trySend(deltaPages) },
-                            onDragEnd = { targetPage -> navigateToTab(targetPage) },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                                .padding(bottom = 14.dp)
+                        if (!isInPipMode) {
+                            LiquidGlassDock(
+                                items = tabs,
+                                selectedIndex = pagerState.currentPage,
+                                pagePosition = pagePosition,
+                                onSelect = { navigateToTab(it) },
+                                onDragOffset = { deltaPages -> if (BuildConfig.IS_HUB_EDITION || pagerState.settledPage != 1) dockDragChannel.trySend(deltaPages) },
+                                onDragEnd = { targetPage -> if (BuildConfig.IS_HUB_EDITION || pagerState.settledPage != 1) navigateToTab(targetPage) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 14.dp)
+                                    .onSizeChanged { dockHeightPx = it.height }
+                            )
+                        }
+                    }
+
+                    if (!BuildConfig.IS_HUB_EDITION) {
+                        EditionRuntime.RenderClientMediaHost(
+                            config = config,
+                            dockHeightPx = dockHeightPx,
+                            isInPipMode = isInPipMode
                         )
                     }
 
                     // 首次启动弹出皮肤与个性化向导（全屏时钟模式下延后到中枢页再展示）
-                    if (appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin && !(BuildConfig.IS_HUB_EDITION && hubClockMode)) {
+                    if (!isInPipMode && appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin && !(BuildConfig.IS_HUB_EDITION && hubClockMode)) {
                         ThemeStudioDialog(
                             current = appearanceLoaded!!,
                             isFirstLaunch = true,
@@ -437,30 +484,43 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // 其他 App 分享文件过来时，弹出目标目录选择框并直接后台上传至 NAS
+                    // 其他 App 分享文件过来时，按 FIFO 队列依次弹出目标目录选择框并入队后台上传至 NAS
                     pendingShare?.let { share ->
-                        val previewNames = share.cachedFiles.joinToString("、") { it.second }
-                        NasDirectoryPickerDialog(
-                            title = "上传到 ${config.terminalName}",
-                            subtitle = "共 ${share.cachedFiles.size} 个文件：$previewNames",
-                            confirmText = "立即上传",
-                            initialPath = share.presetTargetDir,
-                            config = config,
-                            onConfirm = { targetDir ->
-                                incomingShareFlow.value = null
-                                TransferService.startUploadCachedFiles(applicationContext, targetDir, share.cachedFiles)
-                                navigateToTab(1)
-                                Toast.makeText(
-                                    applicationContext,
-                                    "📤 已开始后台上传 (${share.cachedFiles.size} 个文件) -> $targetDir",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onDismiss = {
-                                incomingShareFlow.value = null
-                                share.cachedFiles.forEach { runCatching { File(it.first).delete() } }
-                            }
-                        )
+                        key(share.id) {
+                            val previewNames = share.cachedFiles.joinToString("、") { it.second }
+                            val queueHint = if (pendingShareQueue.size > 1) "（队列剩余 ${pendingShareQueue.size - 1} 批）" else ""
+                            NasDirectoryPickerDialog(
+                                title = "上传到 ${config.terminalName}",
+                                subtitle = "共 ${share.cachedFiles.size} 个文件$queueHint：$previewNames",
+                                confirmText = "立即上传",
+                                initialPath = share.presetTargetDir,
+                                config = config,
+                                onConfirm = { targetDir ->
+                                    val prev = incomingShareQueue.getAndUpdate { list ->
+                                        list.filterNot { it.id == share.id }
+                                    }
+                                    if (prev.any { it.id == share.id }) {
+                                        TransferService.startUploadCachedFiles(applicationContext, targetDir, share.cachedFiles)
+                                        navigateToTab(1)
+                                        Toast.makeText(
+                                            applicationContext,
+                                            "已加入后台上传队列 (${share.cachedFiles.size} 个文件) -> $targetDir",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onDismiss = {
+                                    val prev = incomingShareQueue.getAndUpdate { list ->
+                                        list.filterNot { it.id == share.id }
+                                    }
+                                    if (prev.any { it.id == share.id }) {
+                                        lifecycleScope.launch(Dispatchers.IO) {
+                                            share.cachedFiles.forEach { runCatching { File(it.first).delete() } }
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
 
                     // 点击系统通知弹出纯净液态玻璃「通知全文阅读弹窗」
@@ -480,6 +540,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!isInPictureInPictureMode && PiPController.isInPipMode.value) {
+            PiPController.setInPipMode(false)
+        }
         if (!BuildConfig.IS_HUB_EDITION) {
             lifecycleScope.launch {
                 val cfg = ServerConfigStore(applicationContext).getCurrent()
@@ -487,6 +550,24 @@ class MainActivity : ComponentActivity() {
                 val shouldRun = cfg.aiPushEnabled && cfg.isConfigured && hasNotificationPermission()
                 EditionRuntime.syncAiPushService(applicationContext, shouldRun)
             }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        PiPController.setInPipMode(isInPictureInPictureMode)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!BuildConfig.IS_HUB_EDITION &&
+            PiPController.canAutoEnterPip &&
+            !PiPController.isInPipMode.value
+        ) {
+            PiPController.requestEnterPip(this)
         }
     }
 
@@ -584,7 +665,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         val displayName = resolveUriDisplayName(uri) ?: "shared_${System.currentTimeMillis()}_$idx"
                         val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                        val dst = File(dir, "${System.currentTimeMillis()}_${idx}_$safeName")
+                        val dst = File(dir, "${System.nanoTime()}_${idx}_$safeName")
                         contentResolver.openInputStream(uri)?.use { input ->
                             dst.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
                         }
@@ -595,14 +676,14 @@ class MainActivity : ComponentActivity() {
                 }
                 if (outList.isEmpty() && !sharedText.isNullOrBlank()) {
                     val name = "shared_note_${System.currentTimeMillis()}.txt"
-                    val dst = File(dir, name)
+                    val dst = File(dir, "${System.nanoTime()}_$name")
                     dst.writeText(sharedText, Charsets.UTF_8)
                     outList += dst.absolutePath to name
                 }
                 outList
             }
             if (cached.isNotEmpty()) {
-                incomingShareFlow.value = PendingIncomingShare(cached, targetDir)
+                incomingShareQueue.update { it + PendingIncomingShare(cached, targetDir) }
             } else {
                 Toast.makeText(applicationContext, "无法读取分享的文件内容", Toast.LENGTH_SHORT).show()
             }
@@ -662,6 +743,17 @@ class MainActivity : ComponentActivity() {
         if (hasPerm) {
             PhotoBackupService.startBackup(applicationContext, forceRun = false)
         }
+    }
+
+    private fun computeAccountScopeKey(cfg: ServerConfig): String {
+        val cleanLan = cfg.lanHost.trim().trim('[', ']').lowercase(Locale.ROOT)
+        val cleanTailscale = cfg.tailscaleHost.trim().trim('[', ']').lowercase(Locale.ROOT)
+        val cleanDirect = cfg.directHost.trim().trim('[', ']').lowercase(Locale.ROOT)
+        val primaryHost = cleanLan.ifBlank { cleanTailscale }.ifBlank { cleanDirect }
+        val cleanUser = cfg.nasUsername.trim()
+        val raw = "$primaryHost|${cfg.nasPort}|$cleanUser"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 }
 

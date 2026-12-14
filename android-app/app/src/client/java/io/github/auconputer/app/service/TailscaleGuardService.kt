@@ -7,11 +7,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.auconputer.app.MainActivity
 import io.github.auconputer.app.data.ServerConfigStore
@@ -39,17 +41,26 @@ class TailscaleGuardService : Service() {
         const val ACTION_STOP = "io.github.auconputer.action.TS_GUARD_STOP"
 
         fun start(context: Context) {
-            val intent = Intent(context, TailscaleGuardService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, TailscaleGuardService::class.java).setAction(ACTION_START)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            }.onFailure { e ->
+                Log.w("TailscaleGuardService", "startForegroundService failed: ${e.message}")
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, TailscaleGuardService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            val appCtx = context.applicationContext
+            runCatching {
+                appCtx.stopService(Intent(appCtx, TailscaleGuardService::class.java))
+            }.onFailure { e ->
+                Log.w("TailscaleGuardService", "stopService failed: ${e.message}")
+            }
         }
     }
 
@@ -98,7 +109,9 @@ class TailscaleGuardService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIF_ID, buildForegroundNotif("离家自动 Tailscale 守护运行中"))
+        if (!startForegroundSafe("离家自动 Tailscale 守护运行中")) {
+            return START_NOT_STICKY
+        }
         if (!callbackRegistered) {
             runCatching {
                 cm?.registerDefaultNetworkCallback(netCallback)
@@ -107,6 +120,20 @@ class TailscaleGuardService : Service() {
         }
         triggerCheckDebounced()
         return START_STICKY
+    }
+
+    private fun startForegroundSafe(text: String): Boolean {
+        val notif = buildForegroundNotif(text)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        }.onFailure { e ->
+            Log.w("TailscaleGuardService", "startForeground failed: ${e.message}")
+            stopSelf()
+        }.isSuccess
     }
 
     override fun onDestroy() {
@@ -121,7 +148,7 @@ class TailscaleGuardService : Service() {
 
     private fun ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
+            val nm = getSystemService(NotificationManager::class.java) ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL_ID, "户外自动 Tailscale 守护", NotificationManager.IMPORTANCE_LOW)
@@ -136,8 +163,8 @@ class TailscaleGuardService : Service() {
     }
 
     private fun updateForegroundText(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildForegroundNotif(text))
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.notify(NOTIF_ID, buildForegroundNotif(text)) }
     }
 
     private fun buildForegroundNotif(text: String): Notification {
@@ -169,7 +196,9 @@ class TailscaleGuardService : Service() {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        getSystemService(NotificationManager::class.java).notify(ALERT_NOTIF_ID, notif)
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(ALERT_NOTIF_ID, notif)
+        }
     }
 
     private fun cancelManualLaunchAlert() {

@@ -1,7 +1,5 @@
 package io.github.auconputer.app.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -83,6 +81,7 @@ import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.PowerActionService
+import io.github.auconputer.app.ui.glass.AnimatedPreviewDialogHost
 import io.github.auconputer.app.ui.glass.AppleButtonRadius
 import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AppleInputRadius
@@ -138,6 +137,31 @@ fun DashboardScreen(
     var showSleepConfirm by remember { mutableStateOf(false) }
     var showRenamePcDialog by remember { mutableStateOf(false) }
     var editingPcName by remember { mutableStateOf(config.pcName) }
+    var inAppWebTarget by remember { mutableStateOf<InAppWebTarget?>(null) }
+
+    val trustedWebHosts = remember(config.lanHost, config.directHost, config.tailscaleHost, endpoint.host) {
+        listOf(config.lanHost, config.directHost, config.tailscaleHost, endpoint.host)
+            .map { it.trim().trim('[', ']') }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+    val strictHttpsHosts = remember(config.directHost, config.directUseHttps) {
+        val cleanDirect = config.directHost.trim().trim('[', ']')
+        if (config.directUseHttps && cleanDirect.isNotBlank()) setOf(cleanDirect) else emptySet()
+    }
+
+    AnimatedPreviewDialogHost(
+        targetState = inAppWebTarget,
+        onDismissRequest = { inAppWebTarget = null }
+    ) { target, requestClose ->
+        InAppWebSheet(
+            initialUrl = target.url,
+            title = target.title,
+            trustedHosts = trustedWebHosts,
+            strictHttpsHosts = strictHttpsHosts,
+            onDismiss = requestClose
+        )
+    }
 
     suspend fun refreshOnce() {
         if (!config.isConfigured) {
@@ -859,7 +883,18 @@ fun DashboardScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ServiceStatusItem("OpenList :5244", svcs?.openlist5244 == true, Modifier.weight(1f))
+                val canOpenOpenList = svcs?.openlist5244 == true && endpoint.host.isNotBlank()
+                ServiceStatusItem(
+                    label = "OpenList :5244",
+                    ok = svcs?.openlist5244 == true,
+                    modifier = Modifier.weight(1f),
+                    onClick = if (canOpenOpenList) {
+                        {
+                            val nasUrl = SmartEndpointResolver.buildNasBaseUrl(endpoint.host, config.nasPort, config)
+                            inAppWebTarget = InAppWebTarget("OpenList 网盘", nasUrl)
+                        }
+                    } else null
+                )
                 ServiceStatusItem("Hub :5245", svcs?.homeHub5245 == true, Modifier.weight(1f))
             }
         }
@@ -889,12 +924,11 @@ fun DashboardScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(AppleInputRadius))
                             .clickable(enabled = canOpen) {
-                                runCatching {
-                                    val url = "http://${endpoint.host}:${item.webPort}"
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }.onFailure {
-                                    Toast.makeText(context, "打开失败：${it.message}", Toast.LENGTH_SHORT).show()
-                                }
+                                val isDirectHttps = SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config) && config.directUseHttps
+                                val scheme = if (isDirectHttps) "https" else "http"
+                                val formattedHost = SmartEndpointResolver.formatHostForUrl(endpoint.host)
+                                val url = "$scheme://$formattedHost:${item.webPort}"
+                                inAppWebTarget = InAppWebTarget(item.name, url)
                             }
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -948,11 +982,17 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun ServiceStatusItem(label: String, ok: Boolean, modifier: Modifier = Modifier) {
+private fun ServiceStatusItem(
+    label: String,
+    ok: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(AppleButtonRadius))
             .background(LiquidPalette.SecondarySurface)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

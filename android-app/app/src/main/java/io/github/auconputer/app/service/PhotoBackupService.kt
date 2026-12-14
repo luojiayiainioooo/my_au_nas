@@ -77,7 +77,9 @@ class PhotoBackupService : Service() {
                 action = ACTION_START
                 putExtra(EXTRA_FORCE, forceRun)
             }
-            context.startForegroundService(intent)
+            runCatching { context.startForegroundService(intent) }.onFailure { e ->
+                android.util.Log.w("PhotoBackupService", "startForegroundService failed: ${e.message}")
+            }
         }
 
         fun cancelBackup(context: Context) {
@@ -126,12 +128,18 @@ class PhotoBackupService : Service() {
             }
             ACTION_START -> {
                 val force = intent.getBooleanExtra(EXTRA_FORCE, true)
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIF_ID,
-                    buildNotif("📸 正在扫描手机相册...", "准备增量同步至my_au_nas", 0, true),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
+                val started = runCatching {
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIF_ID,
+                        buildNotif("正在扫描手机相册...", "准备增量同步至 my_au_nas", 0, true),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                }.onFailure { e ->
+                    android.util.Log.w("PhotoBackupService", "startForeground failed: ${e.message}")
+                    stopSelf()
+                }.isSuccess
+                if (!started) return START_NOT_STICKY
                 if (backupJob?.isActive == true) return START_NOT_STICKY
                 backupJob = scope.launch { runBackup(force) }
             }
@@ -145,11 +153,67 @@ class PhotoBackupService : Service() {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
+    private fun isCharging(): Boolean {
+        val bm = getSystemService(android.os.BatteryManager::class.java)
+        return bm?.isCharging == true
+    }
+
+    private fun isWithinScheduleWindow(window: String): Boolean {
+        val clean = window.trim()
+        if (clean.isBlank()) return true
+        val parts = clean.split("-")
+        if (parts.size != 2) return true
+        fun parseMin(s: String): Int? {
+            val hm = s.trim().split(":")
+            if (hm.size != 2) return null
+            val h = hm[0].toIntOrNull() ?: return null
+            val m = hm[1].toIntOrNull() ?: return null
+            if (h !in 0..23 || m !in 0..59) return null
+            return h * 60 + m
+        }
+        val start = parseMin(parts[0]) ?: return true
+        val end = parseMin(parts[1]) ?: return true
+        val cal = java.util.Calendar.getInstance()
+        val now = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        return if (start <= end) now in start..end else (now >= start || now <= end)
+    }
+
+    private fun hasRequiredMediaPermission(filter: String): Boolean {
+        val needImg = filter == "all" || filter == "image"
+        val needVid = filter == "all" || filter == "video"
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val imgOk = !needImg || androidx.core.content.ContextCompat.checkSelfPermission(
+                applicationContext, android.Manifest.permission.READ_MEDIA_IMAGES
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val vidOk = !needVid || androidx.core.content.ContextCompat.checkSelfPermission(
+                applicationContext, android.Manifest.permission.READ_MEDIA_VIDEO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            imgOk && vidOk
+        } else {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                applicationContext, android.Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     private suspend fun runBackup(force: Boolean) {
         val extras = NasExtrasStore(applicationContext)
         try {
+            val filterPrecheck = extras.photoBackupFilter
+            if (!hasRequiredMediaPermission(filterPrecheck)) {
+                finishBackup("缺少相册读取权限，请先在相册备份面板重新授权")
+                return
+            }
             if (!force && extras.photoWifiOnly && !isOnWifi()) {
                 finishBackup("当前非 Wi-Fi，已跳过自动相册备份")
+                return
+            }
+            if (!force && extras.photoChargingOnly && !isCharging()) {
+                finishBackup("当前未充电，已跳过自动相册备份")
+                return
+            }
+            if (!force && !isWithinScheduleWindow(extras.photoScheduleWindow)) {
+                finishBackup("不在计划备份时段 (${extras.photoScheduleWindow})，已跳过")
                 return
             }
 
@@ -163,7 +227,12 @@ class PhotoBackupService : Service() {
             val backed = extras.getBackedUpSignatures()
             val filter = extras.photoBackupFilter
             val splitByType = extras.photoSplitByType
-            val allMedia = scanLocalMedia(filter)
+            val whitelist = extras.photoAlbumWhitelist
+                .split(",", "，")
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val allMedia = scanLocalMedia(filter, extras.photoExcludeScreenshots, whitelist)
             val pending = allMedia.filter { it.signature !in backed }
             val skipped = allMedia.size - pending.size
             val pendingImgCount = pending.count { !it.isVideo }
@@ -171,7 +240,7 @@ class PhotoBackupService : Service() {
 
             if (pending.isEmpty()) {
                 extras.lastBackupTimeMs = System.currentTimeMillis()
-                finishBackup("✅ 相册已是最新（共已备份 ${backed.size} 项）")
+                finishBackup("相册已是最新（共已备份 ${backed.size} 项）")
                 return
             }
 
@@ -208,7 +277,7 @@ class PhotoBackupService : Service() {
                     summary = "正在备份$kindTag (${idx + 1}/${pending.size}) ${item.name}"
                 )
                 val pct = ((idx.toFloat() / pending.size.toFloat()) * 100).toInt()
-                notifyProgress("📸 相册备份中 (${idx + 1}/${pending.size})", "[$kindTag] ${item.name}", pct)
+                notifyProgress("相册备份中 (${idx + 1}/${pending.size})", "[$kindTag] ${item.name}", pct)
 
                 val res = openList.uploadFile(
                     context = applicationContext,
@@ -229,11 +298,11 @@ class PhotoBackupService : Service() {
             }
 
             extras.lastBackupTimeMs = System.currentTimeMillis()
-            finishBackup("✅ 备份完成：新增 $uploadedImg 张图片、$uploadedVid 个视频（跳过已备 $skipped 项）")
+            finishBackup("备份完成：新增 $uploadedImg 张图片、$uploadedVid 个视频（跳过已备 $skipped 项）")
         } catch (_: CancellationException) {
             finishBackup("已取消相册备份")
         } catch (e: Exception) {
-            finishBackup("❌ 相册备份失败: ${e.message ?: "网络异常"}")
+            finishBackup("相册备份失败: ${e.message ?: "网络异常"}")
         }
     }
 
@@ -246,7 +315,11 @@ class PhotoBackupService : Service() {
         }
     }
 
-    private fun scanLocalMedia(filter: String = "all"): List<LocalMediaCandidate> {
+    private fun scanLocalMedia(
+        filter: String = "all",
+        excludeScreenshots: Boolean = false,
+        albumWhitelist: Set<String> = emptySet()
+    ): List<LocalMediaCandidate> {
         val result = mutableListOf<LocalMediaCandidate>()
         val targets = mutableListOf<Pair<Uri, Boolean>>()
         if (filter == "all" || filter == "image") {
@@ -260,7 +333,9 @@ class PhotoBackupService : Service() {
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.DATE_ADDED,
-            MediaStore.MediaColumns.DATE_MODIFIED
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH
         )
         for ((collection, isVideo) in targets) {
             runCatching {
@@ -276,11 +351,24 @@ class PhotoBackupService : Service() {
                     val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                     val addedCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                     val modCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val bucketCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    val relCol = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                     while (c.moveToNext()) {
                         val id = c.getLong(idCol)
                         val name = c.getString(nameCol) ?: continue
                         val size = c.getLong(sizeCol)
                         if (size <= 0L) continue
+                        val bucket = if (bucketCol >= 0) c.getString(bucketCol).orEmpty() else ""
+                        val relPath = if (relCol >= 0) c.getString(relCol).orEmpty() else ""
+                        val bucketLower = bucket.lowercase(Locale.ROOT)
+                        val relLower = relPath.lowercase(Locale.ROOT)
+                        if (excludeScreenshots && (bucketLower.contains("screenshot") || bucketLower.contains("截图") || relLower.contains("screenshot"))) {
+                            continue
+                        }
+                        val relSegments = relLower.split('/', '\\').filter { it.isNotBlank() }
+                        if (albumWhitelist.isNotEmpty() && bucketLower !in albumWhitelist && relSegments.none { it in albumWhitelist }) {
+                            continue
+                        }
                         val added = c.getLong(addedCol).takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
                         val mod = c.getLong(modCol)
                         val uri = ContentUris.withAppendedId(collection, id)
@@ -294,16 +382,20 @@ class PhotoBackupService : Service() {
     }
 
     private fun notifyProgress(title: String, body: String, pct: Int) {
-        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotif(title, body, pct, true))
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotif(title, body, pct, true))
+        }
     }
 
     private fun finishBackup(msg: String) {
         _state.value = PhotoBackupState(running = false, summary = msg)
-        getSystemService(NotificationManager::class.java).notify(
-            NOTIF_ID,
-            buildNotif("my_au_nas · 相册备份", msg, 100, false)
-        )
-        stopForeground(STOP_FOREGROUND_DETACH)
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(
+                NOTIF_ID,
+                buildNotif("my_au_nas · 相册备份", msg, 100, false)
+            )
+        }
+        runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
         stopSelf()
     }
 
@@ -333,6 +425,14 @@ class PhotoBackupService : Service() {
                 }
             }
             .build()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        android.util.Log.w("PhotoBackupService", "FGS timeout reached (startId=$startId, fgsType=$fgsType), stopping")
+        backupJob?.cancel()
+        _state.value = PhotoBackupState(running = false, summary = "已达到系统后台传输时长限制，备份已暂停")
+        runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

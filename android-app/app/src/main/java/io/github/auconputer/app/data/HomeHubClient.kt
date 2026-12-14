@@ -62,6 +62,65 @@ data class AiEventListResult(
     val pendingApprovalCount: Int = 0
 )
 
+data class FileVersionEntry(
+    val versionId: String,
+    val originalName: String,
+    val relPath: String,
+    val size: Long,
+    val sha256: String,
+    val createdAtMs: Long,
+    val deviceName: String,
+    val note: String
+)
+
+data class FileVersionListResult(
+    val relPath: String,
+    val versions: List<FileVersionEntry>,
+    val maxPerFile: Int = 10,
+    val totalVersionBytes: Long = 0L,
+    val budgetBytes: Long = 512L * 1024L * 1024L,
+    val overBudgetWarning: Boolean = false
+)
+
+data class CloudReadingProgress(
+    val scopeKey: String,
+    val path: String,
+    val kind: String,
+    val position: Long,
+    val total: Long,
+    val ratio: Double,
+    val versionFingerprint: String,
+    val deviceId: String,
+    val deviceName: String,
+    val updatedAtMs: Long
+)
+
+data class FtsStatusResult(
+    val building: Boolean = false,
+    val dirs: List<String> = emptyList(),
+    val indexedDocs: Int = 0,
+    val skippedScannedPdf: Int = 0,
+    val skippedLargeOrBinary: Int = 0,
+    val indexBytes: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+data class FtsSearchHit(
+    val relPath: String,
+    val name: String,
+    val kind: String,
+    val size: Long,
+    val pageNum: Int,
+    val lineNum: Int,
+    val snippet: String
+)
+
+data class FtsSearchResult(
+    val hits: List<FtsSearchHit> = emptyList(),
+    val indexedDocs: Int = 0,
+    val updatedAtMs: Long = 0L
+)
+
 data class ServicesStatus(
     val wolSshd8022: Boolean = false,
     val sftpSshd8023: Boolean = false,
@@ -452,7 +511,7 @@ class HomeHubClient {
             val o = arr.getJSONObject(i)
             out += GlobalSearchItem(
                 name = o.optString("name"),
-                dir = o.optString("dir", "/"),
+                dir = o.optString("dir", ""),
                 path = o.optString("path", ""),
                 isDir = o.optBoolean("is_dir", false),
                 size = o.optLong("size", 0L),
@@ -747,6 +806,281 @@ class HomeHubClient {
                 cancelHandle?.dispose()
             }
         }
+    }
+
+    // ---------------- 文件历史版本 (B4b) ----------------
+
+    suspend fun createFileVersionSnapshot(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        deviceName: String,
+        note: String = ""
+    ): Result<Boolean> = runCatching {
+        val body = JSONObject()
+            .put("path", relPath)
+            .put("device_name", deviceName)
+            .put("note", note)
+        val j = requestJson(opsHttp, host, port, "/api/nas/versions/snapshot", token, body, defaultErr = "创建历史版本快照失败")
+        j.optBoolean("over_budget_warning", false)
+    }
+
+    suspend fun listFileVersions(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String
+    ): Result<FileVersionListResult> = runCatching {
+        val enc = URLEncoder.encode(relPath, "UTF-8")
+        val j = requestJson(statusHttp, host, port, "/api/nas/versions/list?path=$enc", token, defaultErr = "获取历史版本列表失败")
+        val arr = j.optJSONArray("versions")
+        val list = ArrayList<FileVersionEntry>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list += FileVersionEntry(
+                    versionId = o.optString("version_id", ""),
+                    originalName = o.optString("original_name", ""),
+                    relPath = o.optString("rel_path", relPath),
+                    size = o.optLong("size", 0L),
+                    sha256 = o.optString("sha256", ""),
+                    createdAtMs = o.optLong("created_at_ms", 0L),
+                    deviceName = o.optString("device_name", ""),
+                    note = o.optString("note", "")
+                )
+            }
+        }
+        FileVersionListResult(
+            relPath = j.optString("rel_path", relPath),
+            versions = list,
+            maxPerFile = j.optInt("max_per_file", 10),
+            totalVersionBytes = j.optLong("total_version_bytes", 0L),
+            budgetBytes = j.optLong("budget_bytes", 512L * 1024L * 1024L),
+            overBudgetWarning = j.optBoolean("over_budget_warning", false)
+        )
+    }
+
+    suspend fun restoreFileVersionCopy(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        versionId: String
+    ): Result<String> = runCatching {
+        val body = JSONObject().put("path", relPath).put("version_id", versionId)
+        val j = requestJson(opsHttp, host, port, "/api/nas/versions/restore_copy", token, body, defaultErr = "恢复历史版本副本失败")
+        j.optString("restored_name", "").ifBlank { "已恢复副本" }
+    }
+
+    suspend fun deleteFileVersion(
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        versionId: String
+    ): Result<Unit> = runCatching {
+        val body = JSONObject().put("path", relPath).put("version_id", versionId)
+        requestJson(statusHttp, host, port, "/api/nas/versions/delete", token, body, defaultErr = "删除历史版本失败")
+    }
+
+    /**
+     * B01/C2: 通过 SharedHttpPool (自动 TLS/HMAC) + MediaStore.Downloads 下载历史版本（兼容 Android 12-16 Scoped Storage，不修改 NAS 原件）。
+     */
+    suspend fun downloadFileVersionToDownloads(
+        context: android.content.Context,
+        host: String,
+        port: Int,
+        token: String,
+        relPath: String,
+        versionId: String,
+        fileName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encPath = URLEncoder.encode(relPath, "UTF-8")
+            val encId = URLEncoder.encode(versionId, "UTF-8")
+            val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_").ifBlank { "version_${System.currentTimeMillis()}" }
+            val pathAndQuery = "/api/nas/versions/download?path=$encPath&version_id=$encId"
+            val url = "${SharedHttpPool.buildUrlFor(host, port, isNas = false)}$pathAndQuery"
+            val reqBuilder = Request.Builder().url(url).get()
+            if (token.isNotBlank()) {
+                reqBuilder.header("X-Hub-Token", token)
+            }
+            opsHttp.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("下载历史版本失败 (HTTP ${resp.code})")
+                val body = resp.body ?: error("响应体为空")
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_DOWNLOADS}/my_au_conputer")
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val dstUri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("无法创建系统下载文件")
+                try {
+                    resolver.openOutputStream(dstUri)?.use { output ->
+                        body.byteStream().use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                            }
+                            output.flush()
+                        }
+                    } ?: error("输出流打开失败")
+                    values.clear()
+                    values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(dstUri, values, null, null)
+                    "Download/my_au_conputer/$safeName"
+                } catch (e: Throwable) {
+                    runCatching { resolver.delete(dstUri, null, null) }
+                    throw e
+                }
+            }
+        }
+    }
+
+    // ---------------- 跨设备阅读同步 (D6e) ----------------
+
+    suspend fun fetchReadingProgress(
+        host: String,
+        port: Int,
+        token: String,
+        scopeKey: String,
+        relPath: String
+    ): Result<CloudReadingProgress?> = runCatching {
+        val encScope = URLEncoder.encode(scopeKey, "UTF-8")
+        val encPath = URLEncoder.encode(relPath, "UTF-8")
+        val j = requestJson(statusHttp, host, port, "/api/nas/reading/get?scope=$encScope&path=$encPath", token, defaultErr = "读取跨设备进度失败")
+        val o = j.optJSONObject("record") ?: return@runCatching null
+        CloudReadingProgress(
+            scopeKey = o.optString("scope_key", scopeKey),
+            path = o.optString("path", relPath),
+            kind = o.optString("kind", ""),
+            position = o.optLong("position", 0L),
+            total = o.optLong("total", 0L),
+            ratio = o.optDouble("ratio", 0.0),
+            versionFingerprint = o.optString("version_fingerprint", ""),
+            deviceId = o.optString("device_id", ""),
+            deviceName = o.optString("device_name", ""),
+            updatedAtMs = o.optLong("updated_at_ms", 0L)
+        )
+    }
+
+    suspend fun pushReadingProgress(
+        host: String,
+        port: Int,
+        token: String,
+        progress: CloudReadingProgress
+    ): Result<Boolean> = runCatching {
+        val body = JSONObject()
+            .put("scope_key", progress.scopeKey)
+            .put("path", progress.path)
+            .put("kind", progress.kind)
+            .put("position", progress.position)
+            .put("total", progress.total)
+            .put("ratio", progress.ratio)
+            .put("version_fingerprint", progress.versionFingerprint)
+            .put("device_id", progress.deviceId)
+            .put("device_name", progress.deviceName)
+            .put("updated_at_ms", progress.updatedAtMs)
+        val j = requestJson(statusHttp, host, port, "/api/nas/reading/push", token, body, defaultErr = "同步阅读进度失败")
+        j.optBoolean("accepted", true)
+    }
+
+    // ---------------- 六科学习资料全文搜索 (D4) ----------------
+
+    suspend fun fetchFtsStatus(host: String, port: Int, token: String): Result<FtsStatusResult> = runCatching {
+        val j = requestJson(statusHttp, host, port, "/api/nas/fts/status", token, defaultErr = "获取全文索引状态失败")
+        val arr = j.optJSONArray("dirs")
+        val dirs = ArrayList<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val d = arr.optString(i, "")
+                if (d.isNotBlank()) dirs += d
+            }
+        }
+        FtsStatusResult(
+            building = j.optBoolean("building", false),
+            dirs = dirs,
+            indexedDocs = j.optInt("indexed_docs", 0),
+            skippedScannedPdf = j.optInt("skipped_scanned_pdf", 0),
+            skippedLargeOrBinary = j.optInt("skipped_large_or_binary", 0),
+            indexBytes = j.optLong("index_bytes", 0L),
+            updatedAtMs = j.optLong("updated_at_ms", 0L)
+        )
+    }
+
+    suspend fun saveFtsConfig(host: String, port: Int, token: String, dirs: List<String>): Result<List<String>> = runCatching {
+        val arr = JSONArray()
+        dirs.forEach { arr.put(it) }
+        val body = JSONObject().put("dirs", arr)
+        val j = requestJson(statusHttp, host, port, "/api/nas/fts/config", token, body, defaultErr = "保存全文索引目录失败")
+        val resArr = j.optJSONArray("dirs")
+        val out = ArrayList<String>()
+        if (resArr != null) {
+            for (i in 0 until resArr.length()) {
+                val d = resArr.optString(i, "")
+                if (d.isNotBlank()) out += d
+            }
+        }
+        out
+    }
+
+    suspend fun rebuildFtsIndex(host: String, port: Int, token: String, forceFull: Boolean = false): Result<FtsStatusResult> = runCatching {
+        val body = JSONObject().put("force_full", forceFull)
+        val j = requestJson(opsHttp, host, port, "/api/nas/fts/rebuild", token, body, defaultErr = "刷新全文索引失败")
+        FtsStatusResult(
+            building = false,
+            dirs = emptyList(),
+            indexedDocs = j.optInt("indexed_docs", 0),
+            skippedScannedPdf = j.optInt("skipped_scanned_pdf", 0),
+            skippedLargeOrBinary = j.optInt("skipped_large_or_binary", 0),
+            indexBytes = j.optLong("index_bytes", 0L),
+            updatedAtMs = j.optLong("updated_at_ms", 0L)
+        )
+    }
+
+    suspend fun searchFtsContent(
+        host: String,
+        port: Int,
+        token: String,
+        query: String,
+        dir: String = "",
+        limit: Int = 40
+    ): Result<FtsSearchResult> = runCatching {
+        val encQ = URLEncoder.encode(query, "UTF-8")
+        val encDir = URLEncoder.encode(dir, "UTF-8")
+        val j = requestJson(
+            statusHttp,
+            host,
+            port,
+            "/api/nas/fts/search?q=$encQ&dir=$encDir&limit=$limit",
+            token,
+            defaultErr = "全文搜索失败"
+        )
+        val arr = j.optJSONArray("hits")
+        val hits = ArrayList<FtsSearchHit>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                hits += FtsSearchHit(
+                    relPath = o.optString("rel_path", ""),
+                    name = o.optString("name", ""),
+                    kind = o.optString("kind", ""),
+                    size = o.optLong("size", 0L),
+                    pageNum = o.optInt("page_num", 1),
+                    lineNum = o.optInt("line_num", 1),
+                    snippet = o.optString("snippet", "")
+                )
+            }
+        }
+        FtsSearchResult(
+            hits = hits,
+            indexedDocs = j.optInt("indexed_docs", 0),
+            updatedAtMs = j.optLong("updated_at_ms", 0L)
+        )
     }
 
     private fun parseStatus(j: JSONObject): TerminalStatus {

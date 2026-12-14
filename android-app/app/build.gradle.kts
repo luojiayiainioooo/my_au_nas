@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.auconputer.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 36
-        versionName = "3.0.0"
+        versionCode = 40
+        versionName = "4.0.0"
     }
 
     flavorDimensions += "edition"
@@ -101,6 +101,7 @@ dependencies {
 
     // 客户端专属：图库缩略图加载 & Media3 ExoPlayer 后台音视频流式播放（Hub 服务端完全不引入）
     "clientImplementation"("io.coil-kt:coil-compose:2.7.0")
+    "clientImplementation"("com.tom-roush:pdfbox-android:2.0.27.0")
     "clientImplementation"("androidx.media3:media3-exoplayer:1.5.1")
     "clientImplementation"("androidx.media3:media3-ui:1.5.1")
     "clientImplementation"("androidx.media3:media3-session:1.5.1")

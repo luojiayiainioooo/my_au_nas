@@ -50,23 +50,50 @@ fn normalize_nas_rel(rel_path: &str) -> Result<String, String> {
     Ok(to_nas_rel(&abs))
 }
 
+static PRIVATE_MAP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn private_map_lock() -> &'static Mutex<()> {
+    PRIVATE_MAP_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Fail-Closed 读取隐私目录配置：文件不存在返回空 Map；若存在但读取/解析失败返回根目录哨兵强制拦截。
 fn load_private_map() -> HashMap<String, String> {
+    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
     let p = private_folders_file();
-    if let Ok(raw) = fs::read_to_string(&p) {
-        if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
-            return map;
+    if !p.exists() {
+        return HashMap::new();
+    }
+    match fs::read_to_string(&p) {
+        Ok(raw) => match serde_json::from_str::<HashMap<String, String>>(&raw) {
+            Ok(map) => map,
+            Err(_) => {
+                let mut fail_closed = HashMap::new();
+                fail_closed.insert("/".to_string(), "__CORRUPTED_FAIL_CLOSED__".to_string());
+                fail_closed
+            }
+        },
+        Err(_) => {
+            let mut fail_closed = HashMap::new();
+            fail_closed.insert("/".to_string(), "__CORRUPTED_FAIL_CLOSED__".to_string());
+            fail_closed
         }
     }
-    HashMap::new()
 }
 
 fn save_private_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
     let p = private_folders_file();
     if let Some(par) = p.parent() {
         let _ = fs::create_dir_all(par);
     }
     let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-    fs::write(&p, text).map_err(|e| e.to_string())
+    let tmp = p.with_extension("json.tmp");
+    {
+        let mut f = File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = f.sync_all();
+    }
+    fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
 fn csprng_hex(num_bytes: usize) -> String {
@@ -158,7 +185,7 @@ fn issue_vault_session(norm_root: &str) -> String {
 }
 
 /// 循环 percent-decode（最多 2 轮防双重编码）并严格按路径段消解 `.` 与 `..`；若 `..` 试图越过根目录返回 None
-fn normalize_logical_rel_path(raw: &str) -> Option<String> {
+pub fn normalize_logical_rel_path(raw: &str) -> Option<String> {
     fn decode_once(s: &str) -> String {
         let bytes = s.as_bytes();
         let mut out = Vec::with_capacity(bytes.len());
@@ -178,7 +205,10 @@ fn normalize_logical_rel_path(raw: &str) -> Option<String> {
         }
         String::from_utf8_lossy(&out).into_owned()
     }
-    let mut cur = raw.replace('\\', "/");
+    let mut cur = raw.trim().replace('\\', "/");
+    if cur.contains('\0') {
+        return None;
+    }
     for _ in 0..2 {
         let next = decode_once(&cur);
         if next == cur {
@@ -186,6 +216,10 @@ fn normalize_logical_rel_path(raw: &str) -> Option<String> {
         }
         cur = next;
     }
+    if cur.contains('\0') {
+        return None;
+    }
+    let cur = cur.trim().replace('\\', "/");
     let mut stack: Vec<&str> = Vec::new();
     for seg in cur.split('/') {
         match seg {
@@ -201,23 +235,56 @@ fn normalize_logical_rel_path(raw: &str) -> Option<String> {
     Some(format!("/{}", stack.join("/")))
 }
 
-/// 服务端强制隐私路径鉴权：若 rel_path 命中任一隐私目录且请求未携带对应有效 X-Vault-Session，返回 true（拦截）
+/// 绝对受保护路径判定（无论是否已解锁隐私会话，历史版本、阅读同步与全文索引均严禁收录；统一大小写不敏感匹配防 Android FUSE 绕过）
+pub fn is_path_always_protected(rel_path: &str) -> bool {
+    let Some(clean) = normalize_logical_rel_path(rel_path) else {
+        return true;
+    };
+    let lower = clean.to_ascii_lowercase();
+    if lower == "/.trash"
+        || lower.starts_with("/.trash/")
+        || lower == "/.nas_trash"
+        || lower.starts_with("/.nas_trash/")
+    {
+        return true;
+    }
+    if lower.ends_with(".vault.zip") || lower.ends_with(".auvault") {
+        return true;
+    }
+    let map = load_private_map();
+    map.keys().any(|locked| {
+        let l = locked.trim().trim_end_matches('/').to_ascii_lowercase();
+        if l.is_empty() {
+            return true; // 根目录 Fail-Closed 哨兵
+        }
+        lower == l || lower.starts_with(&format!("{l}/"))
+    })
+}
+
+/// 服务端强制隐私路径鉴权：先校验路径越界，再按大小写不敏感匹配隐私目录与有效 X-Vault-Session
 pub fn is_private_path_blocked(rel_path: &str, vault_session_header: Option<&str>) -> bool {
+    // S2: 无论是否配置隐私目录，路径越界（如 ../ 逃逸根目录）一律直接拦截
+    let Some(clean) = normalize_logical_rel_path(rel_path) else {
+        return true;
+    };
     let map = load_private_map();
     if map.is_empty() {
         return false;
     }
-    // 路径越界（如 ../ 逃逸根目录）直接拦截
-    let Some(clean) = normalize_logical_rel_path(rel_path) else {
-        return true;
-    };
+    let lower = clean.to_ascii_lowercase();
     let matched_root = map.keys().find(|locked| {
-        let l = locked.trim_end_matches('/');
-        clean == l || clean.starts_with(&format!("{l}/"))
+        let l = locked.trim().trim_end_matches('/').to_ascii_lowercase();
+        if l.is_empty() {
+            return true;
+        }
+        lower == l || lower.starts_with(&format!("{l}/"))
     });
     let Some(locked_root) = matched_root else {
         return false;
     };
+    if map.get(locked_root).map(|v| v == "__CORRUPTED_FAIL_CLOSED__").unwrap_or(false) {
+        return true;
+    }
     let Some(tok) = vault_session_header.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return true;
     };
@@ -365,18 +432,33 @@ fn ytdlp_bin() -> Option<PathBuf> {
 
 pub fn resolve_nas_path(rel_path: &str) -> Result<PathBuf, String> {
     let root = fs::canonicalize(NAS_ROOT).unwrap_or_else(|_| PathBuf::from(NAS_ROOT));
-    let clean = rel_path.trim().replace('\\', "/");
+    let norm = normalize_logical_rel_path(rel_path)
+        .ok_or_else(|| "非法路径：越出 NAS 目录范围".to_string())?;
     let mut joined = root.clone();
-    for comp in Path::new(clean.trim_start_matches('/')).components() {
+    for comp in Path::new(norm.trim_start_matches('/')).components() {
         match comp {
             Component::Normal(c) => joined.push(c),
             Component::CurDir => {}
-            Component::ParentDir => {
-                if joined != root {
-                    joined.pop();
+            _ => return Err("非法路径段".to_string()),
+        }
+    }
+    // S5: 逐段检查已存在前缀并 canonicalize，严禁通过符号链接逃逸 NAS_ROOT
+    let mut probe = root.clone();
+    for comp in Path::new(norm.trim_start_matches('/')).components() {
+        if let Component::Normal(c) = comp {
+            probe.push(c);
+            if let Ok(meta) = fs::symlink_metadata(&probe) {
+                if meta.file_type().is_symlink() {
+                    return Err("安全拦截：禁止访问符号链接".to_string());
                 }
+                if let Ok(canon) = fs::canonicalize(&probe) {
+                    if canon != root && !canon.starts_with(&root) {
+                        return Err("非法路径：符号链接越出 NAS 目录范围".to_string());
+                    }
+                }
+            } else {
+                break;
             }
-            _ => {}
         }
     }
     if joined != root && !joined.starts_with(&root) {
@@ -915,16 +997,39 @@ pub fn compress_items(
         .collect();
     let out_path = base.join(&safe_out);
 
+    let safe_child = |raw_name: &str| -> Option<PathBuf> {
+        if raw_name.is_empty()
+            || raw_name == "."
+            || raw_name == ".."
+            || raw_name.contains('/')
+            || raw_name.contains('\\')
+            || raw_name.contains('\0')
+        {
+            return None;
+        }
+        let candidate = base.join(raw_name);
+        if let Ok(m) = fs::symlink_metadata(&candidate) {
+            if m.file_type().is_symlink() {
+                return None;
+            }
+        }
+        let canon_base = fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+        let canon_item = fs::canonicalize(&candidate).ok()?;
+        if !canon_item.starts_with(&canon_base) {
+            return None;
+        }
+        Some(canon_item)
+    };
+
     let mut total_bytes: u64 = 0;
     for name in names {
-        let item = base.join(name);
-        if !item.starts_with(&base) {
+        let Some(item) = safe_child(name) else {
             continue;
-        }
+        };
         if item.is_file() {
             total_bytes = total_bytes.saturating_add(fs::metadata(&item).map(|m| m.len()).unwrap_or(0));
         } else if item.is_dir() {
-            for entry in WalkDir::new(&item).into_iter().flatten() {
+            for entry in WalkDir::new(&item).follow_links(false).into_iter().flatten() {
                 if entry.file_type().is_file() {
                     total_bytes = total_bytes.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
                 }
@@ -954,10 +1059,9 @@ pub fn compress_items(
         let mut file_count: u64 = 0;
 
         for name in names {
-            let item = base.join(name);
-            if !item.starts_with(&base) {
+            let Some(item) = safe_child(name) else {
                 continue;
-            }
+            };
             if item.is_file() {
                 set_archive_current_file(name);
                 let opts = if is_precompressed_ext(&item) { opts_stored } else { opts_deflate };
@@ -967,7 +1071,7 @@ pub fn compress_items(
                 file_count += 1;
             } else if item.is_dir() {
                 let mut any_child = false;
-                for entry in WalkDir::new(&item).into_iter().flatten() {
+                for entry in WalkDir::new(&item).follow_links(false).into_iter().flatten() {
                     if entry.depth() == 0 {
                         continue;
                     }

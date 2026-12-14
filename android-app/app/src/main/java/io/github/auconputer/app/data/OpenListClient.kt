@@ -29,6 +29,14 @@ data class NasFileItem(
     val thumb: String = ""
 )
 
+data class NasFileMeta(
+    val name: String,
+    val size: Long,
+    val modified: String,
+    val rawUrl: String,
+    val sign: String = ""
+)
+
 /**
  * 原生 OpenList API 客户端：
  * - 复用 SharedHttpPool 全局连接池与全局 Token 缓存，切 Tab 零重复登录与握手
@@ -54,25 +62,53 @@ class OpenListClient {
             return if (trimmed.isBlank() || trimmed == "/") "/" else trimmed.trimEnd('/')
         }
 
-        private fun dirKey(host: String, port: Int, path: String) = "$host:$port:${normPath(path)}"
+        private fun normUser(user: String): String = user.trim()
 
-        fun getCachedDir(host: String, port: Int, path: String): List<NasFileItem>? = synchronized(dirCacheLock) {
-            dirCache[dirKey(host, port, path)]
+        private fun dirKeyPrefix(host: String, port: Int, path: String) =
+            "${host.trim()}:$port:${normPath(path)}\u0000"
+
+        private fun dirKey(host: String, port: Int, user: String, path: String) =
+            "${dirKeyPrefix(host, port, path)}${normUser(user)}"
+
+        fun getCachedDir(host: String, port: Int, path: String): List<NasFileItem>? =
+            getCachedDir(host, port, "", path)
+
+        fun getCachedDir(host: String, port: Int, user: String, path: String): List<NasFileItem>? =
+            synchronized(dirCacheLock) {
+                dirCache[dirKey(host, port, user, path)]
+            }
+
+        internal fun putCachedDir(host: String, port: Int, user: String, path: String, items: List<NasFileItem>) =
+            synchronized(dirCacheLock) {
+                dirCache[dirKey(host, port, user, path)] = items
+            }
+
+        fun invalidateDir(host: String, port: Int, path: String) {
+            invalidateDir(host, port, "", path)
         }
 
-        private fun putCachedDir(host: String, port: Int, path: String, items: List<NasFileItem>) = synchronized(dirCacheLock) {
-            dirCache[dirKey(host, port, path)] = items
-        }
-
-        fun invalidateDir(host: String, port: Int, path: String) = synchronized(dirCacheLock) {
-            dirCache.remove(dirKey(host, port, path))
+        fun invalidateDir(host: String, port: Int, user: String, path: String) = synchronized(dirCacheLock) {
+            val u = normUser(user)
+            if (u.isEmpty()) {
+                val prefix = dirKeyPrefix(host, port, path)
+                val iter = dirCache.keys.iterator()
+                while (iter.hasNext()) {
+                    if (iter.next().startsWith(prefix)) iter.remove()
+                }
+            } else {
+                dirCache.remove(dirKey(host, port, u, path))
+            }
         }
 
         fun invalidateParentOf(host: String, port: Int, fullPath: String) {
+            invalidateParentOf(host, port, "", fullPath)
+        }
+
+        fun invalidateParentOf(host: String, port: Int, user: String, fullPath: String) {
             val norm = normPath(fullPath)
             val parent = norm.substringBeforeLast("/", "").ifBlank { "/" }
-            invalidateDir(host, port, parent)
-            invalidateDir(host, port, norm)
+            invalidateDir(host, port, user, parent)
+            invalidateDir(host, port, user, norm)
         }
 
         private fun encodePathSegments(fullPath: String): String {
@@ -174,22 +210,45 @@ class OpenListClient {
                 )
             }
             val sorted = items.sortedWith(compareByDescending<NasFileItem> { it.isDir }.thenBy { it.name.lowercase() })
-            putCachedDir(host, port, path, sorted)
+            putCachedDir(host, port, user, path, sorted)
             sorted
+        }
+    }
+
+    suspend fun getFileItemMeta(
+        host: String,
+        port: Int,
+        user: String,
+        pass: String,
+        fullPath: String
+    ): Result<NasFileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val norm = normPath(fullPath)
+            val payload = JSONObject().put("path", norm).put("password", "")
+            val j = authedPostJson(host, port, user, pass, "/api/fs/get", payload, "获取文件信息失败")
+            val o = j.optJSONObject("data") ?: error("文件信息为空")
+            NasFileItem(
+                name = o.optString("name").ifBlank { norm.substringAfterLast('/').ifBlank { "/" } },
+                size = o.optLong("size", 0L),
+                isDir = o.optBoolean("is_dir", false),
+                modified = o.optString("modified", ""),
+                sign = o.optString("sign", ""),
+                thumb = o.optString("thumb", "")
+            )
         }
     }
 
     suspend fun mkdir(host: String, port: Int, user: String, pass: String, fullPath: String): Result<Unit> =
         runCatching {
             authedPostJson(host, port, user, pass, "/api/fs/mkdir", JSONObject().put("path", fullPath), "新建文件夹失败")
-            invalidateParentOf(host, port, fullPath)
+            invalidateParentOf(host, port, user, fullPath)
         }
 
     suspend fun rename(host: String, port: Int, user: String, pass: String, fullPath: String, newName: String): Result<Unit> =
         runCatching {
             val payload = JSONObject().put("path", fullPath).put("name", newName)
             authedPostJson(host, port, user, pass, "/api/fs/rename", payload, "重命名失败")
-            invalidateParentOf(host, port, fullPath)
+            invalidateParentOf(host, port, user, fullPath)
         }
 
     suspend fun remove(host: String, port: Int, user: String, pass: String, dir: String, name: String): Result<Unit> =
@@ -200,7 +259,7 @@ class OpenListClient {
             val arr = JSONArray().apply { names.forEach { put(it) } }
             val payload = JSONObject().put("dir", dir.ifBlank { "/" }).put("names", arr)
             authedPostJson(host, port, user, pass, "/api/fs/remove", payload, "删除失败")
-            invalidateDir(host, port, dir)
+            invalidateDir(host, port, user, dir)
         }
 
     private suspend fun moveOrCopy(
@@ -213,8 +272,8 @@ class OpenListClient {
             .put("dst_dir", dstDir.ifBlank { "/" })
             .put("names", arr)
         authedPostJson(host, port, user, pass, apiPath, payload, defaultErr)
-        invalidateDir(host, port, srcDir)
-        invalidateDir(host, port, dstDir)
+        invalidateDir(host, port, user, srcDir)
+        invalidateDir(host, port, user, dstDir)
     }
 
     suspend fun move(host: String, port: Int, user: String, pass: String, srcDir: String, dstDir: String, names: List<String>) =
@@ -304,44 +363,96 @@ class OpenListClient {
             sharedHttp.newCall(req).execute().use { resp ->
                 val j = JSONObject(resp.body?.string() ?: "{}")
                 if (j.optInt("code") != 200) error(j.optString("message", "上传失败"))
-                invalidateDir(host, port, remoteDir)
+                invalidateDir(host, port, user, remoteDir)
                 onProgress(1f)
             }
         }
     }
 
-    suspend fun getDownloadUrl(host: String, port: Int, user: String, pass: String, fullPath: String): Result<String> =
+    /**
+     * A01: 在远端目录严格新建文件（先刷新目录校验大小写不敏感同名冲突，重名绝不覆盖）。
+     */
+    suspend fun createNewFileIfAbsent(
+        host: String,
+        port: Int,
+        user: String,
+        pass: String,
+        remoteDir: String,
+        fileName: String,
+        initialBytes: ByteArray = ByteArray(0)
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanDir = if (remoteDir.isBlank() || remoteDir == "/") "/" else remoteDir.trimEnd('/')
+            val existing = listDir(host, port, user, pass, cleanDir, refresh = true).getOrThrow()
+            if (existing.any { it.name.equals(fileName, ignoreCase = true) }) {
+                throw IllegalStateException("同名项目已存在：$fileName")
+            }
+            val tok = ensureToken(host, port, user, pass)
+            val targetPath = if (cleanDir == "/") "/$fileName" else "$cleanDir/$fileName"
+            val encodedPath = URLEncoder.encode(targetPath, "UTF-8").replace("+", "%20")
+            val body = object : RequestBody() {
+                override fun contentType() = "application/octet-stream".toMediaType()
+                override fun contentLength(): Long = initialBytes.size.toLong()
+                override fun writeTo(sink: BufferedSink) {
+                    if (initialBytes.isNotEmpty()) sink.write(initialBytes)
+                }
+            }
+            val req = Request.Builder()
+                .url("${baseUrl(host, port)}/api/fs/put")
+                .header("Authorization", tok)
+                .header("File-Path", encodedPath)
+                .header("As-Task", "false")
+                .put(body)
+                .build()
+            sharedHttp.newCall(req).execute().use { resp ->
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (j.optInt("code") != 200) error(j.optString("message", "创建文件失败"))
+                invalidateDir(host, port, user, cleanDir)
+            }
+            targetPath
+        }
+    }
+
+    private fun resolveSafeDownloadUrl(host: String, port: Int, fullPath: String, rawUrl: String): String {
+        val raw = rawUrl.trim()
+        val fallback = "${baseUrl(host, port)}/d${encodePathSegments(fullPath)}"
+        if (raw.isBlank()) return fallback
+        // 当 OpenList 绑定在 127.0.0.1 / 内网端口并经由 Rust TLS 网关 /nas/* 反代时，
+        // 其返回的 raw_url 会指向 http://127.0.0.1:5244/d/...，必须重写回当前加密基址。
+        // 注意：使用 OkHttp toHttpUrlOrNull() 而非 java.net.URI，完美兼容含空格/方括号/中文的文件名。
+        val parsed = raw.toHttpUrlOrNull()
+            ?: throw SecurityException("已拦截非法或非 HTTP(S) 下载链接")
+        if (parsed.scheme != "http" && parsed.scheme != "https") {
+            throw SecurityException("已拦截非网络协议下载链接: ${parsed.scheme}")
+        }
+        val h = parsed.host.lowercase()
+        val encPath = parsed.encodedPath
+        val isLoopbackOrSelfNas = h == "127.0.0.1" || h == "localhost" || h == "0.0.0.0" || h == "::1" ||
+            (parsed.port == port && (encPath.startsWith("/d/") || encPath.startsWith("/p/")))
+        if (isLoopbackOrSelfNas && encPath.isNotBlank()) {
+            val encQuery = parsed.encodedQuery?.takeIf { it.isNotBlank() }?.let { "?$it" }.orEmpty()
+            return "${baseUrl(host, port)}$encPath$encQuery"
+        }
+        return parsed.toString()
+    }
+
+    suspend fun getFileMeta(host: String, port: Int, user: String, pass: String, fullPath: String): Result<NasFileMeta> =
         runCatching {
             val payload = JSONObject().put("path", fullPath).put("password", "")
             val j = authedPostJson(host, port, user, pass, "/api/fs/get", payload, "获取下载链接失败")
-            val raw = j.getJSONObject("data").optString("raw_url").trim()
-            val fallback = "${baseUrl(host, port)}/d${encodePathSegments(fullPath)}"
-            if (raw.isBlank()) return@runCatching fallback
-            // 当 OpenList 绑定在 127.0.0.1 / 内网端口并经由 Rust TLS 网关 /nas/* 反代时，
-            // 其返回的 raw_url 会指向 http://127.0.0.1:5244/d/...，必须重写回当前加密基址。
-            // 注意：使用 OkHttp toHttpUrlOrNull() 而非 java.net.URI，完美兼容含空格/方括号/中文的文件名。
-            val parsed = raw.toHttpUrlOrNull()
-            if (parsed != null) {
-                val h = parsed.host.lowercase()
-                val encPath = parsed.encodedPath
-                val isLoopbackOrSelfNas = h == "127.0.0.1" || h == "localhost" || h == "0.0.0.0" || h == "::1" ||
-                    (parsed.port == port && (encPath.startsWith("/d/") || encPath.startsWith("/p/")))
-                if (isLoopbackOrSelfNas && encPath.isNotBlank()) {
-                    val encQuery = parsed.encodedQuery?.takeIf { it.isNotBlank() }?.let { "?$it" }.orEmpty()
-                    return@runCatching "${baseUrl(host, port)}$encPath$encQuery"
-                }
-            } else if (raw.startsWith("http://127.0.0.1:") || raw.startsWith("http://localhost:")) {
-                val idx = raw.indexOf("/d/").takeIf { it > 0 } ?: raw.indexOf("/p/")
-                if (idx > 0) {
-                    val rest = raw.substring(idx)
-                    val qIdx = rest.indexOf('?')
-                    val rawPath = if (qIdx >= 0) rest.substring(0, qIdx) else rest
-                    val rawQuery = if (qIdx >= 0) rest.substring(qIdx) else ""
-                    return@runCatching "${baseUrl(host, port)}${encodePathSegments(rawPath)}$rawQuery"
-                }
-            }
-            raw
+            val data = j.getJSONObject("data")
+            val rawUrl = resolveSafeDownloadUrl(host, port, fullPath, data.optString("raw_url"))
+            NasFileMeta(
+                name = data.optString("name", fullPath.substringAfterLast('/')),
+                size = data.optLong("size", -1L),
+                modified = data.optString("modified", ""),
+                rawUrl = rawUrl,
+                sign = data.optString("sign", "")
+            )
         }
+
+    suspend fun getDownloadUrl(host: String, port: Int, user: String, pass: String, fullPath: String): Result<String> =
+        getFileMeta(host, port, user, pass, fullPath).map { it.rawUrl }
 
     suspend fun downloadToDownloads(
         context: Context,

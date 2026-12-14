@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' https://katex.local; script-src 'self' 'unsafe-inline' https://katex.local; style-src 'self' 'unsafe-inline' https://katex.local; font-src 'self' https://katex.local; img-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none';">
+<link rel="stylesheet" href="katex.min.css">
+<style>
+  :root {
+    --md-font-size: 14px;
+    --bg: #FFFFFF;
+    --text: #111827;
+    --text-muted: #4B5563;
+    --surface: #F3F4F6;
+    --code-bg: #F6F8FA;
+    --border: rgba(17, 24, 39, 0.10);
+    --table-head: #F3F4F6;
+    --table-stripe: rgba(17, 24, 39, 0.025);
+    --quote-bar: #0A84FF;
+    --quote-bg: rgba(10, 132, 255, 0.05);
+    --link: #0A84FF;
+  }
+
+  html.dark {
+    --bg: #181A1F;
+    --text: #E5E7EB;
+    --text-muted: #9CA3AF;
+    --surface: #22252C;
+    --code-bg: #1E2128;
+    --border: rgba(255, 255, 255, 0.11);
+    --table-head: #22252C;
+    --table-stripe: rgba(255, 255, 255, 0.028);
+    --quote-bar: #0A84FF;
+    --quote-bg: rgba(10, 132, 255, 0.10);
+    --link: #3B9EFF;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
+    font-size: var(--md-font-size);
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+
+  #md-root {
+    padding: 14px 16px 32px;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  #md-root > *:first-child {
+    margin-top: 0;
+  }
+
+  #md-root > *:last-child {
+    margin-bottom: 0;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    color: var(--text);
+    font-weight: 650;
+    line-height: 1.38;
+    margin: 1.25em 0 0.55em;
+    letter-spacing: -0.01em;
+  }
+
+  h1 {
+    font-size: 1.55em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--border);
+  }
+
+  h2 {
+    font-size: 1.32em;
+    padding-bottom: 0.25em;
+    border-bottom: 1px solid var(--border);
+  }
+
+  h3 { font-size: 1.16em; }
+  h4 { font-size: 1.05em; }
+  h5 { font-size: 0.96em; color: var(--text-muted); }
+  h6 { font-size: 0.90em; color: var(--text-muted); }
+
+  p {
+    margin: 0.72em 0;
+  }
+
+  strong {
+    font-weight: 650;
+  }
+
+  hr {
+    border: none;
+    height: 1px;
+    background: var(--border);
+    margin: 1.4em 0;
+  }
+
+  blockquote {
+    margin: 0.9em 0;
+    padding: 0.55em 0.9em;
+    border-left: 3px solid var(--quote-bar);
+    background: var(--quote-bg);
+    border-radius: 0 10px 10px 0;
+    color: var(--text-muted);
+  }
+
+  blockquote > p:first-child { margin-top: 0; }
+  blockquote > p:last-child { margin-bottom: 0; }
+
+  ul, ol {
+    margin: 0.65em 0;
+    padding-left: 1.55em;
+  }
+
+  li {
+    margin: 0.28em 0;
+  }
+
+  li > ul, li > ol {
+    margin: 0.25em 0;
+  }
+
+  .task-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.05em;
+    height: 1.05em;
+    margin-right: 0.45em;
+    border-radius: 4px;
+    border: 1.5px solid var(--border);
+    font-size: 0.8em;
+    vertical-align: -0.1em;
+  }
+
+  .task-box.checked {
+    background: var(--quote-bar);
+    border-color: var(--quote-bar);
+    color: #FFFFFF;
+  }
+
+  code {
+    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    font-size: 0.88em;
+    padding: 0.14em 0.4em;
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  pre {
+    margin: 0.95em 0;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    line-height: 1.55;
+  }
+
+  pre code {
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: 0.86em;
+    white-space: pre;
+    display: block;
+  }
+
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 1em 0;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+  }
+
+  table {
+    border-collapse: collapse;
+    width: max-content;
+    min-width: 100%;
+    font-size: 0.92em;
+    line-height: 1.55;
+  }
+
+  th, td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    vertical-align: middle;
+  }
+
+  th:last-child, td:last-child {
+    border-right: none;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  thead th {
+    background: var(--table-head);
+    font-weight: 650;
+  }
+
+  tbody tr:nth-child(even) {
+    background: var(--table-stripe);
+  }
+
+  .md-link {
+    color: var(--link);
+    text-decoration: underline;
+    text-decoration-color: rgba(10, 132, 255, 0.40);
+    text-underline-offset: 2px;
+  }
+
+  .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 0;
+    margin: 0.85em 0;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .katex {
+    font-size: 1.06em;
+  }
+
+  .empty-hint {
+    color: var(--text-muted);
+    font-size: 0.92em;
+    padding: 20px 0;
+    text-align: center;
+  }
+
+  mark.md-hit {
+    background: rgba(255, 204, 0, 0.40);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 1px;
+  }
+
+  mark.md-hit.md-hit-active {
+    background: #0A84FF;
+    color: #FFFFFF;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+</style>
+</head>
+<body>
+<article id="md-root"></article>
+<script src="katex.min.js"></script>
+<script src="mhchem.min.js"></script>
+<script src="auto-render.min.js"></script>
+<script>
+(function () {
+  const PH_OPEN = '\uE000';
+  const PH_CLOSE = '\uE001';
+
+  function escapeHtml(str) {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function escapeMathText(str) {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function makePlaceholder(type, idx) {
+    return PH_OPEN + type + ':' + idx + PH_CLOSE;
+  }
+
+  function extractInlineCode(text, inlineCodes) {
+    let out = '';
+    let i = 0;
+    const n = text.length;
+    while (i < n) {
+      if (text[i] === PH_OPEN) {
+        const endPh = text.indexOf(PH_CLOSE, i + 1);
+        if (endPh !== -1) {
+          out += text.slice(i, endPh + 1);
+          i = endPh + 1;
+          continue;
+        }
+      }
+      if (text[i] === '`') {
+        let tickLen = 1;
+        while (i + tickLen < n && text[i + tickLen] === '`') tickLen++;
+        let j = i + tickLen;
+        let closeStart = -1;
+        while (j < n) {
+          if (text[j] === '\n' && j + 1 < n && text[j + 1] === '\n') break;
+          if (text[j] === '`') {
+            let run = 1;
+            while (j + run < n && text[j + run] === '`') run++;
+            if (run === tickLen) {
+              closeStart = j;
+              break;
+            }
+            j += run;
+            continue;
+          }
+          j++;
+        }
+        if (closeStart !== -1) {
+          let body = text.slice(i + tickLen, closeStart);
+          if (body.length >= 2 && body[0] === ' ' && body[body.length - 1] === ' ' && /[^ ]/.test(body)) {
+            body = body.slice(1, -1);
+          }
+          const idx = inlineCodes.length;
+          inlineCodes.push('<code>' + escapeHtml(body) + '</code>');
+          out += makePlaceholder('IC', idx);
+          i = closeStart + tickLen;
+          continue;
+        }
+        out += text.slice(i, i + tickLen);
+        i += tickLen;
+        continue;
+      }
+      out += text[i];
+      i++;
+    }
+    return out;
+  }
+
+  function extractCodeAndMath(src) {
+    const codeBlocks = [];
+    const inlineCodes = [];
+    const mathBlocks = [];
+
+    // 清理可能与内部占位符冲突的私有区字符，防止伪造注入
+    let text = src.replace(/\r\n?/g, '\n').replace(/[\uE000\uE001]/g, '');
+
+    // 1a. 提取围栏代码块 ```...``` 或 ~~~...~~~
+    const lines = text.split('\n');
+    const outLines = [];
+    let i = 0;
+    while (i < lines.length) {
+      const openMatch = lines[i].match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/);
+      if (openMatch) {
+        const fence = openMatch[1];
+        const fenceChar = fence[0];
+        const fenceLen = fence.length;
+        const info = (openMatch[2] || '').trim().split(/\s+/)[0].replace(/[^a-zA-Z0-9_+#.-]/g, '');
+        // 反引号围栏的 info string 不能包含反引号
+        if (fenceChar === '`' && (openMatch[2] || '').indexOf('`') !== -1) {
+          outLines.push(lines[i]);
+          i++;
+          continue;
+        }
+        const codeLines = [];
+        let j = i + 1;
+        const closeRe = new RegExp('^[ \\t]{0,3}' + fenceChar + '{' + fenceLen + ',}[ \\t]*$');
+        while (j < lines.length && !closeRe.test(lines[j])) {
+          codeLines.push(lines[j]);
+          j++;
+        }
+        if (j >= lines.length) {
+          // 未闭合的孤立围栏不当作代码块吞掉后续全文
+          outLines.push(lines[i]);
+          i++;
+          continue;
+        }
+        const idx = codeBlocks.length;
+        const clsAttr = info ? ' class="language-' + escapeHtml(info) + '"' : '';
+        codeBlocks.push('<pre><code' + clsAttr + '>' + escapeHtml(codeLines.join('\n')) + '</code></pre>');
+        outLines.push(makePlaceholder('CB', idx));
+        i = j + 1;
+      } else {
+        outLines.push(lines[i]);
+        i++;
+      }
+    }
+    text = outLines.join('\n');
+
+    // 1b. 提取行内代码 `...`（线性扫描，支持多反引号定界，不跨空行）
+    text = extractInlineCode(text, inlineCodes);
+
+    // 2. 提取数学公式块：$$...$$, \[...\], \(...\), $...$
+    function stashMath(rawFormula) {
+      const idx = mathBlocks.length;
+      mathBlocks.push(escapeMathText(rawFormula));
+      return makePlaceholder('MH', idx);
+    }
+
+    // 按字符扫描提取公式，正确处理转义 \$ \\ 与代码块占位符跳过
+    let res = '';
+    let pos = 0;
+    const len = text.length;
+    while (pos < len) {
+      // 跳过已有占位符
+      if (text[pos] === PH_OPEN) {
+        const endPh = text.indexOf(PH_CLOSE, pos + 1);
+        if (endPh !== -1) {
+          res += text.slice(pos, endPh + 1);
+          pos = endPh + 1;
+          continue;
+        }
+      }
+
+      // 处理反斜杠转义与 \[ / \(
+      if (text[pos] === '\\' && pos + 1 < len) {
+        const next = text[pos + 1];
+        if (next === '[') {
+          const endIdx = findClosingBracketMath(text, pos + 2, '\\]');
+          if (endIdx !== -1) {
+            res += stashMath(text.slice(pos, endIdx + 2));
+            pos = endIdx + 2;
+            continue;
+          }
+        } else if (next === '(') {
+          const endIdx = findClosingBracketMath(text, pos + 2, '\\)');
+          if (endIdx !== -1) {
+            res += stashMath(text.slice(pos, endIdx + 2));
+            pos = endIdx + 2;
+            continue;
+          }
+        } else if (next === '$' || next === '\\') {
+          res += text[pos] + text[pos + 1];
+          pos += 2;
+          continue;
+        }
+      }
+
+      // 处理 $$...$$
+      if (text[pos] === '$' && pos + 1 < len && text[pos + 1] === '$') {
+        const endIdx = findClosingDollarMath(text, pos + 2, true);
+        if (endIdx !== -1) {
+          res += stashMath(text.slice(pos, endIdx + 2));
+          pos = endIdx + 2;
+          continue;
+        }
+      }
+
+      // 处理 $...$（单行行内）
+      if (text[pos] === '$') {
+        const nextCh = pos + 1 < len ? text[pos + 1] : '';
+        if (nextCh && nextCh !== ' ' && nextCh !== '\t' && nextCh !== '\n' && nextCh !== '$') {
+          const endIdx = findClosingDollarMath(text, pos + 1, false);
+          if (endIdx !== -1) {
+            res += stashMath(text.slice(pos, endIdx + 1));
+            pos = endIdx + 1;
+            continue;
+          }
+        }
+      }
+
+      res += text[pos];
+      pos++;
+    }
+
+    return { text: res, codeBlocks, inlineCodes, mathBlocks };
+  }
+
+  function findClosingBracketMath(text, start, closeToken) {
+    let i = start;
+    while (i < text.length - 1) {
+      if (text[i] === PH_OPEN) {
+        const endPh = text.indexOf(PH_CLOSE, i + 1);
+        if (endPh !== -1) { i = endPh + 1; continue; }
+      }
+      if (text[i] === '\\') {
+        if (text[i + 1] === closeToken[1]) {
+          return i;
+        }
+        i += 2;
+        continue;
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  function findClosingDollarMath(text, start, isDisplay) {
+    let i = start;
+    while (i < text.length) {
+      if (text[i] === PH_OPEN) {
+        const endPh = text.indexOf(PH_CLOSE, i + 1);
+        if (endPh !== -1) { i = endPh + 1; continue; }
+      }
+      if (text[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (!isDisplay && text[i] === '\n') {
+        return -1;
+      }
+      if (text[i] === '$') {
+        if (isDisplay) {
+          if (i + 1 < text.length && text[i + 1] === '$') {
+            return i;
+          }
+        } else {
+          const prev = text[i - 1];
+          const after = i + 1 < text.length ? text[i + 1] : '';
+          if (prev !== ' ' && prev !== '\t' && !/[0-9]/.test(after)) {
+            return i;
+          }
+        }
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  function parseInline(escapedLine) {
+    // 处理反斜杠转义 \* \_ \$ 等，避免被行内格式误解析
+    const escChars = [];
+    let s = escapedLine.replace(/\\([\\`*_{}[\]()#+\-.!~$|])/g, function (_, ch) {
+      const idx = escChars.length;
+      escChars.push(ch);
+      return PH_OPEN + 'ES:' + idx + PH_CLOSE;
+    });
+
+    // 图片 ![alt](url) -> 纯文本说明（支持 url 内含一层括号，零外网资源请求）
+    s = s.replace(/!\[([^\]]*)\]\((?:[^()\n]|\([^)\n]*\))*\)/g, function (_, alt) {
+      return alt ? '<span class="md-link">[' + alt + ']</span>' : '';
+    });
+
+    // 链接 [text](url) -> 纯样式化安全链接文本（支持 url 内含一层括号，严禁危险跳转）
+    s = s.replace(/\[([^\]]+)\]\(((?:[^()\n]|\([^)\n]*\))+)\)/g, function (_, label) {
+      return '<span class="md-link">' + label + '</span>';
+    });
+
+    // 粗斜体 ***...*** / ___...___
+    s = s.replace(/\*\*\*([^\n*](?:[\s\S]*?[^\n*])?)\*\*\*/g, '<strong><em>$1</em></strong>');
+    // 粗体 **...** / __...__
+    s = s.replace(/\*\*([^\n*](?:[\s\S]*?[^\n*])?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[\s(>])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[\s).,!?;:<])/g, '$1<strong>$2</strong>');
+    // 删除线 ~~...~~
+    s = s.replace(/~~([^\n~](?:[\s\S]*?[^\n~])?)~~/g, '<del>$1</del>');
+    // 斜体 *...* / _..._
+    s = s.replace(/\*([^\s*](?:[^\n*]*[^\s*])?)\*/g, '<em>$1</em>');
+    s = s.replace(/(^|[\s(>])_([^\s_](?:[^\n_]*[^\s_])?)_(?=$|[\s).,!?;:<])/g, '$1<em>$2</em>');
+
+    // 还原转义字符
+    s = s.replace(new RegExp(PH_OPEN + 'ES:(\\d+)' + PH_CLOSE, 'g'), function (_, idx) {
+      return escChars[Number(idx)] || '';
+    });
+    return s;
+  }
+
+  function splitTableRow(line) {
+    let trimmed = line.trim();
+    if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+    // 保护转义 \|
+    const cells = [];
+    let cur = '';
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed[i] === '\\' && i + 1 < trimmed.length && trimmed[i + 1] === '|') {
+        cur += '|';
+        i++;
+      } else if (trimmed[i] === '|') {
+        cells.push(cur.trim());
+        cur = '';
+      } else {
+        cur += trimmed[i];
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function parseTableAlignments(sepLine, expectedCols) {
+    if (sepLine.indexOf('-') === -1) return null;
+    const cells = splitTableRow(sepLine);
+    if (cells.length === 0 || (expectedCols > 0 && cells.length !== expectedCols && !sepLine.includes('|'))) {
+      return null;
+    }
+    const aligns = [];
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i].trim();
+      if (!/^:?-{1,}:?$/.test(c)) return null;
+      if (c.startsWith(':') && c.endsWith(':')) aligns.push('center');
+      else if (c.endsWith(':')) aligns.push('right');
+      else aligns.push('left');
+    }
+    return aligns;
+  }
+
+  function isStandaloneCodeBlock(line) {
+    return new RegExp('^' + PH_OPEN + 'CB:\\d+' + PH_CLOSE + '$').test(line.trim());
+  }
+
+  function isBlockBoundary(lines, idx) {
+    if (idx >= lines.length) return true;
+    const l = lines[idx];
+    const t = l.trim();
+    if (!t) return true;
+    if (isStandaloneCodeBlock(l)) return true;
+    if (/^#{1,6}\s+/.test(t)) return true;
+    if (/^(?:-{3,}|\*{3,}|_{3,})\s*$/.test(t)) return true;
+    if (/^&gt;/.test(t)) return true;
+    if (/^\s*[-*+]\s+/.test(l)) return true;
+    if (/^\s*\d+\.\s+/.test(l)) return true;
+    if (idx + 1 < lines.length && l.includes('|') && parseTableAlignments(lines[idx + 1], splitTableRow(l).length)) {
+      return true;
+    }
+    return false;
+  }
+
+  function parseBlocks(escapedText) {
+    const lines = escapedText.split('\n');
+    const html = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      // 独立围栏代码块占位符
+      if (isStandaloneCodeBlock(line)) {
+        html.push(trimmed);
+        i++;
+        continue;
+      }
+
+      // 标题 h1-h6
+      const headingMatch = trimmed.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        html.push('<h' + level + '>' + parseInline(headingMatch[2]) + '</h' + level + '>');
+        i++;
+        continue;
+      }
+
+      // 分隔线
+      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        html.push('<hr>');
+        i++;
+        continue;
+      }
+
+      // GFM 表格
+      if (line.includes('|') && i + 1 < lines.length) {
+        const headCells = splitTableRow(line);
+        const aligns = parseTableAlignments(lines[i + 1], headCells.length);
+        if (aligns && headCells.length > 0 && aligns.length === headCells.length) {
+          let tbl = '<div class="table-wrap"><table><thead><tr>';
+          for (let c = 0; c < headCells.length; c++) {
+            tbl += '<th style="text-align:' + aligns[c] + '">' + parseInline(headCells[c]) + '</th>';
+          }
+          tbl += '</tr></thead><tbody>';
+          let r = i + 2;
+          while (r < lines.length) {
+            const rowLine = lines[r];
+            if (!rowLine.trim() || !rowLine.includes('|')) break;
+            if (/^#{1,6}\s+/.test(rowLine.trim()) || /^&gt;/.test(rowLine.trim())) break;
+            const rowCells = splitTableRow(rowLine);
+            tbl += '<tr>';
+            for (let c = 0; c < headCells.length; c++) {
+              const cellText = c < rowCells.length ? rowCells[c] : '';
+              tbl += '<td style="text-align:' + aligns[c] + '">' + parseInline(cellText) + '</td>';
+            }
+            tbl += '</tr>';
+            r++;
+          }
+          tbl += '</tbody></table></div>';
+          html.push(tbl);
+          i = r;
+          continue;
+        }
+      }
+
+      // 引用块 >
+      if (/^&gt;/.test(trimmed)) {
+        const quoteLines = [];
+        while (i < lines.length && /^&gt;/.test(lines[i].trim())) {
+          quoteLines.push(lines[i].trim().replace(/^&gt;\s?/, ''));
+          i++;
+        }
+        html.push('<blockquote>' + parseBlocks(quoteLines.join('\n')) + '</blockquote>');
+        continue;
+      }
+
+      // 无序 / 有序列表（支持缩进嵌套）
+      const listStart = line.match(/^(\s*)(?:([-*+])|(\d+)\.)\s+(.+)$/);
+      if (listStart) {
+        const listRes = parseList(lines, i);
+        html.push(listRes.html);
+        i = listRes.nextIndex;
+        continue;
+      }
+
+      // 普通段落
+      const paraLines = [trimmed];
+      i++;
+      while (i < lines.length && !isBlockBoundary(lines, i)) {
+        paraLines.push(lines[i].trim());
+        i++;
+      }
+      const joined = paraLines.map(parseInline).join('<br>\n');
+      html.push('<p>' + joined + '</p>');
+    }
+
+    return html.join('\n');
+  }
+
+  function parseList(lines, startIndex) {
+    const firstMatch = lines[startIndex].match(/^(\s*)(?:([-*+])|(\d+)\.)\s+(.+)$/);
+    const baseIndent = firstMatch[1].length;
+    const isOrdered = Boolean(firstMatch[3]);
+    const tag = isOrdered ? 'ol' : 'ul';
+    const items = [];
+    let i = startIndex;
+
+    while (i < lines.length) {
+      const m = lines[i].match(/^(\s*)(?:([-*+])|(\d+)\.)\s+(.+)$/);
+      if (!m) break;
+      const indent = m[1].length;
+      const orderedHere = Boolean(m[3]);
+
+      if (indent < baseIndent) break;
+      if (indent > baseIndent) {
+        // 子列表附着到上一条 li
+        const sub = parseList(lines, i);
+        if (items.length > 0) {
+          items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, '\n' + sub.html + '</li>');
+        } else {
+          items.push('<li>' + sub.html + '</li>');
+        }
+        i = sub.nextIndex;
+        continue;
+      }
+      if (orderedHere !== isOrdered) break;
+
+      let itemBody = m[4];
+      const taskMatch = !orderedHere ? itemBody.match(/^\[( |x|X)\]\s+(.*)$/) : null;
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === 'x';
+        itemBody = '<span class="task-box' + (checked ? ' checked' : '') + '">' + (checked ? '✓' : '') + '</span>' + parseInline(taskMatch[2]);
+      } else {
+        itemBody = parseInline(itemBody);
+      }
+
+      i++;
+      // 收集非边界、缩进更多的续行段落
+      while (i < lines.length) {
+        const nextLine = lines[i];
+        if (!nextLine.trim()) break;
+        if (/^(\s*)(?:([-*+])|(\d+)\.)\s+/.test(nextLine)) break;
+        if (isBlockBoundary(lines, i)) break;
+        itemBody += '<br>' + parseInline(nextLine.trim());
+        i++;
+      }
+      items.push('<li>' + itemBody + '</li>');
+    }
+
+    return {
+      html: '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>',
+      nextIndex: i
+    };
+  }
+
+  function restorePlaceholders(html, stores) {
+    const tokenRe = new RegExp(PH_OPEN + '(CB|IC|MH):(\\d+)' + PH_CLOSE, 'g');
+    return html.replace(tokenRe, function (_, type, idxStr) {
+      const idx = Number(idxStr);
+      if (type === 'CB') return stores.codeBlocks[idx] || '';
+      if (type === 'IC') return stores.inlineCodes[idx] || '';
+      if (type === 'MH') return stores.mathBlocks[idx] || '';
+      return '';
+    });
+  }
+
+  var tocItemsCache = [];
+  var searchHits = [];
+  var searchActiveIdx = -1;
+
+  function buildToc(container) {
+    tocItemsCache = [];
+    if (!container) return;
+    var headings = container.querySelectorAll('h1, h2, h3, h4');
+    for (var i = 0; i < headings.length; i++) {
+      var el = headings[i];
+      var id = 'toc-' + i;
+      el.setAttribute('id', id);
+      var tag = (el.tagName || 'H1').toUpperCase();
+      var level = parseInt(tag.slice(1), 10) || 1;
+      var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      tocItemsCache.push({ id: id, level: level, text: text });
+    }
+  }
+
+  function isInsideProtectedNode(node) {
+    var cur = node && node.parentNode;
+    while (cur && cur.nodeType === 1) {
+      var tag = (cur.tagName || '').toUpperCase();
+      if (tag === 'SCRIPT' || tag === 'STYLE') return true;
+      if (cur.classList && (cur.classList.contains('katex') || cur.classList.contains('katex-display') || cur.classList.contains('md-hit'))) {
+        return true;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function scrollTargetIntoView(el, blockMode) {
+    if (el && typeof el.scrollIntoView === 'function') {
+      try {
+        el.scrollIntoView({ behavior: 'smooth', block: blockMode || 'center' });
+      } catch (e) {
+        el.scrollIntoView();
+      }
+    }
+  }
+
+  window.getTocItems = function () {
+    var container = document.getElementById('md-root');
+    if (container && tocItemsCache.length === 0) {
+      buildToc(container);
+    }
+    return JSON.stringify(tocItemsCache);
+  };
+
+  window.scrollToHeading = function (id) {
+    if (!id) return false;
+    var el = document.getElementById(String(id));
+    if (!el) return false;
+    scrollTargetIntoView(el, 'start');
+    return true;
+  };
+
+  window.clearSearch = function () {
+    var container = document.getElementById('md-root');
+    if (container) {
+      var marks = container.querySelectorAll('mark.md-hit');
+      for (var i = 0; i < marks.length; i++) {
+        var m = marks[i];
+        var parent = m.parentNode;
+        if (parent) {
+          parent.replaceChild(document.createTextNode(m.textContent || ''), m);
+          parent.normalize();
+        }
+      }
+    }
+    searchHits = [];
+    searchActiveIdx = -1;
+    return JSON.stringify({ total: 0, current: -1 });
+  };
+
+  window.searchInDoc = function (keyword) {
+    window.clearSearch();
+    var container = document.getElementById('md-root');
+    var kw = keyword == null ? '' : String(keyword);
+    if (!container || !kw) {
+      return JSON.stringify({ total: 0, current: -1 });
+    }
+    var lowerKw = kw.toLowerCase();
+    var kwLen = kw.length;
+    var textNodes = [];
+    var walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
+    var node;
+    while ((node = walker.nextNode())) {
+      if (!node.nodeValue || isInsideProtectedNode(node)) continue;
+      if (node.nodeValue.toLowerCase().indexOf(lowerKw) !== -1) {
+        textNodes.push(node);
+      }
+    }
+
+    for (var i = 0; i < textNodes.length; i++) {
+      var tn = textNodes[i];
+      var parent = tn.parentNode;
+      if (!parent) continue;
+      var text = tn.nodeValue;
+      var lowerText = text.toLowerCase();
+      var frag = document.createDocumentFragment();
+      var cursor = 0;
+      var hitPos;
+      while ((hitPos = lowerText.indexOf(lowerKw, cursor)) !== -1) {
+        if (hitPos > cursor) {
+          frag.appendChild(document.createTextNode(text.slice(cursor, hitPos)));
+        }
+        var mark = document.createElement('mark');
+        mark.className = 'md-hit';
+        mark.textContent = text.slice(hitPos, hitPos + kwLen);
+        frag.appendChild(mark);
+        searchHits.push(mark);
+        cursor = hitPos + kwLen;
+      }
+      if (cursor < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(cursor)));
+      }
+      parent.replaceChild(frag, tn);
+    }
+
+    if (searchHits.length > 0) {
+      searchActiveIdx = 0;
+      searchHits[0].classList.add('md-hit-active');
+      scrollTargetIntoView(searchHits[0], 'center');
+      return JSON.stringify({ total: searchHits.length, current: 0 });
+    }
+    return JSON.stringify({ total: 0, current: -1 });
+  };
+
+  window.navigateSearch = function (delta) {
+    var total = searchHits.length;
+    if (total === 0) {
+      return JSON.stringify({ total: 0, current: -1 });
+    }
+    if (searchActiveIdx >= 0 && searchActiveIdx < total) {
+      searchHits[searchActiveIdx].classList.remove('md-hit-active');
+    }
+    var step = Number(delta) || 0;
+    searchActiveIdx = ((searchActiveIdx + step) % total + total) % total;
+    var active = searchHits[searchActiveIdx];
+    active.classList.add('md-hit-active');
+    scrollTargetIntoView(active, 'center');
+    return JSON.stringify({ total: total, current: searchActiveIdx });
+  };
+
+  window.renderMarkdown = function (rawMd, isDark, fontSizePx) {
+    document.documentElement.classList.toggle('dark', Boolean(isDark));
+    const size = Number(fontSizePx) || 14;
+    document.documentElement.style.setProperty('--md-font-size', size + 'px');
+
+    const container = document.getElementById('md-root');
+    if (!container) return;
+
+    searchHits = [];
+    searchActiveIdx = -1;
+    tocItemsCache = [];
+
+    const input = rawMd == null ? '' : String(rawMd);
+    if (!input.trim()) {
+      container.innerHTML = '<div class="empty-hint">空白文档</div>';
+      return;
+    }
+
+    // 1-2. 提取代码块与公式占位符
+    const extracted = extractCodeAndMath(input);
+    // 3. 对剩余纯正文严格做 HTML 实体转义（防 XSS）
+    const escaped = escapeHtml(extracted.text);
+    // 4. 解析 Markdown 块级/行内语法
+    const parsed = parseBlocks(escaped);
+    // 5. 还原公式与代码块占位符
+    container.innerHTML = restorePlaceholders(parsed, extracted);
+
+    // 6. 调用 KaTeX auto-render（含 mhchem 与自定义宏）
+    if (typeof renderMathInElement === 'function') {
+      renderMathInElement(container, {
+        delimiters: [
+          { left: '$$', right: '$$', display: true },
+          { left: '\\[', right: '\\]', display: true },
+          { left: '$', right: '$', display: false },
+          { left: '\\(', right: '\\)', display: false }
+        ],
+        throwOnError: false,
+        strict: false,
+        trust: false,
+        macros: {
+          "\\degree": "^\\circ",
+          "\\celsius": "^\\circ\\mathrm{C}",
+          "\\ohm": "\\Omega",
+          "\\dd": "\\mathrm{d}",
+          "\\R": "\\mathbb{R}",
+          "\\Z": "\\mathbb{Z}",
+          "\\N": "\\mathbb{N}",
+          "\\Q": "\\mathbb{Q}",
+          "\\C": "\\mathbb{C}"
+        }
+      });
+    }
+
+    // 7. 为 h1-h4 分配稳定 TOC 锚点
+    buildToc(container);
+  };
+})();
+</script>
+</body>
+</html>

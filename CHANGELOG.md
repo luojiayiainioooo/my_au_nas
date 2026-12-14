@@ -1,6 +1,35 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v3.0.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v4.0.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v4.0.0] - 2026-12-14 — 全能学习办公与影音一体网盘 · 平板双文档对照与全文检索 · 历史版本与跨设备阅读同步 · 独立 D 盘备份工具 · 红队与 Web Gemini 双重安全加固
+
+### 中文更新说明
+- **📚 一站式学习办公与多格式内置阅读（手机 + 平板自适应）**：
+  - **Markdown / 纯文本与数理化公式**：内置离线 KaTeX + `mhchem` 渲染引擎，完整支持高数、物理、化学公式；支持新建 `.txt`/`.md`（绝不覆盖同名文件）与从剪贴板新建；编辑器支持 1.5 秒自动草稿保存、异常恢复与远端修改冲突保护。
+  - **PDF / Office / EPUB / 压缩包内置预览**：PDF 新增书签备注管理、文件版本变更提醒与越界拦截；Office（Word/Excel/PPT）只读预览与平板双栏浏览；EPUB 进度记忆、压缩包安全浏览（防 Zip Slip）；电脑更新同名资料后手机自动刷新缓存。
+  - **平板双文档对照 & 同名文档快切**：平板端支持左右分屏对照阅读（如一边看题、一边看解析）及同名 Markdown / PDF 一键切换。
+- **🔍 全文检索（FTS）、文件历史版本与跨设备阅读同步**：
+  - **全库全文检索（`fts.rs`）**：Rust 服务端内置增量索引与单路径移除接口（含 PDF 解压防炸弹上限与隐藏目录过滤），TXT/MD 命中结果直接定位到对应行并高亮。
+  - **文件历史版本（`versions.rs`）**：编辑覆盖自动留存历史快照（单文件 200 MB / 总量 2 GB 上限 + SHA-256 去重），支持查看历史、直接下载至系统 `Downloads`（Scoped Storage 合规）及另存为副本恢复，新增版本库空间占用统计接口。
+  - **跨设备阅读同步（`reading_sync.rs`）**：手机与平板无缝接力 PDF 页码、EPUB/影音进度、定位锚点与书签，带时间戳冲突检测与异常未来时间戳钳制。
+- **🎬 内置影音娱乐体验**：
+  - **全内置视频与音乐播放器**：视频支持手势调节进度/亮度/音量、精准进度拖动、字幕与画中画（PiP）；音乐支持后台播放、LRC 歌词同步、通知栏控制及 HyperOS 灵动岛适配。
+- **🗂️ 文件管理、离线隔离、回收站与自动备份升级**：
+  - **精细文件管理**：每目录独立记忆排序与视图模式（按账号+目录隔离）；收藏置顶与失效条目定位/移除；批量重命名（真实执行 + 失败重试 + 安全撤销）；批量复制路径与批量取消收藏；「最近打开」仅在加载成功后记录。
+  - **物理隔离离线存储 & 持久化传输队列**：主动「固定离线」文件（`filesDir/nas_pinned_offline`）与临时缓存（`cacheDir/nas_offline_cache`）物理分离；支持持久化队列与断点续传；OpenList 上传诚实展示「重传」状态。
+  - **跨设备回收站治理 & 相册备份过滤**：回收站移动带异常回滚保护，服务端新增跨设备回收站元数据与 7/30/90 天过期清理接口；手机相册自动备份支持排除截图、仅充电备份、相册白名单、定时时间窗与防重复上传。
+  - **PC 端 D 盘独立备份工具（`tools/nas_backup_d_drive.py`）**：纯 Python 3 标准库实现单向增量备份、断点续传与 SHA-256 逐文件校验恢复。
+- **🛡️ 红队 + Web Gemini 独立交叉审计全链路加固**：
+  - 修复全部 6 项 Critical + 10 项 High + 5 项复审项：大小写/空格/软链接/路径穿越归一化拦截、私密目录全链路 Fail-Closed 隔离（覆盖缓存/收藏/历史版本/FTS/剪贴板/回收站）、Rust 服务端 64 KB 流式下载与 POST 请求体限流、备份清单元数据路径穿越防护。
+
+### English Summary
+- **All-in-One Study, Office & Reader Suite (Phone + Tablet)**: Bundled offline KaTeX + `mhchem` for math/physics/chemistry formulas; no-overwrite TXT/MD creation, clipboard-to-text, 1.5s auto-draft recovery & remote conflict guard; PDF bookmark notes & version-mismatch alerts; read-only Office dual-pane & tablet side-by-side split viewer with companion MD/PDF quick switch; automatic cache refresh when files change on PC.
+- **Full-Text Search, Version History & Cross-Device Reading Sync**: Rust FTS engine (`fts.rs`, PDF decompression bomb caps, incremental path removal) with line-number jump/highlight; deduplicated file version history (`versions.rs`, 200 MB/file, 2 GB cap) with Scoped Storage direct download & usage summary; cross-device reading sync (`reading_sync.rs`) with anchor/bookmarks & conflict detection.
+- **Built-In Media Players**: Video player with seek/brightness/volume gestures, subtitles & PiP; background music player with LRC lyrics & HyperOS Dynamic Island integration.
+- **File Ops, Physical Offline Separation, Backup & Security Hardening**: Per-directory remembered sort/view, batch rename with retry & safe undo, physical separation of pinned offline files vs temp cache, persistent resumable transfer queue, cross-device trash metadata/retention APIs (`trash_meta.rs`), filtered photo auto-backup, and standalone Python D-drive incremental backup/restore CLI (`tools/nas_backup_d_drive.py`), hardened across red-team and independent Web Gemini audits.
 
 ---
 

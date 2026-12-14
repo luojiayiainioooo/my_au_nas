@@ -67,10 +67,14 @@ class AiPushService : Service() {
         fun start(context: Context) {
             val appCtx = context.applicationContext
             val intent = Intent(appCtx, AiPushService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                appCtx.startForegroundService(intent)
-            } else {
-                appCtx.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            }.onFailure { e ->
+                android.util.Log.w("AiPushService", "startForegroundService failed: ${e.message}")
             }
         }
 
@@ -165,7 +169,7 @@ class AiPushService : Service() {
         super.onCreate()
         ensureChannels()
         cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        startForegroundSafe("Antigravity 通知通道已连接")
+        if (!startForegroundSafe("Antigravity 通知通道已连接")) return
         registerNetworkCallback()
         observeConfig()
     }
@@ -175,7 +179,9 @@ class AiPushService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundSafe("Antigravity 通知通道已连接")
+        if (!startForegroundSafe("Antigravity 通知通道已连接")) {
+            return START_NOT_STICKY
+        }
         if (!callbackRegistered) {
             registerNetworkCallback()
         }
@@ -198,17 +204,22 @@ class AiPushService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundSafe(text: String) {
+    private fun startForegroundSafe(text: String): Boolean {
         val notif = buildKeepaliveNotif(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                KEEPALIVE_NOTIF_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(KEEPALIVE_NOTIF_ID, notif)
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    KEEPALIVE_NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(KEEPALIVE_NOTIF_ID, notif)
+            }
+        }.onFailure { e ->
+            android.util.Log.w("AiPushService", "startForeground failed: ${e.message}")
+            stopSelf()
+        }.isSuccess
     }
 
     private fun registerNetworkCallback() {
@@ -459,7 +470,7 @@ class AiPushService : Service() {
         }
 
         currentDisplayedEventId = ev.id
-        nm.notify(ALERT_NOTIF_ID, builder.build())
+        runCatching { nm.notify(ALERT_NOTIF_ID, builder.build()) }
     }
 
     private fun buildActionPendingIntent(eventId: String, notifId: Int, action: String): PendingIntent {

@@ -6,7 +6,7 @@
 
 **在 Android 上跑一个自己的私人 NAS —— 5G 直连，零 Tailscale，全程 TLS 1.3。**
 
-[![Release](https://img.shields.io/badge/release-v3.0.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
+[![Release](https://img.shields.io/badge/release-v4.0.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
 [![Platform](https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
 [![Rust Hub](https://img.shields.io/badge/hub-Rust%20%2B%20TLS%201.3-dea584?style=flat-square)](server/hub-rs/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](LICENSE)
@@ -19,18 +19,19 @@
 
 ## 简介
 
-`my_au_nas` 是一套以 Android 手机为宿主的轻量私人 NAS 方案：手机端跑 Hub 与 Client，公网侧用一个纯静态 Rust 中枢承担 TLS 1.3 + HTTP/2 网关与自动 DDNS。**95% 功能免 Root**，全品牌 ROM 通用，主打 **5G 零 Tailscale IPv6 直连**、企业级 7 层安全加固、以及秒开在线 Office 与 5 维视频 Seek 引擎。
+`my_au_nas` 是一套以 Android 手机为宿主的轻量私人 NAS 方案：手机端跑 Hub 与 Client，公网侧用一个纯静态 Rust 中枢承担 TLS 1.3 + HTTP/2 网关与自动 DDNS。**95% 功能免 Root**，全品牌 ROM 通用，主打 **5G 零 Tailscale IPv6 直连**、全能学习办公与影音内置阅读体验、企业级安全加固与跨设备阅读同步。
 
-### v3.0.0 实测版本数据
+### v4.0.0 实测版本数据
 
 | 组件 | 包名 / 位置 | 实测体积 | 本版关键增量 |
 | --- | --- | --- | --- |
-| Client APK | `io.github.auconputer.app` | **`5.54 MB`** | Apple iOS 26 最高档位 AGSL 液态玻璃 · 48dp 同心大圆角 · 仿酷安跟手滑动底栏 · 舒展果冻弹簧 & 原生可预测返回 · K80U 单槽位点完即焚远程审批 |
-| Hub APK | `io.github.auconputer.hub` | **`3.52 MB`** | Apple StandBy 纯净象牙白时钟 & 单行无边框世界时钟 · 顶部镜面折射边 · 默认静默纯中转 · 原生 6 态 Q 版桌宠 · BLE 300ms 秒连 |
-| Rust 中枢 | `server/hub-rs/` | 纯静态二进制 | `/api/ai/decide` 点完即焚 + `/api/ai/delete` 按 `dedupe_key` 自动撤回 · 单端口 IPv6 TLS 1.3 网关 · 全栈安全加固 |
-| PC 原生守护 | `pc-tools/ai-agent-hub.c` | **476 行 / 118 KB** | 5 合 1 纯 Win32 C（`ReadDirectoryChangesW` + `WinHTTP` + COM `IUIAutomation`）· 常驻私有内存 **`2.53 MB`**（压降 63×）· 触发 **`11 ms`**（提速 130×） |
+| Client APK | `io.github.auconputer.app` | **`13.99 MB`** | 全能学习办公与影音一体（离线 KaTeX/mhchem 数理化公式、PDF 书签备注、Office 双栏、平板双文档对照、内置音视频+灵动岛）· 全文检索行号跳转 · 历史版本直下 · 离线与缓存物理隔离 · 持久化断点续传 |
+| Hub APK | `io.github.auconputer.hub` | **`3.64 MB`** | Apple StandBy 纯净象牙白时钟 & 单行无边框世界时钟 · 默认静默纯中转 · 原生 6 态 Q 版桌宠 · BLE 300ms 秒连 |
+| Rust 中枢 | `server/hub-rs/` | 纯静态二进制 | 全文检索（`fts.rs`）· 历史版本去重与流式下载（`versions.rs`）· 跨设备阅读同步（`reading_sync.rs`）· 跨设备回收站治理（`trash_meta.rs`）· 红队与 Web Gemini 双重安全加固 |
+| PC 独立备份 | `tools/nas_backup_d_drive.py` | 纯 Python 标准库 | Windows D 盘单向增量备份 · 断点续传 · SHA-256 逐文件校验恢复与路径穿越防护 |
+| PC 原生守护 | `pc-tools/ai-agent-hub.c` | **476 行 / 118 KB** | 5 合 1 纯 Win32 C（`ReadDirectoryChangesW` + `WinHTTP` + COM `IUIAutomation`）· 常驻私有内存 **`2.53 MB`** · 触发 **`11 ms`** |
 
-> 体积以 `v3.0.0` Release 安装包为准；中枢与 PC 守护均为零外部运行时依赖的原生编译产物。
+> 体积以 `v4.0.0` Release 安装包为准；中枢与 PC 守护均为零外部运行时依赖的原生编译产物。
 
 ---
 

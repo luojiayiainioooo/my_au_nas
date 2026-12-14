@@ -1,7 +1,13 @@
 package io.github.auconputer.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
@@ -41,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -146,8 +154,10 @@ fun FolderPropertiesDialog(
     config: ServerConfig,
     hubClient: HomeHubClient,
     openListClient: OpenListClient,
+    allowCopy: Boolean = true,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var stats by remember { mutableStateOf<PathStatsResult?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -176,6 +186,13 @@ fun FolderPropertiesDialog(
         containerColor = LiquidPalette.DialogSurface,
         titleContentColor = LiquidPalette.TextPrimary,
         title = {
+            val copyToClip: (String, String) -> Unit = { label, text ->
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+                    Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
                     imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
@@ -183,21 +200,66 @@ fun FolderPropertiesDialog(
                     tint = LiquidPalette.FireflyGold,
                     modifier = Modifier.size(22.dp)
                 )
-                Column {
-                    Text(
-                        text = targetName.ifBlank { "NAS 根目录" },
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = targetPath,
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                val titleContent: @Composable () -> Unit = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = targetName.ifBlank { "NAS 根目录" },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (allowCopy) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "复制名称",
+                                    tint = LiquidPalette.FireflyTeal,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .clickable { copyToClip("名称", targetName.ifBlank { "NAS 根目录" }) }
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = targetPath,
+                                color = LiquidPalette.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (allowCopy) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "复制路径",
+                                    tint = LiquidPalette.TextSecondary,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clip(CircleShape)
+                                        .clickable { copyToClip("路径", targetPath) }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (allowCopy) {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        titleContent()
+                    }
+                } else {
+                    Box(modifier = Modifier.weight(1f)) {
+                        titleContent()
+                    }
                 }
             }
         },
@@ -216,7 +278,7 @@ fun FolderPropertiesDialog(
                     }
                 }
                 errorMsg != null -> {
-                    Text("❌ $errorMsg", color = LiquidPalette.DangerCoral, fontSize = 13.sp)
+                    Text(errorMsg.orEmpty(), color = LiquidPalette.DangerCoral, fontSize = 13.sp)
                 }
                 stats != null -> {
                     val s = stats!!

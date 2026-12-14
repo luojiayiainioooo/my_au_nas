@@ -74,4 +74,18 @@ object EditionRuntime {
     fun RenderClientOutdoorBanner(config: ServerConfig, onTunnelReady: () -> Unit) {
         // 服务端运行在家里中枢，无需户外自动拉起浮条
     }
+
+    @Composable
+    fun RenderClientStudyCacheSettingsCard() {
+        // 服务端无客户端离线学习缓存
+    }
+
+    @Composable
+    fun RenderClientMediaHost(
+        config: ServerConfig,
+        dockHeightPx: Int,
+        isInPipMode: Boolean
+    ) {
+        // 服务端不集成客户端媒体播放叠加层与迷你播条
+    }
 }
