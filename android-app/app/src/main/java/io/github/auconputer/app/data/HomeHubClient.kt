@@ -255,9 +255,9 @@ data class ArchiveProgressResult(
 class HomeHubClient {
     companion object {
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val statusHttp = SharedHttpPool.newClient(connectSec = 5, readSec = 8, writeSec = 10)
+        internal val statusHttp = SharedHttpPool.newClient(connectSec = 5, readSec = 8, writeSec = 10)
         private val streamHttp = SharedHttpPool.newClient(connectSec = 8, readSec = 90, writeSec = 15)
-        private val opsHttp = SharedHttpPool.newClient(connectSec = 10, readSec = 180, writeSec = 30)
+        internal val opsHttp = SharedHttpPool.newClient(connectSec = 10, readSec = 180, writeSec = 30)
 
         private const val PRIVATE_CACHE_TTL_MS = 30_000L
         @Volatile private var privateCacheKey: String = ""
@@ -277,7 +277,7 @@ class HomeHubClient {
         }
     }
 
-    private suspend fun requestJson(
+    internal suspend fun requestJson(
         http: OkHttpClient,
         host: String,
         port: Int,

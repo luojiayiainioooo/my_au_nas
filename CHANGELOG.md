@@ -1,6 +1,27 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v4.0.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v4.1.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v4.1.0] - 2026-12-14 — 学习资料配对视图 · 文件标签与目录标色 · 网盘治理与健康趋势中心 · 只读空间分析 · Windows D 盘离线保留
+
+### 中文更新说明
+- **📖 学习资料配对视图（B06）**：文件页顶栏新增可选「学习配对」视图开关，自动将同目录唯一同名的 Markdown + PDF 合成一张学习配对卡，保留各自独立打开入口；关闭时 100% 沿用原列表与批量操作逻辑。
+- **🏷️ 文件标签与目录标色（D1）**：新增本机标签（每文件最多 6 个）与 7 色苹果风格目录标色，按账号隔离并严格拦截私密/受保护目录与路径穿越，支持顶栏一键按标签筛选。
+- **🛠️ 网盘治理与健康趋势中心（C01 / C03 / D2 / D3）**：
+  - 设置页新增「网盘治理与健康趋势」分组，集成 4 大独立管理弹窗：
+    - **回收站过期清理（C01）**：支持 7/30/90 天预览清理数量与释放空间，默认关闭自动清理，需二次确认才执行。
+    - **历史版本空间占用（C03）**：只读展示版本库总占用、跟踪文件数与按文件占用排行，明确不因超额自动删除旧版。
+    - **空间分析与整理（D2，`space_analyzer.rs`）**：只读扫描大文件排行、SHA-256 精确复核的重复文件候选与空目录清单，内置软链接 TOCTOU 二次防护、私密目录跳过与 50k 文件 / 512 MB 哈希预算上限。
+    - **设备健康趋势与提醒（D3，`health_history.rs`）**：OPPO 服务端每 30 分钟自动采集容量与温度历史（最长保留 90 天），客户端原生 Canvas 绘制 7/30/90 天温度与剩余空间折线图，并展示过热、低空间与 `>3 小时` 采样缺口去重提醒。
+- **💻 Windows 离线保留工具（D4，`tools/nas_offline_sync_win.py`）**：纯 Python 3 标准库实现指定 NAS 目录单向拉取到 D 盘离线阅读，保护本地修改绝不覆盖、源端删除保留离线副本、绝不写回 NAS，并拦截大小写隐藏目录与嵌套路径。
+
+### English Summary
+- **Study Pair Card View (B06)**: Optional file-bar toggle pairing unique same-stem Markdown + PDF files in eligible directories while keeping standard list/batch operations untouched.
+- **File Tags & Folder Colors (D1)**: Account-scoped local file tags (up to 6/file) and 7-color folder markers with top-bar tag filtering and strict protected/private path blocking.
+- **Storage Governance & Health Insights (C01 / C03 / D2 / D3)**: Added Settings governance section with 4 dialogs — cross-device trash retention preview/cleanup (7/30/90d, off by default, two-step confirm), read-only version storage summary, read-only Rust space analyzer (`space_analyzer.rs` with symlink TOCTOU guard, private-path exclusion & 512 MB hash cap), and 7/30/90-day temperature/free-space trend charts (`health_history.rs`) with deduplicated alerts & gap detection.
+- **Windows Offline Retention CLI (D4, `tools/nas_offline_sync_win.py`)**: Standalone stdlib-only one-way pull tool to D: drive that never overwrites locally modified copies, preserves offline files when removed at source, and skips hidden/protected dirs case-insensitively.
 
 ---
 

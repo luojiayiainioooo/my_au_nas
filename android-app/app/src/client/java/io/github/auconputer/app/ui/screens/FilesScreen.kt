@@ -84,7 +84,10 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
@@ -522,6 +525,14 @@ private fun AccountFilesScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var typeFilter by remember { mutableStateOf(FileTypeFilter.ALL) }
     var viewMode by remember { mutableStateOf(FileViewMode.LIST) }
+    val tagStore = remember { io.github.auconputer.app.data.FileTagAndColorStore.get(context) }
+    val tagVersion by tagStore.version.collectAsState()
+    val activeTagScope by studyStore.activeScope.collectAsState()
+    var studyPairMode by remember { mutableStateOf(false) }
+    var activeTagFilter by remember { mutableStateOf<String?>(null) }
+    var tagEditTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var colorPickTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showTagFilterMenu by remember { mutableStateOf(false) }
 
     // 离线下载 & 相册备份面板
     var showOfflineDialog by remember { mutableStateOf(false) }
@@ -1197,8 +1208,9 @@ private fun AccountFilesScreen(
     }
 
     // 计算当前过滤与排序后的展示列表
-    val displayedFiles = remember(files, searchQuery, sortMode, typeFilter) {
+    val displayedFiles = remember(files, searchQuery, sortMode, typeFilter, activeTagFilter, tagVersion, currentPath, activeTagScope, privatePaths) {
         val q = searchQuery.trim().lowercase(Locale.US)
+        val tagPaths = activeTagFilter?.let { tagStore.filterPathsByTag(activeTagScope, it, privatePaths) }
         val filtered = files.filter { item ->
             val matchQuery = q.isBlank() || item.name.lowercase(Locale.US).contains(q)
             val matchType = when (typeFilter) {
@@ -1208,7 +1220,11 @@ private fun AccountFilesScreen(
                 FileTypeFilter.AUDIO -> item.isDir || detectPreviewKind(item.name) == PreviewKind.AUDIO
                 FileTypeFilter.DOC -> item.isDir || detectPreviewKind(item.name) in setOf(PreviewKind.TEXT, PreviewKind.PDF, PreviewKind.OFFICE, PreviewKind.HTML, PreviewKind.EPUB, PreviewKind.DOC_EXTERNAL)
             }
-            matchQuery && matchType
+            val matchTag = if (tagPaths == null) true else {
+                val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                !item.isDir && full in tagPaths
+            }
+            matchQuery && matchType && matchTag
         }
         sortNasFileItems(filtered, sortMode)
     }
@@ -1219,6 +1235,31 @@ private fun AccountFilesScreen(
     LaunchedEffect(config) {
         loadDir("/", false)
         if (activeHost.isNotBlank()) reconcileTrash()
+    }
+    tagEditTarget?.let { (relPath, itemName) ->
+        FileTagEditorDialog(
+            itemName = itemName,
+            currentTags = tagStore.getFileTags(activeTagScope, relPath, privatePaths),
+            existingScopeTags = tagStore.getAllTagsInScope(activeTagScope, privatePaths),
+            onDismiss = { tagEditTarget = null },
+            onSaveTags = { newTags ->
+                tagStore.setFileTags(activeTagScope, relPath, newTags, privatePaths)
+                tagEditTarget = null
+                Toast.makeText(context, "标签已更新", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+    colorPickTarget?.let { (dirPath, dirName) ->
+        FolderColorPickerDialog(
+            folderName = dirName,
+            currentColor = tagStore.getDirColor(activeTagScope, dirPath, privatePaths),
+            onDismiss = { colorPickTarget = null },
+            onSelectColor = { picked ->
+                tagStore.setDirColor(activeTagScope, dirPath, picked?.key, privatePaths)
+                colorPickTarget = null
+                Toast.makeText(context, if (picked != null) "目录已标色" else "已清除目录标色", Toast.LENGTH_SHORT).show()
+            }
+        )
     }
     if (showRenamePlan) RenamePlanDialog(
         selected = displayedFiles.filter { it.name in effectiveSelected },
@@ -2568,6 +2609,34 @@ private fun AccountFilesScreen(
                         }
                     }
 
+                    if (!protectedPath(fullPath) && !isTrashMode) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (item.isDir) {
+                                LiquidGlassButton(
+                                    text = "目录标色",
+                                    icon = Icons.Rounded.Palette,
+                                    accentStart = LiquidPalette.SecondarySurface,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        selectedItem = null
+                                        colorPickTarget = fullPath to item.name
+                                    }
+                                )
+                            } else {
+                                LiquidGlassButton(
+                                    text = "文件标签",
+                                    icon = Icons.Rounded.Label,
+                                    accentStart = LiquidPalette.SecondarySurface,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        selectedItem = null
+                                        tagEditTarget = fullPath to item.name
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     // 网盘内文件操作：复制到目录 / 剪切 / 移动
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LiquidGlassButton(
@@ -2967,6 +3036,57 @@ private fun AccountFilesScreen(
                                 }
                             }
                         )
+                    }
+                    if (!isTrashMode && !protectedPath(currentPath)) {
+                        item {
+                            ActionChip(
+                                label = if (studyPairMode) "配对中" else "学习配对",
+                                icon = Icons.Rounded.AutoStories,
+                                highlighted = studyPairMode,
+                                onClick = { studyPairMode = !studyPairMode }
+                            )
+                        }
+                        item {
+                            Box {
+                                ActionChip(
+                                    label = activeTagFilter?.let { "#$it" } ?: "标签",
+                                    icon = Icons.Rounded.Label,
+                                    highlighted = activeTagFilter != null,
+                                    onClick = { showTagFilterMenu = true }
+                                )
+                                DropdownMenu(
+                                    expanded = showTagFilterMenu,
+                                    onDismissRequest = { showTagFilterMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (activeTagFilter == null) "全部文件（当前）" else "清除标签筛选") },
+                                        onClick = {
+                                            activeTagFilter = null
+                                            showTagFilterMenu = false
+                                        }
+                                    )
+                                    val scopeTags = remember(tagVersion, activeTagScope, privatePaths) {
+                                        tagStore.getAllTagsInScope(activeTagScope, privatePaths)
+                                    }
+                                    if (scopeTags.isEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("暂无标签，可在文件菜单添加", color = LiquidPalette.TextMuted) },
+                                            onClick = { showTagFilterMenu = false }
+                                        )
+                                    } else {
+                                        scopeTags.forEach { tg ->
+                                            DropdownMenuItem(
+                                                text = { Text(if (activeTagFilter == tg) "✓ #$tg" else "#$tg") },
+                                                onClick = {
+                                                    activeTagFilter = tg
+                                                    showTagFilterMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     item {
                         ActionChip(
@@ -3751,7 +3871,53 @@ private fun AccountFilesScreen(
                             }
                         }
                     }
-                    items(displayedFiles, key = { it.name }) { item ->
+                    val pairEntries = if (
+                        studyPairMode &&
+                        !multiSelectMode &&
+                        io.github.auconputer.app.data.StudyPairCardEngine.isEligibleForPairing(
+                            currentPath,
+                            protectedPath(currentPath),
+                            isTrashMode
+                        )
+                    ) {
+                        io.github.auconputer.app.data.StudyPairCardEngine.buildStudyViewEntries(
+                            items = displayedFiles.map { f ->
+                                io.github.auconputer.app.data.StudyFileRef(
+                                    name = f.name,
+                                    fullPath = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}",
+                                    isDir = f.isDir,
+                                    size = f.size,
+                                    modified = f.modified
+                                )
+                            },
+                            dirPath = currentPath,
+                            isProtected = protectedPath(currentPath),
+                            isTrash = isTrashMode
+                        )
+                    } else null
+                    val pairedNames = pairEntries
+                        ?.filterIsInstance<io.github.auconputer.app.data.StudyViewEntry.PairedCard>()
+                        ?.flatMap { listOf(it.primary.name, it.secondary.name) }
+                        ?.toSet()
+                        ?: emptySet()
+                    if (pairEntries != null) {
+                        val pairedCards = pairEntries.filterIsInstance<io.github.auconputer.app.data.StudyViewEntry.PairedCard>()
+                        items(pairedCards, key = { "pair_${it.stem}" }) { pair ->
+                            StudyPairedItemCard(
+                                pair = pair,
+                                onOpenMd = { ref ->
+                                    val raw = displayedFiles.firstOrNull { it.name == ref.name }
+                                    openFileFromWorkspace(ref.fullPath, ref.name, ref.size, raw)
+                                },
+                                onOpenPdf = { ref ->
+                                    val raw = displayedFiles.firstOrNull { it.name == ref.name }
+                                    openFileFromWorkspace(ref.fullPath, ref.name, ref.size, raw)
+                                }
+                            )
+                        }
+                    }
+                    val listRenderFiles = if (pairedNames.isEmpty()) displayedFiles else displayedFiles.filter { it.name !in pairedNames }
+                    items(listRenderFiles, key = { it.name }) { item ->
                         val isChecked = item.name in selectedNames
                         val kind = detectPreviewKind(item.name)
                         val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
@@ -3851,6 +4017,12 @@ private fun AccountFilesScreen(
                                         } else {
                                             Icons.Rounded.Lock to LiquidPalette.FireflyGold
                                         }
+                                    } else if (item.isDir && !isTrashMode) {
+                                        val dirColor = remember(tagVersion, activeTagScope, normItemPath, privatePaths) {
+                                            tagStore.getDirColor(activeTagScope, normItemPath, privatePaths)
+                                        }
+                                        val base = pickFileIcon(item)
+                                        if (dirColor != null) base.first to Color(dirColor.argb) else base
                                     } else {
                                         pickFileIcon(item)
                                     }
@@ -3879,7 +4051,10 @@ private fun AccountFilesScreen(
                                     } else if (item.isDir) {
                                         "文件夹"
                                     } else {
-                                        formatSize(item.size)
+                                        val tags = remember(tagVersion, activeTagScope, normItemPath, privatePaths) {
+                                            tagStore.getFileTags(activeTagScope, normItemPath, privatePaths)
+                                        }
+                                        if (tags.isNotEmpty()) "${formatSize(item.size)} · ${tags.joinToString(" ") { "#$it" }}" else formatSize(item.size)
                                     }
                                     Text(sub, color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }

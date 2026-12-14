@@ -1,9 +1,11 @@
 mod ai_events;
 mod ddns;
 mod fts;
+mod health_history;
 mod nas_ops;
 mod reading_sync;
 mod security;
+mod space_analyzer;
 mod suite;
 mod trash_meta;
 mod versions;
@@ -2112,6 +2114,63 @@ async fn get_trash_meta(
     }
 }
 
+fn collect_health_sample_now() -> health_history::HealthSample {
+    let storage = get_storage_info();
+    let battery = get_battery_info();
+    let free_gb = storage.get("free_gb").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+    let total_gb = storage.get("total_gb").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+    let temp_c = battery.get("temp_c").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let battery_pct = battery.get("capacity").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    health_history::HealthSample {
+        ts_ms,
+        free_bytes: (free_gb * 1024.0 * 1024.0 * 1024.0) as u64,
+        total_bytes: (total_gb * 1024.0 * 1024.0 * 1024.0) as u64,
+        temp_c,
+        battery_pct,
+    }
+}
+
+async fn get_space_analysis(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    match tokio::task::spawn_blocking(space_analyzer::analyze_nas_space).await {
+        Ok(Ok(report)) => Json(json!({"ok": true, "report": report})).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn get_health_history(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !check_auth(&headers, &q) {
+        return unauthorized();
+    }
+    let days = q
+        .get("days")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(7);
+    match tokio::task::spawn_blocking(move || {
+        let _ = health_history::record_sample(collect_health_sample_now());
+        health_history::get_history(days)
+    })
+    .await
+    {
+        Ok(Ok(hist)) => Json(json!({"ok": true, "history": hist})).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": e.to_string()}))).into_response(),
+    }
+}
+
 async fn post_trash_meta_upsert(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
@@ -2265,6 +2324,21 @@ async fn main() {
     let ddns_mgr = DdnsManager::new();
     ddns_mgr.clone().spawn_background_loop(load_env);
 
+    // 后台每 30 分钟记录一次容量与温度健康快照（最多保留 90 天）
+    tokio::spawn(async {
+        let _ = tokio::task::spawn_blocking(|| {
+            let _ = health_history::record_sample(collect_health_sample_now());
+        })
+        .await;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1800)).await;
+            let _ = tokio::task::spawn_blocking(|| {
+                let _ = health_history::record_sample(collect_health_sample_now());
+            })
+            .await;
+        }
+    });
+
     // 启动时后台异步拉起全部已启用的家庭微服套件，并每 60 秒自愈巡检（0 额外看门狗进程开销）
     tokio::spawn(async {
         let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
@@ -2336,6 +2410,8 @@ async fn main() {
         .route("/api/nas/trash/policy", post(post_trash_policy).layer(DefaultBodyLimit::max(16 * 1024)))
         .route("/api/nas/trash/cleanup_preview", get(get_trash_cleanup_preview))
         .route("/api/nas/trash/cleanup_execute", post(post_trash_cleanup_execute).layer(DefaultBodyLimit::max(16 * 1024)))
+        .route("/api/nas/space/analyze", get(get_space_analysis))
+        .route("/api/hub/health/history", get(get_health_history))
         .route("/api/hub/battery_policy", get(get_battery_policy).post(post_battery_policy))
         .route("/api/hub/security/status", get(get_security_status))
         .route("/api/hub/ddns/sync", post(post_ddns_sync))
