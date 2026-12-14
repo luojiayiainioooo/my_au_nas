@@ -7,11 +7,24 @@
 **在 Android 上跑一个自己的私人 NAS —— 5G 直连，零 Tailscale，全程 TLS 1.3。**
 
 [![Release](https://img.shields.io/badge/release-v4.1.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
+[![Bilibili](https://img.shields.io/badge/Bilibili-v4.1.0%20演示视频-fb7299?style=flat-square&logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1vUmfzhENU/)
 [![Platform](https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
 [![Rust Hub](https://img.shields.io/badge/hub-Rust%20%2B%20TLS%201.3-dea584?style=flat-square)](server/hub-rs/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](LICENSE)
 
-[部署指南](./docs/DEPLOY_GUIDE.md) · [Agent 部署](./AGENT_DEPLOY.md) · [更新日志](./CHANGELOG.md)
+[🎬 B站演示视频](https://www.bilibili.com/video/BV1vUmfzhENU/) · [部署指南](./docs/DEPLOY_GUIDE.md) · [Agent 部署](./AGENT_DEPLOY.md) · [更新日志](./CHANGELOG.md)
+
+</div>
+
+---
+
+## 演示视频（Bilibili）
+
+<div align="center">
+
+[![点击观看 my_au_nas v4.1.0 演示视频](assets/screenshots/bilibili_v41_cover.jpg)](https://www.bilibili.com/video/BV1vUmfzhENU/)
+
+**▶ [前往 Bilibili 观看完整 30 秒宣传片（BV1vUmfzhENU）](https://www.bilibili.com/video/BV1vUmfzhENU/)**
 
 </div>
 
@@ -133,8 +146,8 @@ curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioo
 
 ### 下载安装包
 
-- Hub：`my_au_nas-hub-v2.8.0.apk`
-- Client：`my_au_nas-client-v2.8.0.apk`
+- Hub：`my_au_nas-hub-v4.1.0.apk`
+- Client：`my_au_nas-client-v4.1.0.apk`
 
 请在 [Releases](../../releases) 页面按需下载对应版本。
 
