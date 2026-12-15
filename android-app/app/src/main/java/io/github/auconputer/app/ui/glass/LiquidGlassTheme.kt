@@ -52,7 +52,12 @@ object LiquidPalette {
     var SystemOrange by mutableStateOf(Color(0xFFFF9F0A))
     var SystemRed by mutableStateOf(Color(0xFFFF453A))
 
-    // Apple iOS 26 Liquid Glass 材质令牌
+    // Apple iOS 26 Liquid Glass 双层分离材质令牌（实体内容卡片 Plinth + 悬浮墨色烟熏玻璃控栏）
+    val EmeraldPositive = Color(0xFF1A9E6F)
+    var PlinthSurface by mutableStateOf(Color(0xF014161A))
+    var PlinthTopHighlight by mutableStateOf(Color.White.copy(alpha = 0.14f))
+    var InkGlassFill by mutableStateOf(Color(0xEB1E2128))
+    var InkGlassBorder by mutableStateOf(Color.White.copy(alpha = 0.22f))
     var GlassOpacityScale by mutableStateOf(1.0f)
     var GlassSurface by mutableStateOf(Color(0xFF161A22).copy(alpha = 0.42f))
     var GlassSheenTop by mutableStateOf(Color.White.copy(alpha = 0.11f))
@@ -103,42 +108,50 @@ object LiquidPalette {
         GlassOpacityScale = glassScale
 
         if (preset.isLight) {
-            CardSurface = Color(0xFFFFFFFF)
-            SecondarySurface = Color(0xFFE9ECF2)
+            CardSurface = Color(0xF2FFFFFF)
+            PlinthSurface = Color(0xF2FFFFFF)
+            PlinthTopHighlight = Color.White.copy(alpha = 0.92f)
+            InkGlassFill = Color(0xF0111114)
+            InkGlassBorder = Color.White.copy(alpha = 0.24f)
+            SecondarySurface = Color(0xFFEEF0F4)
             CardBorder = Color.Black.copy(alpha = 0.06f)
-            GroupedSurface = Color(0xFFFFFFFF)
+            GroupedSurface = Color(0xF2FFFFFF)
             Separator = Color.Black.copy(alpha = 0.06f)
-            SystemGreen = Color(0xFF34C759)
-            SystemOrange = Color(0xFFFF9500)
+            SystemGreen = EmeraldPositive
+            SystemOrange = Color(0xFFD97706)
             SystemRed = Color(0xFFFF3B30)
-            GlassSurface = Color.White.copy(alpha = (0.56f * glassScale).coerceIn(0.30f, 0.90f))
+            GlassSurface = Color.White.copy(alpha = (0.62f * glassScale).coerceIn(0.36f, 0.90f))
             GlassSheenTop = Color.White.copy(alpha = 0.36f)
             GlassSheenMid = Color.White.copy(alpha = 0.08f)
             GlassSheenBottom = Color.Transparent
             GlassRimColors = listOf(
-                Color.White.copy(alpha = 0.80f),
+                Color.White.copy(alpha = 0.85f),
                 Color.Black.copy(alpha = 0.08f)
             )
-            DialogSurface = Color(0xE8FFFFFF)
+            DialogSurface = Color(0xF2FFFFFF)
         } else {
-            CardSurface = Color(0xFF1C1C1E)
-            SecondarySurface = Color(0xFF282C36)
+            CardSurface = Color(0xF014161A)
+            PlinthSurface = Color(0xF014161A)
+            PlinthTopHighlight = Color.White.copy(alpha = 0.14f)
+            InkGlassFill = Color(0xEB1E2128)
+            InkGlassBorder = Color.White.copy(alpha = 0.20f)
+            SecondarySurface = Color(0xFF1D2026)
             CardBorder = Color.White.copy(alpha = 0.08f)
-            GroupedSurface = Color(0xFF1C1C1E)
+            GroupedSurface = Color(0xF014161A)
             Separator = Color.White.copy(alpha = 0.08f)
-            SystemGreen = Color(0xFF30D158)
+            SystemGreen = EmeraldPositive
             SystemOrange = Color(0xFFFF9F0A)
             SystemRed = Color(0xFFFF453A)
-            GlassSurface = Color(0xFF161A22).copy(alpha = (0.42f * glassScale).coerceIn(0.24f, 0.84f))
-            GlassSheenTop = Color.White.copy(alpha = 0.09f)
+            GlassSurface = Color(0xFF12141A).copy(alpha = (0.52f * glassScale).coerceIn(0.28f, 0.84f))
+            GlassSheenTop = Color.White.copy(alpha = 0.10f)
             GlassSheenMid = Color.White.copy(alpha = 0.02f)
             GlassSheenBottom = Color.Transparent
             GlassRimColors = listOf(
-                Color.White.copy(alpha = 0.34f),
-                Color.White.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.20f)
+                Color.White.copy(alpha = 0.32f),
+                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.18f)
             )
-            DialogSurface = Color(0xDB161A22)
+            DialogSurface = Color(0xEB14161A)
         }
     }
 }

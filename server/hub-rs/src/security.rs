@@ -208,6 +208,9 @@ impl SecurityGuard {
     }
 
     pub fn is_ip_banned(&self, ip: IpAddr) -> bool {
+        if ip.is_loopback() {
+            return false;
+        }
         let key = normalize_ip_bucket(ip);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&until) = inner.bans.get(&key) {
@@ -221,6 +224,9 @@ impl SecurityGuard {
     }
 
     pub fn record_auth_failure(&self, ip: IpAddr, reason: &str) -> bool {
+        if ip.is_loopback() {
+            return false;
+        }
         let key = normalize_ip_bucket(ip);
         let now = Instant::now();
         let cutoff = now - Duration::from_secs(300);
@@ -269,6 +275,7 @@ impl SecurityGuard {
         let key = normalize_ip_bucket(ip);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.failures.remove(&key);
+        inner.ban_counts.remove(&key);
     }
 
     pub fn check_and_store_nonce(&self, ts_sec: i64, nonce: &str) -> Result<(), &'static str> {

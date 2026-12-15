@@ -294,6 +294,7 @@ class HomeHubClient {
         }
         http.newCall(builder.build()).execute().use { resp ->
             if (resp.code == 401) error("控制令牌 (Hub Token) 校验失败，请在设置中核对")
+            if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429），请在 OPPO 服务端重启 Hub 立即解封，或稍后再试")
             val text = resp.body?.string() ?: "{}"
             val j = JSONObject(text.ifBlank { "{}" })
             if (!resp.isSuccessful || (checkOk && !j.optBoolean("ok", false))) {
@@ -400,9 +401,12 @@ class HomeHubClient {
                 .post(body.toString().toRequestBody(JSON_TYPE))
                 .build()
             opsHttp.newCall(req).execute().use { resp ->
-                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (resp.code == 401) error("控制令牌 (Hub Token) 校验失败，请在设置中核对")
+                if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429），请在服务端重启 Hub 或稍后再试")
+                val raw = resp.body?.string().orEmpty()
+                val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse { JSONObject() }
                 if (!resp.isSuccessful || !j.optBoolean("ok", false)) {
-                    val err = j.optString("error", "在线解压失败")
+                    val err = j.optString("error").ifBlank { if (!resp.isSuccessful) "HTTP ${resp.code}" else "在线解压失败" }
                     if (j.optBoolean("need_password", false)) error("NEED_PASSWORD:$err")
                     error(err)
                 }
@@ -749,6 +753,7 @@ class HomeHubClient {
             try {
                 call.execute().use { resp ->
                     if (resp.code == 401) error("Hub Token 鉴权失败")
+                    if (resp.code == 429) error("服务端限流或防爆破拦截（HTTP 429）")
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     val stream = resp.body?.byteStream() ?: error("无 SSE 流")
                     BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->

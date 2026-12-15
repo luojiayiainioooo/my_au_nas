@@ -191,7 +191,7 @@ class ServerConfigStore(private val context: Context) {
     }
 
     val configFlow: Flow<ServerConfig> = context.configDataStore.data.map { p ->
-        ServerConfig(
+        val cfg = ServerConfig(
             terminalName = p[Keys.TERMINAL_NAME] ?: "My Home Terminal",
             pcName = p[Keys.PC_NAME] ?: "Windows 电脑",
             lanHost = p[Keys.LAN_HOST] ?: "",
@@ -215,6 +215,18 @@ class ServerConfigStore(private val context: Context) {
             hubUseRootFeatures = p[Keys.HUB_USE_ROOT] ?: true,
             aiPushEnabled = p[Keys.AI_PUSH_ENABLED] ?: true
         )
+        if (cfg.lanHost.isNotBlank() || cfg.directHost.isNotBlank() || cfg.tailscaleHost.isNotBlank()) {
+            SharedHttpPool.configureEnterpriseSecurity(
+                directHost = cfg.directHost,
+                certSha256Pin = cfg.directTlsPinSha256,
+                hubToken = cfg.hubToken,
+                hmacSecret = cfg.hmacSecret,
+                tlsPort = cfg.directTlsPort,
+                useHttps = cfg.directUseHttps,
+                extraTrustedHosts = listOf(cfg.lanHost, cfg.tailscaleHost)
+            )
+        }
+        cfg
     }
 
     suspend fun getCurrent(): ServerConfig = configFlow.first()

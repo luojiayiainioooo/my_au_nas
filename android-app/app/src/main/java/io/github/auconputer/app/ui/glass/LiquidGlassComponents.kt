@@ -108,13 +108,16 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
- * 苹果连续曲率同心大圆角体系（精准对齐 Redmi K80U 48dp 物理圆角）
+ * 苹果 iOS 26 严格同心圆角体系：
+ * 外层卡片 26.dp - 内边距 14.dp = 内嵌磁贴 12.dp（inner = outer - inset）
  */
 val AppleDockRadius = 32.dp
 val AppleDockSliderRadius = 26.dp
-val AppleCardRadius = 28.dp
+val AppleCardRadius = 26.dp
+val AppleCardInset = 14.dp
+val AppleInnerTileRadius = 12.dp
 val AppleButtonRadius = 22.dp
-val AppleInputRadius = 20.dp
+val AppleInputRadius = 16.dp
 
 /**
  * Apple 强减速非线性缓动曲线与临界阻尼物理弹簧
@@ -360,9 +363,9 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
 
     val isLight = preset.isLight
     val baseCanvasBrush = if (isLight) {
-        Brush.verticalGradient(listOf(Color(0xFFE3EAF4), Color(0xFFEDF2FA), Color(0xFFF5F8FD)))
+        Brush.verticalGradient(listOf(Color(0xFFF2F4F7), Color(0xFFF6F7FA), Color(0xFFECEFF4)))
     } else {
-        Brush.verticalGradient(listOf(Color(0xFF060911), Color(0xFF0B111F), Color(0xFF070A12)))
+        Brush.verticalGradient(listOf(Color(0xFF07080B), Color(0xFF0B0D11), Color(0xFF07080B)))
     }
 
     Box(
@@ -373,76 +376,50 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .blur(48.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                .blur(52.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
                 .drawBehind {
                     val w = size.width
                     val h = size.height
                     if (w <= 0f || h <= 0f) return@drawBehind
                     if (isLight) {
+                        // Air 极淡微光画布：纯净浅灰，零廉价彩色大光斑
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFFC5DAF4).copy(alpha = 0.78f), Color.Transparent),
-                                center = Offset(w * 0.18f, h * 0.16f),
+                                colors = listOf(Color.White.copy(alpha = 0.85f), Color.Transparent),
+                                center = Offset(w * 0.22f, h * 0.14f),
                                 radius = w * 0.72f
                             ),
-                            center = Offset(w * 0.18f, h * 0.16f),
+                            center = Offset(w * 0.22f, h * 0.14f),
                             radius = w * 0.72f
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFFD7E2F2).copy(alpha = 0.72f), Color.Transparent),
-                                center = Offset(w * 0.86f, h * 0.44f),
-                                radius = w * 0.68f
+                                colors = listOf(Color(0xFF1A9E6F).copy(alpha = 0.06f), Color.Transparent),
+                                center = Offset(w * 0.86f, h * 0.80f),
+                                radius = w * 0.65f
                             ),
-                            center = Offset(w * 0.86f, h * 0.44f),
-                            radius = w * 0.68f
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFFCBD8EA).copy(alpha = 0.62f), Color.Transparent),
-                                center = Offset(w * 0.34f, h * 0.84f),
-                                radius = w * 0.75f
-                            ),
-                            center = Offset(w * 0.34f, h * 0.84f),
-                            radius = w * 0.75f
+                            center = Offset(w * 0.86f, h * 0.80f),
+                            radius = w * 0.65f
                         )
                     } else {
-                        // 深海午夜蓝 / 冰川灰冷白微光静态漫射，克制深邃无廉价霓虹
+                        // 曜石黑极简微光画布：深炭底 + 极克制钛灰/翡翠微弱漫射
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF1A3154).copy(alpha = 0.78f), Color.Transparent),
-                                center = Offset(w * 0.16f, h * 0.15f),
-                                radius = w * 0.76f
+                                colors = listOf(Color(0xFF1B1F27).copy(alpha = 0.65f), Color.Transparent),
+                                center = Offset(w * 0.18f, h * 0.12f),
+                                radius = w * 0.72f
                             ),
-                            center = Offset(w * 0.16f, h * 0.15f),
-                            radius = w * 0.76f
+                            center = Offset(w * 0.18f, h * 0.12f),
+                            radius = w * 0.72f
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF23395B).copy(alpha = 0.62f), Color.Transparent),
-                                center = Offset(w * 0.88f, h * 0.42f),
-                                radius = w * 0.70f
+                                colors = listOf(Color(0xFF1A9E6F).copy(alpha = 0.09f), Color.Transparent),
+                                center = Offset(w * 0.84f, h * 0.82f),
+                                radius = w * 0.64f
                             ),
-                            center = Offset(w * 0.88f, h * 0.42f),
-                            radius = w * 0.70f
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF2B3B54).copy(alpha = 0.46f), Color.Transparent),
-                                center = Offset(w * 0.28f, h * 0.82f),
-                                radius = w * 0.74f
-                            ),
-                            center = Offset(w * 0.28f, h * 0.82f),
-                            radius = w * 0.74f
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF183044).copy(alpha = 0.36f), Color.Transparent),
-                                center = Offset(w * 0.76f, h * 0.12f),
-                                radius = w * 0.56f
-                            ),
-                            center = Offset(w * 0.76f, h * 0.12f),
-                            radius = w * 0.56f
+                            center = Offset(w * 0.84f, h * 0.82f),
+                            radius = w * 0.64f
                         )
                     }
                 }
@@ -556,28 +533,96 @@ fun CustomBrandAvatar(
 }
 
 /**
- * Apple iOS 26 液态玻璃卡片容器（高通透玻璃基底 + AGSL 光学折射与双极高光边缘）
+ * iOS 26 44dp 圆形液态玻璃按钮（用于顶栏与悬浮工具栏簇）
+ */
+@Composable
+fun IosGlassCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    iconSize: Dp = 20.dp,
+    tint: Color = LiquidPalette.TextPrimary,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val isLight = LiquidPalette.IsLightTheme
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(
+                elevation = if (isLight) 6.dp else 10.dp,
+                shape = CircleShape,
+                ambientColor = Color.Black.copy(alpha = if (isLight) 0.08f else 0.28f),
+                spotColor = Color.Black.copy(alpha = if (isLight) 0.10f else 0.32f),
+                clip = false
+            )
+            .liquidGlassSurface(
+                shape = CircleShape,
+                isLight = isLight,
+                baseAlpha = if (isLight) 0.72f else 0.52f,
+                borderWidth = 0.75.dp,
+                glassIntensity = 1.25f
+            )
+            .iosPressScale(pressedScale = 0.94f, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else LiquidPalette.TextMuted.copy(alpha = 0.45f),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/**
+ * Apple iOS 26 实体内容卡片（Plinth 双层分离法则）：
+ * 卡片回归 0.94 不透明高可读实体白/曜石面 + 顶部 0.5dp 高光描边，
+ * 严禁将大面积内容区做成透底浑浊毛玻璃；默认 26dp 外圆角 + 14dp 内边距。
  */
 @Composable
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = AppleCardRadius,
     tintColor: Color = Color.Transparent,
-    contentPadding: Dp = 16.dp,
+    contentPadding: Dp = AppleCardInset,
     baseAlpha: Float? = null,
     lightX: Float = 0.25f,
     intensity: Float = 1.05f,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val unusedLightX = lightX
+    @Suppress("UNUSED_VARIABLE")
+    val unusedIntensity = intensity
+    val isLight = LiquidPalette.IsLightTheme
     val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier.liquidGlassSurface(
-            shape = shape,
-            baseAlpha = baseAlpha,
-            tintColor = tintColor,
-            lightX = lightX,
-            glassIntensity = intensity
+    val surfaceColor = if (baseAlpha != null) {
+        LiquidPalette.PlinthSurface.copy(alpha = baseAlpha.coerceIn(0.84f, 0.98f))
+    } else {
+        LiquidPalette.PlinthSurface
+    }
+    val topEdgeBrush = Brush.verticalGradient(
+        listOf(
+            LiquidPalette.PlinthTopHighlight,
+            LiquidPalette.CardBorder,
+            LiquidPalette.CardBorder.copy(alpha = if (isLight) 0.04f else 0.05f)
         )
+    )
+    Box(
+        modifier = modifier
+            .shadow(
+                elevation = if (isLight) 6.dp else 12.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (isLight) 0.05f else 0.28f),
+                spotColor = Color.Black.copy(alpha = if (isLight) 0.07f else 0.34f),
+                clip = false
+            )
+            .clip(shape)
+            .background(surfaceColor)
+            .then(if (tintColor != Color.Transparent) Modifier.background(tintColor.copy(alpha = tintColor.alpha.coerceAtMost(0.14f))) else Modifier)
+            .border(0.5.dp, topEdgeBrush, shape)
     ) {
         Column(
             modifier = Modifier
@@ -589,14 +634,14 @@ fun LiquidGlassCard(
 }
 
 /**
- * 苹果扁平实色按钮（0.97f 非线性阻尼按压缩放，无花哨渐变与高光描边）
+ * iOS 26 墨色烟熏玻璃主胶囊按钮（去廉价大蓝块：默认墨色烟熏玻璃，仅正向绿/危险红保留克制语义色）
  */
 @Composable
 fun LiquidGlassButton(
     text: String,
     icon: ImageVector? = null,
-    accentStart: Color = LiquidPalette.FireflyTeal,
-    accentEnd: Color = LiquidPalette.SkyCyan,
+    accentStart: Color = LiquidPalette.InkGlassFill,
+    accentEnd: Color = LiquidPalette.InkGlassFill,
     enabled: Boolean = true,
     shape: Shape = RoundedCornerShape(AppleButtonRadius),
     modifier: Modifier = Modifier,
@@ -605,24 +650,40 @@ fun LiquidGlassButton(
     @Suppress("UNUSED_VARIABLE")
     val unusedAccentEnd = accentEnd
     val isLight = LiquidPalette.IsLightTheme
+    // 拦截旧式高饱和大蓝块，统一转为 iOS 26 墨色烟熏玻璃主胶囊
+    val isLegacyBlue = accentStart == LiquidPalette.AppleBlue ||
+        accentStart == Color(0xFF0A84FF) ||
+        accentStart == Color(0xFF007AFF) ||
+        accentStart == Color(0xFF38BDF8)
+    val effectiveFill = if (isLegacyBlue) LiquidPalette.InkGlassFill else accentStart
     val bgColor = if (enabled) {
-        accentStart
+        effectiveFill
     } else {
-        if (isLight) Color(0xFFE5E5EA) else Color(0xFF2C2C2E)
+        if (isLight) Color(0xFFE5E7EC) else Color(0xFF1F2229)
     }
+    val isInkCapsule = effectiveFill == LiquidPalette.InkGlassFill || isLegacyBlue
     val fgColor = when {
         !enabled -> LiquidPalette.TextMuted
+        isInkCapsule -> Color.White
         bgColor.alpha < 0.4f -> if (isLight) LiquidPalette.TextPrimary else Color.White
-        bgColor.luminance() > 0.65f -> Color.Black
+        bgColor.luminance() > 0.65f -> Color(0xFF111114)
         else -> Color.White
+    }
+    val rimBrush = if (enabled && isInkCapsule) {
+        Brush.verticalGradient(
+            listOf(LiquidPalette.InkGlassBorder, Color.White.copy(alpha = 0.06f))
+        )
+    } else {
+        Brush.verticalGradient(listOf(LiquidPalette.CardBorder, Color.Transparent))
     }
 
     Box(
         modifier = modifier
             .clip(shape)
             .background(bgColor)
+            .border(0.75.dp, rimBrush, shape)
             .iosPressScale(pressedScale = 0.97f, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -640,7 +701,7 @@ fun LiquidGlassButton(
             Text(
                 text = text,
                 color = fgColor,
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -989,10 +1050,27 @@ fun IosGroupedSection(
                 modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
             )
         }
+        val isLight = LiquidPalette.IsLightTheme
+        val topEdgeBrush = Brush.verticalGradient(
+            listOf(
+                LiquidPalette.PlinthTopHighlight,
+                LiquidPalette.CardBorder,
+                LiquidPalette.CardBorder.copy(alpha = if (isLight) 0.04f else 0.05f)
+            )
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassSurface(shape = cardShape),
+                .shadow(
+                    elevation = if (isLight) 4.dp else 10.dp,
+                    shape = cardShape,
+                    ambientColor = Color.Black.copy(alpha = if (isLight) 0.04f else 0.24f),
+                    spotColor = Color.Black.copy(alpha = if (isLight) 0.06f else 0.30f),
+                    clip = false
+                )
+                .clip(cardShape)
+                .background(LiquidPalette.PlinthSurface)
+                .border(0.5.dp, topEdgeBrush, cardShape),
             content = content
         )
         if (!footer.isNullOrBlank()) {

@@ -18,6 +18,8 @@ import io.github.auconputer.app.data.HealthHistoryResult
 import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.ServerConfigStore
+import io.github.auconputer.app.data.SharedHttpPool
+import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.SpaceAnalysisResult
 import io.github.auconputer.app.data.TrashCleanupPreviewResult
 import io.github.auconputer.app.data.VersionUsageResult
@@ -37,14 +39,55 @@ fun ClientGovernanceSection() {
     val context = LocalContext.current
     val config by remember { ServerConfigStore(context).configFlow }.collectAsState(initial = ServerConfig())
     val hubClient = remember { HomeHubClient() }
-    val activeHost = remember(config) {
-        config.lanHost.ifBlank {
-            config.directHost.ifBlank { config.tailscaleHost }
-        }.trim()
-    }
     val hubPort = config.hubPort
     val hubToken = config.hubToken
     val scope = rememberCoroutineScope()
+    val hasAnyHost = remember(config) {
+        config.lanHost.isNotBlank() || config.directHost.isNotBlank() || config.tailscaleHost.isNotBlank()
+    }
+
+    suspend fun <T> callWithSmartHost(
+        action: suspend (host: String) -> Result<T>
+    ): Result<T> {
+        // 确保所有信任主机（LAN / DirectV6 / Tailscale）与令牌均已同步至 SharedHttpPool
+        if (hasAnyHost) {
+            SharedHttpPool.configureEnterpriseSecurity(
+                directHost = config.directHost,
+                certSha256Pin = config.directTlsPinSha256,
+                hubToken = config.hubToken,
+                hmacSecret = config.hmacSecret,
+                tlsPort = config.directTlsPort,
+                useHttps = config.directUseHttps,
+                extraTrustedHosts = listOf(config.lanHost, config.tailscaleHost)
+            )
+        }
+        val firstEp = runCatching { SmartEndpointResolver.resolve(config, forceRefresh = false) }.getOrNull()
+        val candidates = buildList {
+            firstEp?.host?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            config.lanHost.trim().takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+            config.directHost.trim().takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+            config.tailscaleHost.trim().takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+        }
+        if (candidates.isEmpty()) {
+            return Result.failure(IllegalStateException("请先在设置中配置服务器地址"))
+        }
+        var lastErr: Throwable? = null
+        for ((idx, host) in candidates.withIndex()) {
+            val res = action(host)
+            if (res.isSuccess) return res
+            val err = res.exceptionOrNull()
+            lastErr = err
+            // 鉴权失败或已触发 429 封禁直接返回，不盲目切换线路继续轰炸
+            val msg = err?.message.orEmpty()
+            if (msg.contains("401") || msg.contains("429") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
+                return res
+            }
+            if (idx == 0) {
+                SmartEndpointResolver.invalidate()
+            }
+        }
+        return Result.failure(lastErr ?: IllegalStateException("所有线路均无法连接到 Hub 服务端"))
+    }
 
     var showTrash by remember { mutableStateOf(false) }
     var trashLoading by remember { mutableStateOf(false) }
@@ -70,7 +113,7 @@ fun ClientGovernanceSection() {
     var healthDays by remember { mutableStateOf(30) }
 
     fun checkHost(): Boolean {
-        if (activeHost.isBlank()) {
+        if (!hasAnyHost) {
             Toast.makeText(context, "请先配置服务器地址", Toast.LENGTH_SHORT).show()
             return false
         }
@@ -81,8 +124,14 @@ fun ClientGovernanceSection() {
         trashLoading = true
         trashError = null
         scope.launch {
-            hubClient.fetchTrashCleanupPreview(activeHost, hubPort, hubToken, days)
-                .onSuccess { trashPreview = it }
+            callWithSmartHost { host -> hubClient.fetchTrashCleanupPreview(host, hubPort, hubToken, days) }
+                .onSuccess {
+                    trashPreview = it
+                    trashAuto = it.autoCleanupEnabled
+                    if (days <= 0) {
+                        trashDays = it.policyRetentionDays
+                    }
+                }
                 .onFailure { trashError = it.message ?: "加载失败" }
             trashLoading = false
         }
@@ -92,7 +141,7 @@ fun ClientGovernanceSection() {
         versionLoading = true
         versionError = null
         scope.launch {
-            hubClient.fetchVersionUsage(activeHost, hubPort, hubToken)
+            callWithSmartHost { host -> hubClient.fetchVersionUsage(host, hubPort, hubToken) }
                 .onSuccess { versionUsage = it }
                 .onFailure { versionError = it.message ?: "加载失败" }
             versionLoading = false
@@ -103,7 +152,7 @@ fun ClientGovernanceSection() {
         spaceLoading = true
         spaceError = null
         scope.launch {
-            hubClient.fetchSpaceAnalysis(activeHost, hubPort, hubToken)
+            callWithSmartHost { host -> hubClient.fetchSpaceAnalysis(host, hubPort, hubToken) }
                 .onSuccess { spaceReport = it }
                 .onFailure { spaceError = it.message ?: "加载失败" }
             spaceLoading = false
@@ -114,7 +163,7 @@ fun ClientGovernanceSection() {
         healthLoading = true
         healthError = null
         scope.launch {
-            hubClient.fetchHealthHistory(activeHost, hubPort, hubToken, days)
+            callWithSmartHost { host -> hubClient.fetchHealthHistory(host, hubPort, hubToken, days) }
                 .onSuccess { healthHistory = it }
                 .onFailure { healthError = it.message ?: "加载失败" }
             healthLoading = false
@@ -132,7 +181,7 @@ fun ClientGovernanceSection() {
             onClick = {
                 if (checkHost()) {
                     showTrash = true
-                    loadTrashPreview(trashDays)
+                    loadTrashPreview(0)
                 }
             }
         )
@@ -179,25 +228,52 @@ fun ClientGovernanceSection() {
             selectedDays = trashDays,
             onDismiss = { showTrash = false },
             onSelectDays = { days ->
+                val prevDays = trashDays
                 trashDays = days
-                loadTrashPreview(days)
+                trashLoading = true
+                trashError = null
+                scope.launch {
+                    val saveRes = callWithSmartHost { host ->
+                        hubClient.updateTrashPolicy(host, hubPort, hubToken, trashAuto, days)
+                    }
+                    if (saveRes.isFailure) {
+                        trashDays = prevDays
+                        trashError = saveRes.exceptionOrNull()?.message ?: "保存保留天数失败"
+                        trashLoading = false
+                    } else {
+                        Toast.makeText(context, "已设置保留 ${days} 天", Toast.LENGTH_SHORT).show()
+                        callWithSmartHost { host -> hubClient.fetchTrashCleanupPreview(host, hubPort, hubToken, days) }
+                            .onSuccess {
+                                trashPreview = it.copy(policyRetentionDays = days)
+                                trashAuto = it.autoCleanupEnabled
+                            }
+                            .onFailure { trashError = it.message ?: "加载失败" }
+                        trashLoading = false
+                    }
+                }
             },
             onToggleAuto = { auto ->
+                val prevAuto = trashAuto
                 trashAuto = auto
+                trashError = null
                 scope.launch {
-                    hubClient.updateTrashPolicy(activeHost, hubPort, hubToken, auto, trashDays)
+                    callWithSmartHost { host -> hubClient.updateTrashPolicy(host, hubPort, hubToken, auto, trashDays) }
                         .onSuccess {
-                            trashPreview = trashPreview?.copy(autoCleanupEnabled = auto)
+                            trashPreview = trashPreview?.copy(autoCleanupEnabled = auto, policyRetentionDays = trashDays)
                             Toast.makeText(context, if (auto) "已开启自动清理" else "已关闭自动清理", Toast.LENGTH_SHORT).show()
                         }
-                        .onFailure { trashError = it.message ?: "更新失败" }
+                        .onFailure {
+                            trashAuto = prevAuto
+                            trashPreview = trashPreview?.copy(autoCleanupEnabled = prevAuto)
+                            trashError = it.message ?: "更新失败"
+                        }
                 }
             },
             onRefreshPreview = { loadTrashPreview(trashDays) },
             onConfirmCleanup = { confirmDays ->
                 scope.launch {
                     trashLoading = true
-                    hubClient.executeTrashCleanup(activeHost, hubPort, hubToken, confirmDays)
+                    callWithSmartHost { host -> hubClient.executeTrashCleanup(host, hubPort, hubToken, confirmDays) }
                         .onFailure {
                             trashError = it.message ?: "清理失败"
                             trashLoading = false

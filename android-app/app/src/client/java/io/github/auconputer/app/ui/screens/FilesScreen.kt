@@ -637,6 +637,9 @@ private fun AccountFilesScreen(
         previewPdf = null
         previewText = null
         previewOffice = null
+        previewHtml = null
+        previewEpub = null
+        previewArchive = null
         dualSplitSession = null
     }
     fun protectedPath(path: String) = !privatePathsLoaded || StudyWorkspaceStore.isPathProtected(path, privatePaths)
@@ -1232,7 +1235,18 @@ private fun AccountFilesScreen(
     val effectiveSelected = remember(selectedNames, visibleNames) { selectedNames.intersect(visibleNames) }
     val allSelected = visibleNames.isNotEmpty() && visibleNames.all { it in selectedNames }
 
-    LaunchedEffect(config) {
+    val connKey = remember(
+        config.lanHost, config.directHost, config.directTlsPort, config.directUseHttps,
+        config.tailscaleHost, config.hubPort, config.hubToken,
+        config.nasPort, config.nasUsername, config.nasPassword
+    ) {
+        listOf(
+            config.lanHost, config.directHost, config.directTlsPort, config.directUseHttps,
+            config.tailscaleHost, config.hubPort, config.hubToken,
+            config.nasPort, config.nasUsername, config.nasPassword
+        ).joinToString("|")
+    }
+    LaunchedEffect(connKey) {
         loadDir("/", false)
         if (activeHost.isNotBlank()) reconcileTrash()
     }

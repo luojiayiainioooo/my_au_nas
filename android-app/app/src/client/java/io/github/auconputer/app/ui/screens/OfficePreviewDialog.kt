@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -99,7 +100,7 @@ fun OfficePreviewDialog(
         }
     }
 
-    var dark by remember { mutableStateOf(false) }
+    var dark by remember { mutableStateOf(!LiquidPalette.IsLightTheme) }
     var reloadNonce by remember(fileUrl, fullPath) { mutableIntStateOf(0) }
     var doc by remember(fileUrl, fullPath) { mutableStateOf<ParsedOfficeDoc?>(null) }
     var sourceFile by remember(fileUrl, fullPath) { mutableStateOf<File?>(null) }
@@ -646,20 +647,29 @@ fun OfficePreviewDialog(
                     }
                 }
 
-                // ---- 底部纯黑工具栏（避开状态栏，单手易触） ----
-                Row(
-                    Modifier
+                // ---- 底部 iOS 26 悬浮液态玻璃胶囊工具栏 ----
+                Box(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black)
+                        .background(if (dark) Color(0xFF07080B) else Color(0xFFF3F5F8))
                         .let { if (embedded) it else it.navigationBarsPadding() }
-                        .height(48.dp)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
+                    val barFg = if (dark) Color.White else Color(0xFF111114)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(if (dark) Color(0xD914161A) else Color(0xEBFFFFFF))
+                            .border(0.75.dp, if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f), CircleShape)
+                            .height(46.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                 if (fmt == "DOCX" && landscape && !isEditing) {
                     TextButton(onClick = { dualPreference = !wordColumns }) {
-                        Text(if (wordColumns) "改为单栏" else "改为双栏", color = Color.White)
+                        Text(if (wordColumns) "改为单栏" else "改为双栏", color = barFg)
                     }
                 }
                 if (!embedded && onOpenSplitView != null && cfg.screenWidthDp >= 840) {
@@ -669,7 +679,7 @@ fun OfficePreviewDialog(
                 }
                 if (canEdit && doc != null) {
                     TextButton(enabled = !saving, onClick = { editing = !editing; resetCanvas() }) {
-                        Text(if (isEditing) "完成" else "编辑", color = Color.White)
+                        Text(if (isEditing) "完成" else "编辑", color = barFg)
                     }
                 }
                     if (canEdit && dirty && onSaveToNas != null) {
@@ -777,7 +787,7 @@ fun OfficePreviewDialog(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         fileName,
-                        color = Color.White,
+                        color = barFg,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -788,30 +798,31 @@ fun OfficePreviewDialog(
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF262A33))
+                                .background(if (dark) Color(0xFF262A33) else Color(0x14111114))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
-                            Text("只读预览", color = Color(0xFFD1D5DB), fontSize = 12.sp, maxLines = 1)
+                            Text("只读预览", color = if (dark) Color(0xFFD1D5DB) else Color(0xFF4B5563), fontSize = 12.sp, maxLines = 1)
                         }
                     }
                     Spacer(Modifier.width(4.dp))
-                    BarIcon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, Color.White) {
+                    BarIcon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, barFg) {
                         dark = !dark
                     }
-                    BarIcon(Icons.Rounded.FitScreen, Color.White) { resetCanvas() }
-                    BarIcon(Icons.Rounded.TextDecrease, Color.White) { fontSp = (fontSp - 1f).coerceAtLeast(10f) }
-                    BarIcon(Icons.Rounded.TextIncrease, Color.White) { fontSp = (fontSp + 1f).coerceAtMost(30f) }
+                    BarIcon(Icons.Rounded.FitScreen, barFg) { resetCanvas() }
+                    BarIcon(Icons.Rounded.TextDecrease, barFg) { fontSp = (fontSp - 1f).coerceAtLeast(10f) }
+                    BarIcon(Icons.Rounded.TextIncrease, barFg) { fontSp = (fontSp + 1f).coerceAtMost(30f) }
                     if (!isLocalFileUrl) {
-                        BarIcon(Icons.Rounded.Refresh, Color.White) {
+                        BarIcon(Icons.Rounded.Refresh, barFg) {
                             if (!saving && !dirty) {
                                 reloadNonce += 1
                             }
                         }
                     }
 
-                    BarIcon(Icons.AutoMirrored.Rounded.OpenInNew, Color.White) { onOpenExternal() }
-                    BarIcon(Icons.Rounded.Download, Color.White) { onDownload() }
-                    BarIcon(Icons.Rounded.Close, Color.White) { closeOffice() }
+                    BarIcon(Icons.AutoMirrored.Rounded.OpenInNew, barFg) { onOpenExternal() }
+                    BarIcon(Icons.Rounded.Download, barFg) { onDownload() }
+                    BarIcon(Icons.Rounded.Close, barFg) { closeOffice() }
+                    }
                 }
             }
         }

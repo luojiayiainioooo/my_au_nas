@@ -63,6 +63,7 @@ chmod 700 "$SVC_DIR/nas-watchdog.sh"
 # 5. 生成高强度随机 Token 与网盘密码
 echo "[5/7] 生成高强度随机 Token 与网盘密码..."
 HUB_TOKEN=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 28)
+HUB_HMAC=$(openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 36)
 NAS_PASS=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 14)
 
 PC_IP=""
@@ -76,6 +77,7 @@ fi
 
 cat > "$SVC_DIR/nas.env" <<EOF
 HUB_API_TOKEN=$HUB_TOKEN
+HUB_HMAC_SECRET=$HUB_HMAC
 PC_LAN_IP=${PC_IP:-192.168.1.10}
 PC_MAC=${PC_MAC}
 PC_SSH_PORT=22

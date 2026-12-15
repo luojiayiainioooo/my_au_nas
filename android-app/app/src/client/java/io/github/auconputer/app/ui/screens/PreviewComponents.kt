@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -148,6 +149,7 @@ import io.github.auconputer.app.data.ArchiveSecurity
 import io.github.auconputer.app.data.CacheFreshness
 import io.github.auconputer.app.data.SharedHttpPool
 import io.github.auconputer.app.data.StudyWorkspaceStore
+import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AppleDockRadius
 import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.appleTween
@@ -686,7 +688,7 @@ fun TextPreviewDialog(
     var isSaving by remember(fullPath, fileUrl) { mutableStateOf(false) }
     var isRefreshing by remember(fullPath, fileUrl) { mutableStateOf(false) }
     var truncated by remember(fullPath, fileUrl) { mutableStateOf(false) }
-    var paperLight by remember { mutableStateOf(true) }
+    var paperLight by remember { mutableStateOf(LiquidPalette.IsLightTheme) }
     var fontSizeSp by remember { mutableFloatStateOf(14f) }
     var canvasScale by remember(fullPath, fileUrl) { mutableFloatStateOf(1f) }
     var panX by remember(fullPath, fileUrl) { mutableFloatStateOf(0f) }
@@ -1072,12 +1074,14 @@ fun TextPreviewDialog(
         }
     }
 
-    val bgColor = if (paperLight) Color(0xFFFFFFFF) else Color(0xFF181A1F)
-    val barColor = if (paperLight) Color(0xFFF3F4F6) else Color(0xFF111318)
-    val textColor = if (paperLight) Color(0xFF111827) else Color(0xFFE5E7EB)
-    val mutedTextColor = if (paperLight) Color(0xFF4B5563) else Color(0xFF9CA3AF)
-    val dividerColor = if (paperLight) Color(0x14111827) else Color(0x1FFFFFFF)
-    val chipBgColor = if (paperLight) Color(0x10111827) else Color(0x18FFFFFF)
+    val bgColor = if (paperLight) Color(0xFFF3F5F8) else Color(0xFF07080B)
+    val surfaceCardColor = if (paperLight) Color(0xFFFFFFFF) else Color(0xFF14161A)
+    val barColor = if (paperLight) Color(0xE8FFFFFF) else Color(0xCC12141A)
+    val textColor = if (paperLight) Color(0xFF111114) else Color(0xFFF5F6F8)
+    val mutedTextColor = if (paperLight) Color(0xFF555962) else Color(0xFF8A8F99)
+    val dividerColor = if (paperLight) Color(0x12000000) else Color(0x18FFFFFF)
+    val chipBgColor = if (paperLight) Color(0x12111114) else Color(0x1EFFFFFF)
+    val inkCapsuleColor = if (paperLight) Color(0xF0111114) else Color(0xF022262E)
     val hasChanges = content != null && editedText != content
     val closeText = rememberEditorClose(hasChanges, isSaving, onDismiss)
 
@@ -1310,14 +1314,19 @@ fun TextPreviewDialog(
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(if (selected) Color(0xFF0A84FF) else Color.Transparent)
+                                    .background(if (selected) inkCapsuleColor else Color.Transparent)
+                                    .border(
+                                        width = if (selected) 0.5.dp else 0.dp,
+                                        color = if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                                        shape = CircleShape
+                                    )
                                     .clickable {
                                         if (renderMarkdownMode != isRich) {
                                             renderMarkdownMode = isRich
                                             if (!isRich) webHolder.clearSearch()
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -1490,30 +1499,70 @@ fun TextPreviewDialog(
                     content == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = LiquidPalette.FireflyTeal)
                     }
-                    isEditing -> Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
+                    isEditing -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        OutlinedTextField(
-                            value = editedText,
-                            onValueChange = { if (!isSaving) editedText = it },
-                            textStyle = TextStyle(
-                                color = textColor,
-                                fontSize = fontSizeSp.sp,
-                                lineHeight = (fontSizeSp * 1.5f).sp,
-                                fontFamily = FontFamily.Monospace
-                            ),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = bgColor,
-                                unfocusedContainerColor = bgColor,
-                                focusedIndicatorColor = LiquidPalette.FireflyTeal,
-                                unfocusedIndicatorColor = Color(0x33888888)
-                            ),
+                        val lineCount = remember(editedText) { if (editedText.isEmpty()) 0 else editedText.count { it == '\n' } + 1 }
+                        Row(
                             modifier = Modifier
                                 .then(if (isWideScreen) Modifier.widthIn(max = 860.dp) else Modifier)
-                                .fillMaxSize()
-                                .padding(8.dp)
-                        )
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = fileName,
+                                color = mutedTextColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "$lineCount 行 · ${editedText.length} 字${if (hasChanges) " · 未保存" else ""}",
+                                color = if (hasChanges) LiquidPalette.EmeraldPositive else mutedTextColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        val editorShape = RoundedCornerShape(AppleCardRadius)
+                        Box(
+                            modifier = Modifier
+                                .then(if (isWideScreen) Modifier.widthIn(max = 860.dp) else Modifier)
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(editorShape)
+                                .background(surfaceCardColor)
+                                .border(0.6.dp, dividerColor, editorShape)
+                        ) {
+                            OutlinedTextField(
+                                value = editedText,
+                                onValueChange = { if (!isSaving) editedText = it },
+                                textStyle = TextStyle(
+                                    color = textColor,
+                                    fontSize = fontSizeSp.sp,
+                                    lineHeight = (fontSizeSp * 1.55f).sp,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                shape = editorShape,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(4.dp)
+                            )
+                        }
                     }
                     isMarkdown && renderMarkdownMode -> Row(modifier = Modifier.fillMaxSize()) {
                         AnimatedVisibility(
@@ -1680,78 +1729,116 @@ fun TextPreviewDialog(
                 }
             }
 
-            // 底部纯黑紧凑工具栏
-            Row(
+            // 底部 iOS 26 悬浮液态玻璃胶囊操作栏（去死黑条，保留圆形玻璃按钮簇 + 墨色烟熏编辑胶囊 + 翡翠绿保存胶囊）
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black)
+                    .background(bgColor)
                     .let { if (embedded) it else it.navigationBarsPadding() }
-                    .height(46.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Text(
-                    text = fileName,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 4.dp, end = 4.dp)
-                )
-                @Composable
-                fun CompactIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, tint: Color = Color.White, onClick: () -> Unit) {
-                    Box(Modifier.size(30.dp, 36.dp).clickable(onClick = onClick), Alignment.Center) {
-                        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(19.dp))
-                    }
-                }
-                if (!isMarkdown && !isEditing && content != null) {
-                    CompactIcon(
-                        icon = Icons.Rounded.Search,
-                        desc = "搜词",
-                        tint = if (showDocSearch) LiquidPalette.FireflyTeal else Color.White
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(barColor)
+                        .border(0.75.dp, dividerColor, CircleShape)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = fileName,
+                        color = textColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(min = 64.dp, max = 140.dp).padding(start = 6.dp, end = 4.dp)
+                    )
+                    @Composable
+                    fun GlassToolCircle(
+                        icon: androidx.compose.ui.graphics.vector.ImageVector,
+                        desc: String,
+                        tint: Color = textColor,
+                        onClick: () -> Unit
                     ) {
-                        if (showDocSearch) closeDocSearch() else showDocSearch = true
-                    }
-                }
-                CompactIcon(if (paperLight) Icons.Rounded.DarkMode else Icons.Rounded.LightMode, "切换纸白/深灰") { paperLight = !paperLight }
-                CompactIcon(Icons.Rounded.FitScreen, "重置缩放") {
-                    if (isMarkdown && renderMarkdownMode && !isEditing) {
-                        resetZoomSignal++
-                    } else {
-                        canvasScale = 1f; panX = 0f; panY = 0f
-                    }
-                }
-                CompactIcon(Icons.Rounded.TextDecrease, "缩小字体") { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(10f) }
-                CompactIcon(Icons.Rounded.TextIncrease, "放大字体") { fontSizeSp = (fontSizeSp + 2f).coerceAtMost(32f) }
-                if (onSaveToNas != null && content != null && !truncated) {
-                Box(Modifier.height(40.dp).clickable(enabled = !isSaving) {
-                        if (!isEditing) {
-                            closeDocSearch()
-                            renderMarkdownMode = false
-                            isEditing = true
-                        } else {
-                            isEditing = false
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(chipBgColor)
+                                .border(0.5.dp, dividerColor, CircleShape)
+                                .clickable(onClick = onClick),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(17.dp))
                         }
-                }.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    Text(if (isEditing) "完成" else "编辑", color = Color.White, fontSize = 14.sp)
-                }
-                    if (hasChanges) {
-                        if (isSaving) {
-                            Box(Modifier.size(30.dp, 36.dp), Alignment.Center) {
-                                CircularProgressIndicator(color = LiquidPalette.FireflyTeal, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    }
+                    if (!isMarkdown && !isEditing && content != null) {
+                        GlassToolCircle(
+                            icon = Icons.Rounded.Search,
+                            desc = "搜词",
+                            tint = if (showDocSearch) LiquidPalette.EmeraldPositive else textColor
+                        ) {
+                            if (showDocSearch) closeDocSearch() else showDocSearch = true
+                        }
+                    }
+                    GlassToolCircle(if (paperLight) Icons.Rounded.DarkMode else Icons.Rounded.LightMode, "切换深浅纸面") { paperLight = !paperLight }
+                    GlassToolCircle(Icons.Rounded.FitScreen, "重置缩放") {
+                        if (isMarkdown && renderMarkdownMode && !isEditing) {
+                            resetZoomSignal++
+                        } else {
+                            canvasScale = 1f; panX = 0f; panY = 0f
+                        }
+                    }
+                    GlassToolCircle(Icons.Rounded.TextDecrease, "缩小字体") { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(10f) }
+                    GlassToolCircle(Icons.Rounded.TextIncrease, "放大字体") { fontSizeSp = (fontSizeSp + 2f).coerceAtMost(32f) }
+                    if (onSaveToNas != null && content != null && !truncated) {
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(CircleShape)
+                                .background(inkCapsuleColor)
+                                .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .clickable(enabled = !isSaving) {
+                                    if (!isEditing) {
+                                        closeDocSearch()
+                                        renderMarkdownMode = false
+                                        isEditing = true
+                                    } else {
+                                        isEditing = false
+                                    }
+                                }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (isEditing) "完成" else "编辑", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (hasChanges) {
+                            if (isSaving) {
+                                Box(Modifier.size(34.dp), Alignment.Center) {
+                                    CircularProgressIndicator(color = LiquidPalette.EmeraldPositive, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .background(LiquidPalette.EmeraldPositive)
+                                        .clickable { scope.launch { saveCurrentEditToNas() } }
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("保存", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
-                        } else {
-                        Box(Modifier.height(40.dp).clickable {
-                            scope.launch { saveCurrentEditToNas() }
-                        }.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                            Text("保存", color = LiquidPalette.FireflyTeal, fontSize = 14.sp)
-                        }
                         }
                     }
-                }
-                if (!embedded || isEditing) {
-                    CompactIcon(Icons.Rounded.Close, "关闭") { closeText() }
+                    if (!embedded || isEditing) {
+                        GlassToolCircle(Icons.Rounded.Close, "关闭") { closeText() }
+                    }
                 }
             }
         }

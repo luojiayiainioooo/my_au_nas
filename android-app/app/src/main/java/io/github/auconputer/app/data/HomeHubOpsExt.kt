@@ -16,6 +16,7 @@ data class TrashCleanupPreviewResult(
     val eligibleBytes: Long,
     val skippedCount: Int,
     val items: List<TrashCleanupCandidate>,
+    val policyRetentionDays: Int = retentionDays,
 )
 
 data class VersionUsageFileItem(
@@ -156,16 +157,20 @@ suspend fun HomeHubClient.fetchTrashCleanupPreview(
             path = "/api/nas/trash/meta",
             token = token,
         )
+        val policyObj = meta.optJSONObject("policy")
+        val autoCleanupEnabled = policyObj?.optBoolean("auto_cleanup_enabled", false) ?: false
+        val policyRetentionDays = policyObj?.optInt("retention_days", if (retentionDays > 0) retentionDays else 30)
+            ?.takeIf { it > 0 } ?: if (retentionDays > 0) retentionDays else 30
+        val effectiveDays = if (retentionDays > 0) retentionDays else policyRetentionDays
+
         val preview = requestJson(
             http = HomeHubClient.opsHttp,
             host = host,
             port = port,
-            path = "/api/nas/trash/cleanup_preview?retention_days=$retentionDays",
+            path = "/api/nas/trash/cleanup_preview?retention_days=$effectiveDays",
             token = token,
         )
 
-        val autoCleanupEnabled =
-            meta.optJSONObject("policy")?.optBoolean("auto_cleanup_enabled", false) ?: false
         val totalRecords = meta.countOf("records")
         val eligibleCount = preview.optInt("eligible_count", 0)
         val eligibleBytes = preview.optLong("eligible_bytes", 0L)
@@ -182,12 +187,13 @@ suspend fun HomeHubClient.fetchTrashCleanupPreview(
 
         Result.success(
             TrashCleanupPreviewResult(
-                retentionDays = preview.optInt("retention_days", retentionDays),
+                retentionDays = preview.optInt("retention_days", effectiveDays),
                 autoCleanupEnabled = autoCleanupEnabled,
                 eligibleCount = eligibleCount,
                 eligibleBytes = eligibleBytes,
                 skippedCount = skippedCount,
                 items = items,
+                policyRetentionDays = policyRetentionDays,
             )
         )
     } catch (t: Throwable) {
@@ -209,7 +215,7 @@ suspend fun HomeHubClient.updateTrashPolicy(
             path = "/api/nas/trash/policy",
             token = token,
             postBody = JSONObject()
-                .put("auto_cleanup_enabled", autoCleanupEnabled)
+                .put("enabled", autoCleanupEnabled)
                 .put("retention_days", retentionDays),
         )
         Result.success(true)

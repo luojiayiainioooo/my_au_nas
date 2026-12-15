@@ -1,6 +1,31 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v4.1.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v4.1.1` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v4.1.1] - 2026-12-15 — iOS 26 液态玻璃客户端升级 · 回收站策略修复 · 防 429 误封全链路加固
+
+### 中文更新与修复说明
+- **🎨 客户端 iOS 26 液态玻璃（Liquid Glass）视觉升级**：
+  - 新增并默认启用 **iOS 26 曜石黑**（可在设置一键切换 **iOS 26 空气白**），落地双层分离材质（0.94 不透明高可读实体卡片 + 顶部 0.5dp 高光描边 + 悬浮液态玻璃控栏）、严格同心圆角（26dp / 14dp / 12dp）与 44dp 圆形玻璃按钮；
+  - 退休廉价大蓝块主按钮，升级为墨色烟熏玻璃胶囊与翡翠绿正向状态强调；
+  - 同步将 Markdown/纯文本与 Office 编辑器升级为 iOS 26 风格，并修复 Office 浅色模式底栏“白字白底”与文本编辑器窄屏底栏按钮拥挤截断问题。
+- **🛠️ 网盘治理与回收站清理修复**：
+  - 修复客户端治理页硬编码 `lanHost` 导致 5G 直连/切换线路失败的问题，改为统一走 `SmartEndpointResolver` 多线路容错；
+  - 修复 `/api/nas/trash/policy` 客户端发送 `auto_cleanup_enabled` 而服务端要求 `enabled` 导致 422 无法保存的问题（服务端同步增加 `serde(alias)` 双兼容）；
+  - 修复切换 7/30/90 天保留天数未持久化、首次打开未回显服务端策略、以及断网/失败未回滚的问题。
+- **🛡️ 防 HTTP 429 误封与全链路稳定性加固（P0 + P1）**：
+  - **客户端熔断与同步**：`ServerConfigStore` 读取配置时立即同步 `hubToken` 与全部信任主机至 `SharedHttpPool`；首页轮询（`DashboardScreen`）、后台 AI 推送（`AiPushService`）、离线下载弹窗（`OfflineDownloadDialog`）与治理页遇 `401 / 403 / 404 / 429` 立即停止重试，避免 Token 失效时短时间触发防爆破拉黑；
+  - **空响应体防护**：`HomeHubClient` 与 `OpenListClient` 在解析 JSON 前优先拦截 `401 / 429` 与空响应体，消除 `JSONException` 掩盖真实错误；
+  - **文件页状态保护**：`FilesScreen` 改为仅监听连接相关字段变化（修改电脑名等无关设置不再踢回根目录），`closeReaders()` 补全清理 HTML / EPUB / 压缩包预览态；
+  - **Rust 服务端加固（`hub-rs`）**：修复 `get_ai_events` 与 `get_stream` 客户端断连后未释放 SSE 信号量（`ai_sse_sem` / `sse_sem`）导致 8 次断连后永久 429 的泄漏；LAN 防爆破中间件排除 `/api/ping` 防止绕过；`SecurityGuard` 豁免回环地址并在鉴权成功后重置 `ban_counts`；
+  - **无 Root 部署脚本修复**：`server/install-noroot.sh` 补全自动生成 36 位独立 `HUB_HMAC_SECRET`，并更新 `server/termux/nas.env.example` 说明。
+
+### English Summary
+- **iOS 26 Liquid Glass UI**: Added obsidian dark (default) and air light presets with dual-layer plinth cards, concentric radii, ink-glass primary capsules, and upgraded Markdown/Text & Office editors (fixing light-mode bottom-bar contrast and narrow-screen button overflow).
+- **Storage Governance & Trash Policy Fixes**: Switched client governance calls to `SmartEndpointResolver` failover; fixed `/api/nas/trash/policy` JSON field mismatch (`enabled` + serde alias), retention-day persistence/hydration, and failure rollback.
+- **HTTP 429 Prevention & Server Hardening**: Synced `hubToken`/trusted hosts to `SharedHttpPool` on config load; added 401/429 circuit-breakers in `AiPushService`, `DashboardScreen`, and `OfflineDownloadDialog`; guarded empty-body 429 JSON parsing; fixed `FilesScreen` unnecessary root resets; fixed Rust `get_ai_events`/`get_stream` SSE semaphore leaks on disconnect, `/api/ping` rate-limit bypass, loopback exemption & `ban_counts` reset, and `HUB_HMAC_SECRET` generation in `install-noroot.sh`.
 
 ---
 

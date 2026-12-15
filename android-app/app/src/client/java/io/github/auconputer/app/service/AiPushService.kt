@@ -335,6 +335,14 @@ class AiPushService : Service() {
             )
 
             if (!isActive) break
+            val errMsg = res.exceptionOrNull()?.message.orEmpty()
+            val isAuthOrBan = errMsg.contains("401") || errMsg.contains("403") ||
+                errMsg.contains("404") || errMsg.contains("429") ||
+                errMsg.contains("鉴权") || errMsg.contains("防爆破") || errMsg.contains("令牌")
+            if (isAuthOrBan) {
+                updateKeepaliveText("Antigravity 通知通道已暂停（请核对 Token/HMAC）")
+                return
+            }
             updateKeepaliveText("Antigravity 通知通道重连中...")
             delay(backoffMs)
             backoffMs = if (res.isSuccess) 1_500L else (backoffMs * 2L).coerceAtMost(15_000L)

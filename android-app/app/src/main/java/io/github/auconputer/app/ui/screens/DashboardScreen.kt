@@ -86,6 +86,7 @@ import io.github.auconputer.app.ui.glass.AppleButtonRadius
 import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AppleInputRadius
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
+import io.github.auconputer.app.ui.glass.IosGlassCircleButton
 import io.github.auconputer.app.ui.glass.IosHairlineDivider
 import io.github.auconputer.app.ui.glass.LiquidGlassButton
 import io.github.auconputer.app.ui.glass.LiquidGlassCard
@@ -163,10 +164,10 @@ fun DashboardScreen(
         )
     }
 
-    suspend fun refreshOnce() {
+    suspend fun refreshOnce(): Boolean {
         if (!config.isConfigured) {
             errorMsg = "尚未配置服务器地址，请前往「设置」填写"
-            return
+            return false
         }
         if (errorMsg?.startsWith("尚未配置") == true) {
             errorMsg = null
@@ -177,14 +178,23 @@ fun DashboardScreen(
         if (ep.host.isBlank()) {
             errorMsg = "未配置可用地址"
             loading = false
-            return
+            return false
         }
         val res = hubClient.fetchStatus(ep.host, config.hubPort, config.hubToken)
+        var authBlocked = false
         res.onSuccess {
             status = it
             errorMsg = null
         }.onFailure {
-            errorMsg = it.message ?: "连接终端超时"
+            val msg = it.message ?: "连接终端超时"
+            errorMsg = msg
+            if (msg.contains("401") || msg.contains("429") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
+                authBlocked = true
+            }
+        }
+        if (authBlocked) {
+            loading = false
+            return false
         }
         hubClient.fetchSuiteStatus(ep.host, config.hubPort, config.hubToken).onSuccess {
             suiteStatus = it
@@ -193,6 +203,7 @@ fun DashboardScreen(
             bleState = it
         }
         loading = false
+        return true
     }
 
     fun sendRemoteLight(
@@ -226,7 +237,8 @@ fun DashboardScreen(
 
     LaunchedEffect(config) {
         while (true) {
-            refreshOnce()
+            val keepPolling = refreshOnce()
+            if (!keepPolling) break
             delay(5000)
         }
     }
@@ -357,13 +369,12 @@ fun DashboardScreen(
                     }
                 }
             }
-            IconButton(onClick = { scope.launch { refreshOnce() } }) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "刷新",
-                    tint = if (loading) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary
-                )
-            }
+            IosGlassCircleButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = "刷新",
+                tint = if (loading) LiquidPalette.EmeraldPositive else LiquidPalette.TextPrimary,
+                onClick = { scope.launch { refreshOnce() } }
+            )
         }
 
         if (!config.isConfigured) {

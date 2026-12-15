@@ -522,8 +522,8 @@ async fn get_stream(
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(32);
     std::thread::spawn(move || {
         let _permit = sse_permit;
-        let send = |line: String| {
-            let _ = tx.blocking_send(Ok(Event::default().data(line)));
+        let send = |line: String| -> bool {
+            tx.blocking_send(Ok(Event::default().data(line))).is_ok()
         };
         let env = load_env();
         let ip = env
@@ -552,34 +552,45 @@ async fn get_stream(
                 send("DONE".to_string());
                 return;
             }
-            send("STAGE:WOL_SENT|0|3_packets".to_string());
+            if !send("STAGE:WOL_SENT|0|3_packets".to_string()) {
+                return;
+            }
             let mut ping_seen = false;
             let mut resent = false;
             loop {
+                if tx.is_closed() {
+                    return;
+                }
                 let elapsed = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
                 if elapsed > 65.0 {
-                    send(format!("STAGE:TIMEOUT|{elapsed}|no_response"));
+                    let _ = send(format!("STAGE:TIMEOUT|{elapsed}|no_response"));
                     break;
                 }
                 let (s_ok, s_ms) = check_ssh_banner(&ip, port, 1200);
                 if s_ok {
                     let ms = s_ms.unwrap_or(0.0);
-                    send(format!("STAGE:SSH_READY|{elapsed}|{ms}"));
+                    if !send(format!("STAGE:SSH_READY|{elapsed}|{ms}")) {
+                        return;
+                    }
                     if uu_buf > 0 {
                         std::thread::sleep(Duration::from_secs(uu_buf));
                     }
                     let total_sec = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-                    send(format!("STAGE:UU_READY|{total_sec}|{ms}"));
+                    let _ = send(format!("STAGE:UU_READY|{total_sec}|{ms}"));
                     break;
                 }
                 let (p_ok, p_ms) = ping_pc(&ip, 1);
                 if p_ok && !ping_seen {
                     ping_seen = true;
-                    send(format!("STAGE:PING_UP|{elapsed}|{}", p_ms.unwrap_or(0.0)));
+                    if !send(format!("STAGE:PING_UP|{elapsed}|{}", p_ms.unwrap_or(0.0))) {
+                        return;
+                    }
                 } else if !p_ok && !resent && elapsed >= 20.0 {
                     resent = true;
                     let _ = send_wol_burst(&env, 2);
-                    send(format!("STAGE:WOL_RETRY|{elapsed}|2_packets"));
+                    if !send(format!("STAGE:WOL_RETRY|{elapsed}|2_packets")) {
+                        return;
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -643,6 +654,9 @@ async fn get_stream(
                 .ok();
             let mut down_streak = 0u32;
             loop {
+                if tx.is_closed() {
+                    break;
+                }
                 let elapsed = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
                 if elapsed > 30.0 {
                     if let Some(ref mut c) = ssh_child {
@@ -1271,7 +1285,14 @@ async fn get_ai_events(State(st): State<AppState>, headers: HeaderMap) -> Respon
             }
         }
         let mut bstream = BroadcastStream::new(rx);
-        while let Some(item) = bstream.next().await {
+        loop {
+            let item = tokio::select! {
+                _ = tx.closed() => break,
+                next_item = bstream.next() => match next_item {
+                    Some(v) => v,
+                    None => break,
+                }
+            };
             let ev = match item {
                 Ok(frame) => {
                     let ev_name = match &frame {
@@ -1773,10 +1794,11 @@ async fn lan_bruteforce_guard_middleware(
     if state.security.is_ip_banned(ip) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
+    let req_path = req.uri().path().to_string();
     let resp = next.run(req).await;
     if resp.status() == StatusCode::UNAUTHORIZED {
         state.security.record_auth_failure(ip, "lan_unauthorized");
-    } else if resp.status().is_success() {
+    } else if resp.status().is_success() && req_path != "/api/ping" {
         state.security.record_auth_success(ip);
     }
     resp
@@ -2091,6 +2113,7 @@ struct TrashMetaRemoveReq {
 
 #[derive(Deserialize)]
 struct TrashPolicyReq {
+    #[serde(alias = "auto_cleanup_enabled")]
     enabled: bool,
     retention_days: u32,
 }

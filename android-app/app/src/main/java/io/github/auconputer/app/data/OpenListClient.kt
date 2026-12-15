@@ -143,7 +143,10 @@ class OpenListClient {
             val body = JSONObject().put("username", user).put("password", pass).toString().toRequestBody(JSON_TYPE)
             val req = Request.Builder().url("${baseUrl(host, port)}/api/auth/login").post(body).build()
             sharedHttp.newCall(req).execute().use { resp ->
-                val j = JSONObject(resp.body?.string() ?: error("OpenList 登录无响应"))
+                if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429）")
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) error(if (!resp.isSuccessful) "网盘登录失败: HTTP ${resp.code}" else "OpenList 登录无响应")
+                val j = runCatching { JSONObject(raw) }.getOrElse { error("网盘登录响应异常 (HTTP ${resp.code})") }
                 if (j.optInt("code") != 200) error("网盘登录失败: ${j.optString("message", "请检查账号密码")}")
                 val tok = j.getJSONObject("data").getString("token")
                 tokenCache[key] = tok
@@ -170,9 +173,12 @@ class OpenListClient {
                 .post(rawBody.toRequestBody(JSON_TYPE))
                 .build()
             sharedHttp.newCall(req).execute().use { resp ->
-                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429）")
+                val raw = resp.body?.string().orEmpty()
+                val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse { JSONObject() }
                 val code = j.optInt("code")
-                if (code == 401 && attempt == 0) return@use
+                if ((resp.code == 401 || code == 401) && attempt == 0) return@use
+                if (!resp.isSuccessful && code == 0) error("$defaultErr (HTTP ${resp.code})")
                 if (code != 200) error(j.optString("message", defaultErr))
                 return@withContext j
             }
@@ -361,7 +367,10 @@ class OpenListClient {
                 .build()
 
             sharedHttp.newCall(req).execute().use { resp ->
-                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429）")
+                val raw = resp.body?.string().orEmpty()
+                val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                if (!resp.isSuccessful && j.optInt("code") == 0) error("上传失败 (HTTP ${resp.code})")
                 if (j.optInt("code") != 200) error(j.optString("message", "上传失败"))
                 invalidateDir(host, port, user, remoteDir)
                 onProgress(1f)
@@ -405,7 +414,10 @@ class OpenListClient {
                 .put(body)
                 .build()
             sharedHttp.newCall(req).execute().use { resp ->
-                val j = JSONObject(resp.body?.string() ?: "{}")
+                if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429）")
+                val raw = resp.body?.string().orEmpty()
+                val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                if (!resp.isSuccessful && j.optInt("code") == 0) error("创建文件失败 (HTTP ${resp.code})")
                 if (j.optInt("code") != 200) error(j.optString("message", "创建文件失败"))
                 invalidateDir(host, port, user, cleanDir)
             }

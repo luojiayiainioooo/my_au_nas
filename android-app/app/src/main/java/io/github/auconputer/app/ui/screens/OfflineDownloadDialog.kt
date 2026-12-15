@@ -74,12 +74,13 @@ fun OfflineDownloadDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
 
-    suspend fun refreshTasks() {
+    suspend fun refreshTasks(): Boolean {
         val ep = SmartEndpointResolver.resolve(config)
         if (ep.host.isBlank()) {
             errorMsg = "无法连接服务器"
-            return
+            return false
         }
+        var shouldContinue = true
         hubClient.listOfflineTasks(ep.host, config.hubPort, config.hubToken)
             .onSuccess {
                 aria2Ready = it.aria2Available
@@ -87,12 +88,20 @@ fun OfflineDownloadDialog(
                 tasks = it.tasks
                 errorMsg = null
             }
-            .onFailure { errorMsg = it.message ?: "获取任务列表失败" }
+            .onFailure {
+                val msg = it.message ?: "获取任务列表失败"
+                errorMsg = msg
+                if (msg.contains("401") || msg.contains("429") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
+                    shouldContinue = false
+                }
+            }
+        return shouldContinue
     }
 
     LaunchedEffect(config) {
         while (true) {
-            refreshTasks()
+            val ok = refreshTasks()
+            if (!ok) break
             delay(2000L)
         }
     }
