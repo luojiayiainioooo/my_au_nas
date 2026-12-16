@@ -599,30 +599,31 @@ fun LiquidGlassCard(
     val isLight = LiquidPalette.IsLightTheme
     val shape = RoundedCornerShape(cornerRadius)
     val surfaceColor = if (baseAlpha != null) {
-        LiquidPalette.PlinthSurface.copy(alpha = baseAlpha.coerceIn(0.84f, 0.98f))
+        LiquidPalette.PlinthSurface.copy(alpha = baseAlpha.coerceIn(0.14f, 0.85f))
     } else {
         LiquidPalette.PlinthSurface
     }
+    val sheenBrush = Brush.verticalGradient(
+        listOf(
+            LiquidPalette.GlassSheenTop,
+            LiquidPalette.GlassSheenMid,
+            LiquidPalette.GlassSheenBottom
+        )
+    )
     val topEdgeBrush = Brush.verticalGradient(
         listOf(
             LiquidPalette.PlinthTopHighlight,
             LiquidPalette.CardBorder,
-            LiquidPalette.CardBorder.copy(alpha = if (isLight) 0.04f else 0.05f)
+            LiquidPalette.CardBorder.copy(alpha = if (isLight) 0.20f else 0.10f)
         )
     )
     Box(
         modifier = modifier
-            .shadow(
-                elevation = if (isLight) 6.dp else 12.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (isLight) 0.05f else 0.28f),
-                spotColor = Color.Black.copy(alpha = if (isLight) 0.07f else 0.34f),
-                clip = false
-            )
             .clip(shape)
             .background(surfaceColor)
-            .then(if (tintColor != Color.Transparent) Modifier.background(tintColor.copy(alpha = tintColor.alpha.coerceAtMost(0.14f))) else Modifier)
-            .border(0.5.dp, topEdgeBrush, shape)
+            .background(sheenBrush)
+            .then(if (tintColor != Color.Transparent) Modifier.background(tintColor.copy(alpha = tintColor.alpha.coerceAtMost(0.18f))) else Modifier)
+            .border(0.85.dp, topEdgeBrush, shape)
     ) {
         Column(
             modifier = Modifier
@@ -650,18 +651,19 @@ fun LiquidGlassButton(
     @Suppress("UNUSED_VARIABLE")
     val unusedAccentEnd = accentEnd
     val isLight = LiquidPalette.IsLightTheme
-    // 拦截旧式高饱和大蓝块，统一转为 iOS 26 墨色烟熏玻璃主胶囊
-    val isLegacyBlue = accentStart == LiquidPalette.AppleBlue ||
+    // 拦截旧式高饱和大蓝/大绿块，统一转为通透烟熏玻璃胶囊 + 精致状态图标着色
+    val isLegacyAccentBlock = accentStart == LiquidPalette.AppleBlue ||
+        accentStart == LiquidPalette.FireflyTeal ||
         accentStart == Color(0xFF0A84FF) ||
         accentStart == Color(0xFF007AFF) ||
         accentStart == Color(0xFF38BDF8)
-    val effectiveFill = if (isLegacyBlue) LiquidPalette.InkGlassFill else accentStart
+    val effectiveFill = if (isLegacyAccentBlock) LiquidPalette.InkGlassFill else accentStart
     val bgColor = if (enabled) {
         effectiveFill
     } else {
         if (isLight) Color(0xFFE5E7EC) else Color(0xFF1F2229)
     }
-    val isInkCapsule = effectiveFill == LiquidPalette.InkGlassFill || isLegacyBlue
+    val isInkCapsule = effectiveFill == LiquidPalette.InkGlassFill || isLegacyAccentBlock
     val fgColor = when {
         !enabled -> LiquidPalette.TextMuted
         isInkCapsule -> Color.White
@@ -669,9 +671,18 @@ fun LiquidGlassButton(
         bgColor.luminance() > 0.65f -> Color(0xFF111114)
         else -> Color.White
     }
-    val rimBrush = if (enabled && isInkCapsule) {
+    val iconTint = when {
+        !enabled -> LiquidPalette.TextMuted
+        isLegacyAccentBlock && accentStart == LiquidPalette.FireflyTeal -> LiquidPalette.SystemGreen
+        else -> fgColor
+    }
+    val rimBrush = if (enabled && isLegacyAccentBlock && accentStart == LiquidPalette.FireflyTeal) {
         Brush.verticalGradient(
-            listOf(LiquidPalette.InkGlassBorder, Color.White.copy(alpha = 0.06f))
+            listOf(LiquidPalette.SystemGreen.copy(alpha = 0.55f), Color.White.copy(alpha = 0.12f))
+        )
+    } else if (enabled && isInkCapsule) {
+        Brush.verticalGradient(
+            listOf(LiquidPalette.InkGlassBorder, Color.White.copy(alpha = 0.08f))
         )
     } else {
         Brush.verticalGradient(listOf(LiquidPalette.CardBorder, Color.Transparent))
@@ -681,7 +692,7 @@ fun LiquidGlassButton(
         modifier = modifier
             .clip(shape)
             .background(bgColor)
-            .border(0.75.dp, rimBrush, shape)
+            .border(0.85.dp, rimBrush, shape)
             .iosPressScale(pressedScale = 0.97f, enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
@@ -694,7 +705,7 @@ fun LiquidGlassButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = fgColor,
+                    tint = iconTint,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -859,7 +870,7 @@ fun LiquidGlassDock(
             .liquidGlassSurface(
                 shape = dockShape,
                 isLight = isLight,
-                baseAlpha = if (isLight) 0.52f else 0.38f,
+                baseAlpha = if (isLight) 0.78f else 0.68f,
                 borderWidth = 0.85.dp,
                 rimAlphaScale = 1.0f,
                 lightX = normalizedLightX,
@@ -1051,26 +1062,27 @@ fun IosGroupedSection(
             )
         }
         val isLight = LiquidPalette.IsLightTheme
+        val sheenBrush = Brush.verticalGradient(
+            listOf(
+                LiquidPalette.GlassSheenTop,
+                LiquidPalette.GlassSheenMid,
+                LiquidPalette.GlassSheenBottom
+            )
+        )
         val topEdgeBrush = Brush.verticalGradient(
             listOf(
                 LiquidPalette.PlinthTopHighlight,
                 LiquidPalette.CardBorder,
-                LiquidPalette.CardBorder.copy(alpha = if (isLight) 0.04f else 0.05f)
+                LiquidPalette.CardBorder.copy(alpha = if (isLight) 0.20f else 0.10f)
             )
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(
-                    elevation = if (isLight) 4.dp else 10.dp,
-                    shape = cardShape,
-                    ambientColor = Color.Black.copy(alpha = if (isLight) 0.04f else 0.24f),
-                    spotColor = Color.Black.copy(alpha = if (isLight) 0.06f else 0.30f),
-                    clip = false
-                )
                 .clip(cardShape)
                 .background(LiquidPalette.PlinthSurface)
-                .border(0.5.dp, topEdgeBrush, cardShape),
+                .background(sheenBrush)
+                .border(0.85.dp, topEdgeBrush, cardShape),
             content = content
         )
         if (!footer.isNullOrBlank()) {

@@ -1,6 +1,28 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v4.1.1` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v5.0.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v5.0.0] - 2026-12-16 — 200MB 大 PDF 户外 5G 秒开 · 三端瘦身提速 · 透明液态玻璃视觉升级
+
+### 中文更新与修复说明
+- **⚡ 200MB 级大 PDF 户外 5G 云端按页秒开与流畅滑屏**：
+  - **Rust 服务端（`hub-rs`）**：新增 `GET /api/nas/pdf/meta` 与 `GET /api/nas/pdf/page`（基于 `poppler` 按页渲染 900p/1080p/1600p 分级 JPEG + 内存/150MB 磁盘 LRU 缓存 + 后台 3 页预热与总页数边界截断 + 恢复 `thumb_sem=4` / `max_blocking_threads=8` 并发吞吐），严格继承 Token + 隐私目录 + 公网 TLS 1.3 HMAC 安全门禁；
+  - **Android 客户端（`PdfPreviewDialog`）**：对 ≥4 MB 远端 PDF 自动启用 `CloudPdfSource` 云端按页流式加载（不支持时无缝回退本地下载），内置入场 4 路并发 6 页预加载缓冲、视口跟随 3 路 8 页预取、滚动即取消（`suspendCancellableCoroutine` + `call.cancel()`）防请求堆积、80 MB 内存 + 80 MB 本地磁盘分页缓存与双指缩放 1600p 高清切换。
+- **🚀 户外 5G HTTP/1.1 大文件提速与连接稳定性修复**：
+  - 修复跨运营商 5G 下 HTTP/2 单流窗口限速瓶颈：`SharedHttpPool` 新增 `forceHttp1` 模式并在大文件传输（`TransferService`）、Office/PDF 读取（`OfficeDocumentCodec` / `PdfPreviewDialog`）中启用 HTTP/1.1 并发传输，实测户外 5G 吞吐提升 10 倍以上；
+  - 设置页保存立即刷新 `SmartEndpointResolver` 缓存，「测试连接」强制重探线路。
+- **🪶 三端架构瘦身与隔离**：
+  - 按 `client` / `hub` 风味拆分网盘与后台服务模块，精简冗余依赖与混淆配置，客户端 Release APK 压至 **9.15 MB**。
+- **🎨 透明液态玻璃卡片与 `/de-slop` 视觉打磨**：
+  - 卡片全面升级为 36%–42% 透明液态玻璃材质以透出自定义背景壁纸，并固化至 `DESIGN.md`；
+  - 提升亮背景文字对比度、加深底部悬浮 Dock（68%/78%）消除叠字、将高饱和绿块主按钮升级为半透明墨色烟熏玻璃胶囊、精简仪表盘 BLE 状态文案与网盘目录冗余 `"文件夹"` 副标题。
+
+### English Summary
+- **Instant-Open 200MB+ PDF over Outdoor 5G**: Added server-side on-demand PDF page streaming (`/api/nas/pdf/meta`, `/api/nas/pdf/page` via `poppler` with tiered JPEG quality, memory+disk LRU cache, and bounds-safe background prefetch) and client-side `CloudPdfSource` (6-page concurrent preload, 3-way 8-page viewport prefetch, scroll-cancellable OkHttp calls, 80 MB RAM + 80 MB disk page cache).
+- **Outdoor 5G Throughput & Endpoint Fixes**: Forced `HTTP/1.1` for bulk transfers and cloud PDF streams to bypass cross-ISP HTTP/2 single-stream throttling (>10x faster); invalidated `SmartEndpointResolver` on settings save.
+- **Slimming & Liquid Glass UI Polish**: Split client/hub flavor sources (9.15 MB client release APK), switched cards to translucent liquid glass over custom wallpapers, and completed `/de-slop` contrast, Dock anti-overlap, and ink-glass capsule refinements.
 
 ---
 

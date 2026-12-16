@@ -76,12 +76,8 @@ ensure_openlist() {
 
 ensure_home_hub() {
     RUST_HUB="$NAS_DIR/grammer-hub-server"
-    if [ -x "$RUST_HUB" ]; then
-        if ! pgrep -f "grammer-hub-server" >/dev/null 2>&1; then
-            nohup "$RUST_HUB" >> "$LOG_DIR/home-hub.log" 2>&1 &
-        fi
-    elif [ -f "$NAS_DIR/home-hub.py" ] && ! pgrep -f "home-hub.py" >/dev/null 2>&1; then
-        nohup "$BIN_DIR/python" "$NAS_DIR/home-hub.py" >> "$LOG_DIR/home-hub.log" 2>&1 &
+    if [ -x "$RUST_HUB" ] && ! pgrep -f "grammer-hub-server" >/dev/null 2>&1; then
+        nohup "$RUST_HUB" >> "$LOG_DIR/home-hub.log" 2>&1 &
     fi
 }
 
@@ -107,7 +103,6 @@ while true; do
     trim_log "$LOG_DIR/openlist.log"
     trim_log "$LOG_DIR/home-hub.log"
     trim_log "$LOG_DIR/adguard.log"
-    trim_log "$LOG_DIR/navidrome.log"
     trim_log "$LOG_DIR/memos.log"
     trim_log "$LOG_DIR/syncthing.log"
     trim_log "$LOG_DIR/mosquitto.log"

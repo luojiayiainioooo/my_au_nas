@@ -258,7 +258,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     GlassInput("TLS 证书指纹", directTlsPin, { directTlsPin = it }, "64 位 SHA-256 十六进制", isSecret = !showSecrets)
-                    GlassInput("HMAC 密钥", hmacSecret, { hmacSecret = it }, "留空复用控制令牌", isSecret = !showSecrets)
+                    GlassInput("HMAC 密钥", hmacSecret, { hmacSecret = it }, "服务端 HUB_HMAC_SECRET", isSecret = !showSecrets)
                 }
             }
         }
@@ -368,6 +368,7 @@ fun SettingsScreen(
                 onClick = {
                     scope.launch {
                         onSave(buildEdited())
+                        SmartEndpointResolver.invalidate()
                         Toast.makeText(context, "配置已保存", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -382,7 +383,7 @@ fun SettingsScreen(
                         val edited = buildEdited()
                         onSave(edited)
                         testResult = "正在测速..."
-                        val ep = SmartEndpointResolver.resolve(edited)
+                        val ep = SmartEndpointResolver.resolve(edited, forceRefresh = true)
                         if (ep.host.isBlank()) {
                             testResult = "未填写服务器地址"
                             return@launch

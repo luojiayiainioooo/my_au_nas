@@ -4,6 +4,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -217,14 +218,15 @@ object SharedHttpPool {
             if (enterpriseToken.isNotBlank() && orig.header("X-Hub-Token").isNullOrBlank()) {
                 reqBuilder.header("X-Hub-Token", enterpriseToken)
             }
-            if (secret.isNotBlank()) {
-                val payload = "${orig.method.uppercase()}|$pathWithQuery|$ts|$nonce|$bodySha"
-                val mac = Mac.getInstance("HmacSHA256").apply {
-                    init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-                }
-                val sig = mac.doFinal(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-                reqBuilder.header("X-Signature", sig)
+            if (secret.isBlank()) {
+                throw java.io.IOException("公网直连未配置 HMAC 签名密钥，请在「设置」中填写与服务端一致的 HUB_HMAC_SECRET")
             }
+            val payload = "${orig.method.uppercase()}|$pathWithQuery|$ts|$nonce|$bodySha"
+            val mac = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            }
+            val sig = mac.doFinal(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            reqBuilder.header("X-Signature", sig)
         }
         chain.proceed(reqBuilder.build())
     }
@@ -248,10 +250,17 @@ object SharedHttpPool {
     fun newClient(
         connectSec: Long = 8,
         readSec: Long = 20,
-        writeSec: Long = 30
+        writeSec: Long = 30,
+        forceHttp1: Boolean = false
     ): OkHttpClient = baseClient.newBuilder()
         .connectTimeout(connectSec, TimeUnit.SECONDS)
         .readTimeout(readSec, TimeUnit.SECONDS)
         .writeTimeout(writeSec, TimeUnit.SECONDS)
+        .apply {
+            if (forceHttp1) {
+                // 大文件分片/上传强制 HTTP/1.1，避免多并发流挤在单条 HTTP/2 连接上触发 64KB 窗口与跨网队头阻塞
+                protocols(listOf(Protocol.HTTP_1_1))
+            }
+        }
         .build()
 }

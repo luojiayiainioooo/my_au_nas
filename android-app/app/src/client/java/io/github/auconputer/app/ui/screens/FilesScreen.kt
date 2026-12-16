@@ -28,17 +28,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -53,7 +42,9 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
-import coil.size.Size
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.material3.AlertDialogDefaults
 import java.net.URLEncoder
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -147,19 +138,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import androidx.compose.foundation.layout.heightIn
-import io.github.auconputer.app.data.ArchiveProgressResult
-import io.github.auconputer.app.data.GlobalSearchItem
-import io.github.auconputer.app.data.HomeHubClient
-import io.github.auconputer.app.data.NasExtrasStore
-import io.github.auconputer.app.data.NasFileItem
-import io.github.auconputer.app.data.OfficeDocumentCodec
-import io.github.auconputer.app.data.OpenListClient
-import io.github.auconputer.app.data.SharedHttpPool
-import io.github.auconputer.app.data.ServerConfig
-import io.github.auconputer.app.data.RouteType
-import io.github.auconputer.app.data.SmartEndpointResolver
-import io.github.auconputer.app.data.StudyWorkspaceStore
 import io.github.auconputer.app.service.MediaPlaybackService
 import io.github.auconputer.app.service.MediaQueueItem
 import io.github.auconputer.app.service.TransferService
@@ -361,8 +339,7 @@ private fun extractPhotoDateInfo(name: String, modified: String): PhotoDateInfo 
             val hh = cal.get(java.util.Calendar.HOUR_OF_DAY)
             val mm = cal.get(java.util.Calendar.MINUTE)
             return PhotoDateInfo(
-                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, m, d),
-                sortMillis = ms,
+                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, m, d), sortMillis = ms,
                 displayDateTime = String.format(Locale.US, "%d年%d月%d日 %02d:%02d", y, m, d, hh, mm)
             )
         }
@@ -384,8 +361,7 @@ private fun extractPhotoDateInfo(name: String, modified: String): PhotoDateInfo 
                 String.format(Locale.US, "%d年%d月%d日", y, mo, d)
             }
             return PhotoDateInfo(
-                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, mo, d),
-                sortMillis = cal.timeInMillis,
+                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, mo, d), sortMillis = cal.timeInMillis,
                 displayDateTime = label
             )
         }
@@ -403,8 +379,7 @@ private fun extractPhotoDateInfo(name: String, modified: String): PhotoDateInfo 
             cal.set(y, mo - 1, d, hh, mi, 0)
             cal.set(java.util.Calendar.MILLISECOND, 0)
             return PhotoDateInfo(
-                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, mo, d),
-                sortMillis = cal.timeInMillis,
+                dayKey = String.format(Locale.US, "%04d-%02d-%02d", y, mo, d), sortMillis = cal.timeInMillis,
                 displayDateTime = String.format(Locale.US, "%d年%d月%d日 %02d:%02d", y, mo, d, hh, mi)
             )
         }
@@ -474,6 +449,8 @@ private fun AccountFilesScreen(
     onInternalBackActiveChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    fun toast(message: CharSequence?) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun longToast(message: CharSequence?) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     val scope = rememberCoroutineScope()
     val client = remember { OpenListClient() }
     val hubClient = remember { HomeHubClient() }
@@ -525,7 +502,7 @@ private fun AccountFilesScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var typeFilter by remember { mutableStateOf(FileTypeFilter.ALL) }
     var viewMode by remember { mutableStateOf(FileViewMode.LIST) }
-    val tagStore = remember { io.github.auconputer.app.data.FileTagAndColorStore.get(context) }
+    val tagStore = remember { FileTagAndColorStore.get(context) }
     val tagVersion by tagStore.version.collectAsState()
     val activeTagScope by studyStore.activeScope.collectAsState()
     var studyPairMode by remember { mutableStateOf(false) }
@@ -551,7 +528,7 @@ private fun AccountFilesScreen(
     var propertiesTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var showMkdirDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
-    var createItemKind by remember { mutableStateOf(io.github.auconputer.app.data.NewItemKind.FOLDER) }
+    var createItemKind by remember { mutableStateOf(NewItemKind.FOLDER) }
     var mkdirName by remember { mutableStateOf("") }
     var mkdirError by remember { mutableStateOf<String?>(null) }
     var isCreatingItem by remember { mutableStateOf(false) }
@@ -597,7 +574,7 @@ private fun AccountFilesScreen(
     var previewHtml by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var previewEpub by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var previewArchive by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    var dualSplitSession by remember { mutableStateOf<io.github.auconputer.app.data.DualSplitSession?>(null) }
+    var dualSplitSession by remember { mutableStateOf<DualSplitSession?>(null) }
 
     // 历史版本 (B4b) 状态
     var versionTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // fullPath to fileName
@@ -642,11 +619,21 @@ private fun AccountFilesScreen(
         previewArchive = null
         dualSplitSession = null
     }
+
+    fun childPath(name: String) = "${currentPath.trimEnd('/')}/$name"
+    fun passwordsMatch(first: String, second: String): Boolean {
+        val error = when {
+            first.length < 4 -> "密码至少需要 4 位字符"
+            first != second -> "两次输入的密码不一致"
+            else -> return true
+        }
+        toast(error)
+        return false
+    }
+
     fun protectedPath(path: String) = !privatePathsLoaded || StudyWorkspaceStore.isPathProtected(path, privatePaths)
     fun record(path: String, name: String, kind: PreviewKind, size: Long) {
-        if (studyStore.currentScopeKey() == account && !protectedPath(path)) {
-            studyStore.recordRecent(path, name, kind.name, size)
-        }
+        if (studyStore.currentScopeKey() == account && !protectedPath(path)) studyStore.recordRecent(path, name, kind.name, size)
     }
     var playingRequest by remember { mutableStateOf<Pair<String, Long>?>(null) }
     LaunchedEffect(account) {
@@ -683,10 +670,13 @@ private fun AccountFilesScreen(
     }
 
     suspend fun resolveDirectOrFetchUrl(item: NasFileItem, fullPath: String): Result<String> {
-        OpenListClient.buildDirectUrl(activeHost, config.nasPort, fullPath, item.sign)?.let {
-            return Result.success(it)
+        val ep = runCatching { SmartEndpointResolver.resolve(config, forceRefresh = false) }.getOrNull()
+        val liveHost = ep?.host?.takeIf { it.isNotBlank() } ?: activeHost
+        if (liveHost != activeHost && liveHost.isNotBlank()) {
+            activeHost = liveHost
         }
-        return client.getDownloadUrl(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
+        OpenListClient.buildDirectUrl(liveHost, config.nasPort, fullPath, item.sign)?.let { return Result.success(it) }
+        return client.getDownloadUrl(liveHost, config.nasPort, config.nasUsername, config.nasPassword, fullPath)
     }
 
     fun copyToClipboardSafe(
@@ -699,9 +689,9 @@ private fun AccountFilesScreen(
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText(label, text))
         }.onSuccess {
-            Toast.makeText(context, successToast, Toast.LENGTH_SHORT).show()
+            toast(successToast)
         }.onFailure {
-            Toast.makeText(context, failureToast, Toast.LENGTH_SHORT).show()
+            toast(failureToast)
         }.isSuccess
     }
 
@@ -724,20 +714,15 @@ private fun AccountFilesScreen(
         val fileOnly = list.filter { !it.isDir }
         val imgCount = fileOnly.count { detectPreviewKind(it.name) == PreviewKind.IMAGE }
         if (enteredDirectory) {
-            val isEligible = io.github.auconputer.app.data.DirPreferenceEngine.isEligibleDirectory(
-                normPath = path,
-                isProtected = protectedPath(path),
-                isTrash = path == TRASH_DIR || path.startsWith("$TRASH_DIR/"),
+            val isEligible = DirPreferenceEngine.isEligibleDirectory(
+                normPath = path, isProtected = protectedPath(path), isTrash = path == TRASH_DIR || path.startsWith("$TRASH_DIR/"),
                 isSearchOrFilterActive = false
             )
             val savedPref = if (isEligible) studyStore.getDirPreference(path) else null
-            val resolvedSortName = io.github.auconputer.app.data.DirPreferenceEngine.resolveSortMode(savedPref, FileSortMode.NAME_ASC.name)
+            val resolvedSortName = DirPreferenceEngine.resolveSortMode(savedPref, FileSortMode.NAME_ASC.name)
             sortMode = FileSortMode.entries.firstOrNull { it.name == resolvedSortName } ?: FileSortMode.NAME_ASC
-            val resolvedViewName = io.github.auconputer.app.data.DirPreferenceEngine.resolveViewMode(
-                saved = savedPref,
-                enteredDirectory = true,
-                imageCount = imgCount,
-                fileCount = fileOnly.size,
+            val resolvedViewName = DirPreferenceEngine.resolveViewMode(
+                saved = savedPref, enteredDirectory = true, imageCount = imgCount, fileCount = fileOnly.size,
                 defaultViewModeName = FileViewMode.LIST.name
             )
             viewMode = FileViewMode.entries.firstOrNull { it.name == resolvedViewName } ?: FileViewMode.LIST
@@ -819,9 +804,7 @@ private fun AccountFilesScreen(
                     }
             }
         }
-        if (path == TRASH_DIR) {
-            client.mkdir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, TRASH_DIR)
-        }
+        if (path == TRASH_DIR) client.mkdir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, TRASH_DIR)
         client.listDir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, path, forceRefresh)
             .onSuccess { list ->
                 if (cachedList == null || cachedList != list || currentPath != path) {
@@ -875,15 +858,11 @@ private fun AccountFilesScreen(
                 else -> Unit
             }
             scope.launch {
-                if (dirBackProgress.value < 0.05f) {
-                    dirBackProgress.snapTo(0.42f)
-                }
+                if (dirBackProgress.value < 0.05f) dirBackProgress.snapTo(0.42f)
                 dirBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
             }
         } catch (e: CancellationException) {
-            scope.launch {
-                dirBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
-            }
+            scope.launch { dirBackProgress.animateTo(0f, animationSpec = iosBouncySpring()) }
         }
     }
 
@@ -892,7 +871,7 @@ private fun AccountFilesScreen(
     suspend fun runTrashOperation(action: suspend (OpenListTrashPort, TrashStatePort) -> List<TrashOpItemResult>) {
         if (activeHost.isBlank() || !config.isConfigured) return
         if (!trashMutex.tryLock()) {
-            Toast.makeText(context, "正在核对回收站，请稍后重试", Toast.LENGTH_SHORT).show()
+            toast("正在核对回收站，请稍后重试")
             return
         }
         val dir = currentPath
@@ -958,16 +937,14 @@ private fun AccountFilesScreen(
 
     if (trashReport.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { trashReport = emptyList() },
-            title = { Text("回收站操作结果") },
+            onDismissRequest = { trashReport = emptyList() }, title = { Text("回收站操作结果") },
             text = { LazyColumn(Modifier.heightIn(max = 420.dp)) { items(trashReport) { Text(it, Modifier.padding(vertical = 6.dp)) } } },
             confirmButton = { TextButton(onClick = { trashReport = emptyList() }) { Text("关闭") } }
         )
     }
     if (showPending) {
         AlertDialog(
-            onDismissRequest = { showPending = false },
-            title = { Text("待核对项目") },
+            onDismissRequest = { showPending = false }, title = { Text("待核对项目") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     items(pending, key = { it.opId }) { op ->
@@ -1007,8 +984,7 @@ private fun AccountFilesScreen(
         val openHostOverlay: () -> Unit = {
             if (isVideo) {
                 ClientMediaHostState.openVideoPlayer(
-                    siblingFiles = dirFilesSnapshot,
-                    currentDirPath = targetDir,
+                    siblingFiles = dirFilesSnapshot, currentDirPath = targetDir,
                     onResolveUrl = { subOrEp ->
                         val fp = if (targetDir == "/") "/${subOrEp.name}" else "${targetDir.trimEnd('/')}/${subOrEp.name}"
                         val cached = withContext(Dispatchers.IO) { mediaCache(fp, subOrEp) }
@@ -1021,19 +997,13 @@ private fun AccountFilesScreen(
                     },
                     onSelectEpisode = { ep ->
                         playMediaWithDirQueue(
-                            clickedItem = ep,
-                            isVideo = true,
-                            orderedList = dirFilesSnapshot,
-                            dirPathOverride = targetDir,
+                            clickedItem = ep, isVideo = true, orderedList = dirFilesSnapshot, dirPathOverride = targetDir,
                             siblingFilesOverride = dirFilesSnapshot
                         )
                     }
                 )
             } else {
-                ClientMediaHostState.openMusicOverlay(
-                    dirFiles = dirFilesSnapshot,
-                    activeHost = hostSnapshot
-                )
+                ClientMediaHostState.openMusicOverlay(dirFiles = dirFilesSnapshot, activeHost = hostSnapshot)
             }
         }
 
@@ -1078,7 +1048,7 @@ private fun AccountFilesScreen(
                 MediaPlaybackService.playQueue(context, queue, queue.indexOfFirst { it.remotePath == clickedPath })
                 openHostOverlay()
             } else {
-                Toast.makeText(context, "获取播放链接失败", Toast.LENGTH_SHORT).show()
+                toast("获取播放链接失败")
             }
         }
     }
@@ -1086,18 +1056,16 @@ private fun AccountFilesScreen(
     fun startShareBatch(targetItems: List<NasFileItem>) {
         val onlyFiles = targetItems.filter { !it.isDir }
         if (onlyFiles.isEmpty()) {
-            Toast.makeText(context, "文件夹无法直接转发，请选择具体文件", Toast.LENGTH_SHORT).show()
+            toast("文件夹无法直接转发，请选择具体文件")
             return
         }
-        if (onlyFiles.size < targetItems.size) {
-            Toast.makeText(context, "已自动跳过文件夹，准备转发 ${onlyFiles.size} 个文件", Toast.LENGTH_SHORT).show()
-        }
+        if (onlyFiles.size < targetItems.size) toast("已自动跳过文件夹，准备转发 ${onlyFiles.size} 个文件")
         busyLabel = "正在从终端拉取 (1/${onlyFiles.size})：${onlyFiles.first().name}"
         scope.launch {
             val cachedFiles = mutableListOf<File>()
             var failMsg: String? = null
             for ((idx, f) in onlyFiles.withIndex()) {
-                val full = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}"
+                val full = childPath(f.name)
                 val res = client.downloadToShareCache(
                     context, activeHost, config.nasPort, config.nasUsername, config.nasPassword,
                     full, f.name, f.sign
@@ -1109,12 +1077,23 @@ private fun AccountFilesScreen(
                 if (failMsg != null) break
             }
             busyLabel = null
-            if (cachedFiles.isNotEmpty()) {
-                shareFilesToOtherApp(context, cachedFiles)
-            } else {
-                Toast.makeText(context, "转发失败: ${failMsg ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            if (cachedFiles.isNotEmpty()) shareFilesToOtherApp(context, cachedFiles) else longToast("转发失败: ${failMsg ?: "未知错误"}")
+        }
+    }
+
+    suspend fun <T> kotlinx.coroutines.CoroutineScope.runArchive(action: suspend () -> Result<T>): Result<T> {
+        val pollJob = launch {
+            while (isActive) {
+                delay(350L)
+                hubClient.fetchArchiveProgress(activeHost, config.hubPort, config.hubToken)
+                    .onSuccess { p -> archiveProgress = p }
             }
         }
+        val result = action()
+        pollJob.cancel()
+        archiveProgress = null
+        busyLabel = null
+        return result
     }
 
     fun startCompress(names: List<String>, password: String = "") {
@@ -1126,24 +1105,14 @@ private fun AccountFilesScreen(
         }
         archiveProgress = ArchiveProgressResult(active = true, op = "compress")
         scope.launch {
-            val pollJob = launch {
-                while (isActive) {
-                    delay(350L)
-                    hubClient.fetchArchiveProgress(activeHost, config.hubPort, config.hubToken)
-                        .onSuccess { p -> archiveProgress = p }
-                }
+            val res = runArchive {
+                hubClient.compressItems(activeHost, config.hubPort, config.hubToken, currentPath, names, password = password)
             }
-            val res = hubClient.compressItems(activeHost, config.hubPort, config.hubToken, currentPath, names, password = password)
-            pollJob.cancel()
-            archiveProgress = null
-            busyLabel = null
             res.onSuccess { outPath ->
                 val tag = if (password.isNotEmpty()) "加密压缩完成" else "压缩完成"
-                Toast.makeText(context, "$tag：$outPath", Toast.LENGTH_LONG).show()
+                longToast("$tag：$outPath")
                 loadDir(currentPath, true)
-            }.onFailure {
-                Toast.makeText(context, "压缩失败: ${it.message}", Toast.LENGTH_LONG).show()
-            }
+            }.onFailure { longToast("压缩失败: ${it.message}") }
         }
     }
 
@@ -1151,28 +1120,20 @@ private fun AccountFilesScreen(
         busyLabel = "正在服务端在线解压「$fileName」..."
         archiveProgress = ArchiveProgressResult(active = true, op = "extract")
         scope.launch {
-            val pollJob = launch {
-                while (isActive) {
-                    delay(350L)
-                    hubClient.fetchArchiveProgress(activeHost, config.hubPort, config.hubToken)
-                        .onSuccess { p -> archiveProgress = p }
-                }
+            val res = runArchive {
+                hubClient.extractArchive(activeHost, config.hubPort, config.hubToken, fullPath, password = password)
             }
-            val res = hubClient.extractArchive(activeHost, config.hubPort, config.hubToken, fullPath, password = password)
-            pollJob.cancel()
-            archiveProgress = null
-            busyLabel = null
             res.onSuccess { (cnt, dst) ->
-                Toast.makeText(context, "解压完成 ($cnt 个文件) -> $dst", Toast.LENGTH_LONG).show()
+                longToast("解压完成 ($cnt 个文件) -> $dst")
                 loadDir(currentPath, true)
             }.onFailure { err ->
                 val msg = err.message ?: "解压失败"
                 if (msg.startsWith("NEED_PASSWORD:")) {
                     extractPasswordTarget = fullPath to fileName
                     extractPasswordInput = ""
-                    Toast.makeText(context, msg.removePrefix("NEED_PASSWORD:"), Toast.LENGTH_SHORT).show()
+                    toast(msg.removePrefix("NEED_PASSWORD:"))
                 } else {
-                    Toast.makeText(context, "解压失败: $msg", Toast.LENGTH_LONG).show()
+                    longToast("解压失败: $msg")
                 }
             }
         }
@@ -1184,12 +1145,12 @@ private fun AccountFilesScreen(
             hubClient.lockFolderVault(activeHost, config.hubPort, config.hubToken, fullPath, password, removeSource)
                 .onSuccess { (vaultPath, cnt) ->
                     busyLabel = null
-                    Toast.makeText(context, "已加密保险箱 ($cnt 个文件)：$vaultPath", Toast.LENGTH_LONG).show()
+                    longToast("已加密保险箱 ($cnt 个文件)：$vaultPath")
                     loadDir(currentPath, true)
                 }
                 .onFailure {
                     busyLabel = null
-                    Toast.makeText(context, "加密失败: ${it.message}", Toast.LENGTH_LONG).show()
+                    longToast("加密失败: ${it.message}")
                 }
         }
     }
@@ -1200,12 +1161,12 @@ private fun AccountFilesScreen(
             hubClient.unlockFolderVault(activeHost, config.hubPort, config.hubToken, fullPath, password, removeVault)
                 .onSuccess { (cnt, dst) ->
                     busyLabel = null
-                    Toast.makeText(context, "已解锁还原 ($cnt 个文件) -> $dst", Toast.LENGTH_LONG).show()
+                    longToast("已解锁还原 ($cnt 个文件) -> $dst")
                     loadDir(currentPath, true)
                 }
                 .onFailure {
                     busyLabel = null
-                    Toast.makeText(context, "解锁失败: ${it.message}", Toast.LENGTH_LONG).show()
+                    longToast("解锁失败: ${it.message}")
                 }
         }
     }
@@ -1224,7 +1185,7 @@ private fun AccountFilesScreen(
                 FileTypeFilter.DOC -> item.isDir || detectPreviewKind(item.name) in setOf(PreviewKind.TEXT, PreviewKind.PDF, PreviewKind.OFFICE, PreviewKind.HTML, PreviewKind.EPUB, PreviewKind.DOC_EXTERNAL)
             }
             val matchTag = if (tagPaths == null) true else {
-                val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                val full = childPath(item.name)
                 !item.isDir && full in tagPaths
             }
             matchQuery && matchType && matchTag
@@ -1252,33 +1213,28 @@ private fun AccountFilesScreen(
     }
     tagEditTarget?.let { (relPath, itemName) ->
         FileTagEditorDialog(
-            itemName = itemName,
-            currentTags = tagStore.getFileTags(activeTagScope, relPath, privatePaths),
-            existingScopeTags = tagStore.getAllTagsInScope(activeTagScope, privatePaths),
-            onDismiss = { tagEditTarget = null },
+            itemName = itemName, currentTags = tagStore.getFileTags(activeTagScope, relPath, privatePaths),
+            existingScopeTags = tagStore.getAllTagsInScope(activeTagScope, privatePaths), onDismiss = { tagEditTarget = null },
             onSaveTags = { newTags ->
                 tagStore.setFileTags(activeTagScope, relPath, newTags, privatePaths)
                 tagEditTarget = null
-                Toast.makeText(context, "标签已更新", Toast.LENGTH_SHORT).show()
+                toast("标签已更新")
             }
         )
     }
     colorPickTarget?.let { (dirPath, dirName) ->
         FolderColorPickerDialog(
-            folderName = dirName,
-            currentColor = tagStore.getDirColor(activeTagScope, dirPath, privatePaths),
+            folderName = dirName, currentColor = tagStore.getDirColor(activeTagScope, dirPath, privatePaths),
             onDismiss = { colorPickTarget = null },
             onSelectColor = { picked ->
                 tagStore.setDirColor(activeTagScope, dirPath, picked?.key, privatePaths)
                 colorPickTarget = null
-                Toast.makeText(context, if (picked != null) "目录已标色" else "已清除目录标色", Toast.LENGTH_SHORT).show()
+                toast(if (picked != null) "目录已标色" else "已清除目录标色")
             }
         )
     }
     if (showRenamePlan) RenamePlanDialog(
-        selected = displayedFiles.filter { it.name in effectiveSelected },
-        directory = files,
-        path = currentPath,
+        selected = displayedFiles.filter { it.name in effectiveSelected }, directory = files, path = currentPath,
         protected = ::protectedPath,
         onRefreshDirectory = {
             if (activeHost.isBlank()) Result.failure(IllegalStateException("未连接到服务器"))
@@ -1288,7 +1244,7 @@ private fun AccountFilesScreen(
         onRenameOne = { oldN, newN ->
             if (activeHost.isBlank()) Result.failure(IllegalStateException("未连接到服务器"))
             else {
-                val full = if (currentPath == "/") "/$oldN" else "${currentPath.trimEnd('/')}/$oldN"
+                val full = childPath(oldN)
                 client.rename(activeHost, config.nasPort, config.nasUsername, config.nasPassword, full, newN)
             }
         },
@@ -1304,7 +1260,7 @@ private fun AccountFilesScreen(
     LaunchedEffect(transferState.finishedVersion) {
         val msg = transferState.finishedMessage
         if (transferState.finishedVersion > 0 && !msg.isNullOrBlank()) {
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            longToast(msg)
             loadDir(currentPath, forceRefresh = true)
         }
     }
@@ -1312,13 +1268,12 @@ private fun AccountFilesScreen(
     val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         TransferService.startUpload(context, currentPath, uris)
-        Toast.makeText(context, "已转入后台上传 (${uris.size} 个文件)", Toast.LENGTH_SHORT).show()
+        toast("已转入后台上传 (${uris.size} 个文件)")
     }
 
     if (showOfflineDialog) {
         OfflineDownloadDialog(
-            config = config,
-            defaultTargetDir = if (isTrashMode || currentPath == "/") "/Inbox/Downloads" else currentPath,
+            config = config, defaultTargetDir = if (isTrashMode || currentPath == "/") "/Inbox/Downloads" else currentPath,
             onDismiss = {
                 showOfflineDialog = false
                 scope.launch { loadDir(currentPath, true) }
@@ -1326,47 +1281,41 @@ private fun AccountFilesScreen(
         )
     }
 
-    if (showPhotoBackupDialog) {
-        PhotoBackupDialog(onDismiss = { showPhotoBackupDialog = false })
-    }
+    if (showPhotoBackupDialog) PhotoBackupDialog(onDismiss = { showPhotoBackupDialog = false })
 
     propertiesTarget?.let { (tPath, tName, tIsDir) ->
         val allowCopyProps = !isTrashMode &&
             privatePathsLoaded &&
             !StudyWorkspaceStore.isPathProtected(tPath, privatePaths)
         FolderPropertiesDialog(
-            targetPath = tPath,
-            targetName = tName,
-            isDir = tIsDir,
-            activeHost = activeHost,
-            config = config,
-            hubClient = hubClient,
-            openListClient = client,
-            allowCopy = allowCopyProps,
-            onDismiss = { propertiesTarget = null }
+            targetPath = tPath, targetName = tName, isDir = tIsDir, activeHost = activeHost, config = config,
+            hubClient = hubClient, openListClient = client, allowCopy = allowCopyProps, onDismiss = { propertiesTarget = null }
         )
     }
 
     if (showMkdirDialog) {
         val kindTitle = when (createItemKind) {
-            io.github.auconputer.app.data.NewItemKind.FOLDER -> "新建文件夹"
-            io.github.auconputer.app.data.NewItemKind.TXT -> "新建文本文档 (.txt)"
-            io.github.auconputer.app.data.NewItemKind.MARKDOWN -> "新建 Markdown (.md)"
+            NewItemKind.FOLDER -> "新建文件夹"
+            NewItemKind.TXT -> "新建文本文档 (.txt)"
+            NewItemKind.MARKDOWN -> "新建 Markdown (.md)"
         }
-        val previewName = io.github.auconputer.app.data.TextDocCreationEngine.previewFinalName(mkdirName, createItemKind)
-        AlertDialog(
-            onDismissRequest = {
+        val previewName = TextDocCreationEngine.previewFinalName(mkdirName, createItemKind)
+        FileActionDialog(
+            kindTitle, if (isCreatingItem) "创建中..." else "创建", enabled = !isCreatingItem,
+            onDismiss = {
                 if (!isCreatingItem) {
                     showMkdirDialog = false
                     mkdirError = null
                     createInitialBytes = ByteArray(0)
                 }
             },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            titleContentColor = LiquidPalette.TextPrimary,
-            title = { Text(kindTitle, fontWeight = FontWeight.Bold) },
-            text = {
+            onCancel = {
+                showMkdirDialog = false
+                mkdirName = ""
+                mkdirError = null
+                createInitialBytes = ByteArray(0)
+            },
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = mkdirName,
@@ -1374,16 +1323,14 @@ private fun AccountFilesScreen(
                             mkdirName = it
                             if (mkdirError != null) mkdirError = null
                         },
-                        singleLine = true,
-                        enabled = !isCreatingItem,
-                        isError = mkdirError != null,
+                        singleLine = true, enabled = !isCreatingItem, isError = mkdirError != null,
                         shape = RoundedCornerShape(AppleInputRadius),
                         placeholder = {
                             Text(
                                 when (createItemKind) {
-                                    io.github.auconputer.app.data.NewItemKind.FOLDER -> "输入文件夹名称"
-                                    io.github.auconputer.app.data.NewItemKind.TXT -> "例如：复习笔记"
-                                    io.github.auconputer.app.data.NewItemKind.MARKDOWN -> "例如：错题整理"
+                                    NewItemKind.FOLDER -> "输入文件夹名称"
+                                    NewItemKind.TXT -> "例如：复习笔记"
+                                    NewItemKind.MARKDOWN -> "例如：错题整理"
                                 },
                                 color = LiquidPalette.TextMuted
                             )
@@ -1392,207 +1339,131 @@ private fun AccountFilesScreen(
                             val errText = mkdirError
                             if (errText != null) {
                                 Text(errText, color = LiquidPalette.DangerCoral, fontSize = 12.sp)
-                            } else if (previewName.isNotBlank() && createItemKind != io.github.auconputer.app.data.NewItemKind.FOLDER) {
+                            } else if (previewName.isNotBlank() && createItemKind != NewItemKind.FOLDER) {
                                 Text("最终文件名：$previewName", color = LiquidPalette.FireflyTeal, fontSize = 12.sp)
                             }
                         },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal,
-                            errorBorderColor = LiquidPalette.DangerCoral
+                            focusedTextColor = LiquidPalette.TextPrimary, unfocusedTextColor = LiquidPalette.TextPrimary,
+                            focusedBorderColor = LiquidPalette.FireflyTeal, errorBorderColor = LiquidPalette.DangerCoral
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !isCreatingItem,
-                    onClick = {
-                        val check = io.github.auconputer.app.data.TextDocCreationEngine.validateNewName(
-                            rawInput = mkdirName,
-                            kind = createItemKind,
-                            existingNames = files.map { it.name }
-                        )
-                        when (check) {
-                            is io.github.auconputer.app.data.NewNameCheckResult.Invalid -> {
-                                mkdirError = check.reason
-                                return@TextButton
+            }
+        ) {
+            val check = TextDocCreationEngine.validateNewName(
+                rawInput = mkdirName, kind = createItemKind, existingNames = files.map { it.name }
+            )
+            when (check) {
+                is NewNameCheckResult.Invalid -> {
+                    mkdirError = check.reason
+                    return@FileActionDialog
+                }
+                is NewNameCheckResult.Conflict -> {
+                    mkdirError = check.reason
+                    return@FileActionDialog
+                }
+                is NewNameCheckResult.Valid -> {
+                    if (activeHost.isBlank()) {
+                        mkdirError = "当前未连接到服务器"
+                        return@FileActionDialog
+                    }
+                    val finalName = check.finalName
+                    val full = childPath(finalName)
+                    isCreatingItem = true
+                    scope.launch {
+                        val res = if (createItemKind == NewItemKind.FOLDER) {
+                            client.mkdir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, full).map { full }
+                        } else {
+                            client.createNewFileIfAbsent(
+                                host = activeHost, port = config.nasPort, user = config.nasUsername, pass = config.nasPassword,
+                                remoteDir = currentPath, fileName = finalName, initialBytes = createInitialBytes
+                            )
+                        }
+                        isCreatingItem = false
+                        res.onSuccess { createdPath ->
+                            val createdKind = createItemKind
+                            showMkdirDialog = false
+                            mkdirName = ""
+                            mkdirError = null
+                            createInitialBytes = ByteArray(0)
+                            loadDir(currentPath, true)
+                            if (createdKind != NewItemKind.FOLDER) {
+                                textStartInEditMode = true
+                                textInitialHighlightLine = null
+                                textInitialSearchQuery = null
+                                pendingCreatedFileToOpen = createdPath to finalName
                             }
-                            is io.github.auconputer.app.data.NewNameCheckResult.Conflict -> {
-                                mkdirError = check.reason
-                                return@TextButton
-                            }
-                            is io.github.auconputer.app.data.NewNameCheckResult.Valid -> {
-                                if (activeHost.isBlank()) {
-                                    mkdirError = "当前未连接到服务器"
-                                    return@TextButton
-                                }
-                                val finalName = check.finalName
-                                val full = if (currentPath == "/") "/$finalName" else "${currentPath.trimEnd('/')}/$finalName"
-                                isCreatingItem = true
-                                scope.launch {
-                                    val res = if (createItemKind == io.github.auconputer.app.data.NewItemKind.FOLDER) {
-                                        client.mkdir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, full)
-                                            .map { full }
-                                    } else {
-                                        client.createNewFileIfAbsent(
-                                            host = activeHost,
-                                            port = config.nasPort,
-                                            user = config.nasUsername,
-                                            pass = config.nasPassword,
-                                            remoteDir = currentPath,
-                                            fileName = finalName,
-                                            initialBytes = createInitialBytes
-                                        )
-                                    }
-                                    isCreatingItem = false
-                                    res.onSuccess { createdPath ->
-                                        val createdKind = createItemKind
-                                        showMkdirDialog = false
-                                        mkdirName = ""
-                                        mkdirError = null
-                                        createInitialBytes = ByteArray(0)
-                                        loadDir(currentPath, true)
-                                        if (createdKind != io.github.auconputer.app.data.NewItemKind.FOLDER) {
-                                            textStartInEditMode = true
-                                            textInitialHighlightLine = null
-                                            textInitialSearchQuery = null
-                                            pendingCreatedFileToOpen = createdPath to finalName
-                                        }
-                                    }.onFailure { e ->
-                                        mkdirError = e.message ?: "创建失败"
-                                    }
-                                }
-                            }
+                        }.onFailure { e ->
+                            mkdirError = e.message ?: "创建失败"
                         }
                     }
-                ) { Text(if (isCreatingItem) "创建中..." else "创建", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !isCreatingItem,
-                    onClick = {
-                        showMkdirDialog = false
-                        mkdirName = ""
-                        mkdirError = null
-                        createInitialBytes = ByteArray(0)
-                    }
-                ) { Text("取消", color = LiquidPalette.TextMuted) }
+                }
             }
-        )
+        }
     }
 
     if (showBatchDeleteConfirm) {
         val targets = displayedFiles.filter { it.name in effectiveSelected }.map { it.name }
         val count = targets.size
-        AlertDialog(
-            onDismissRequest = { showBatchDeleteConfirm = false },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            titleContentColor = LiquidPalette.TextPrimary,
-            textContentColor = LiquidPalette.TextSecondary,
-            title = { Text(if (isTrashMode) "确认永久删除？" else "移入回收站？", fontWeight = FontWeight.Bold) },
-            text = {
+        FileActionDialog(
+            if (isTrashMode) "确认永久删除？" else "移入回收站？", if (isTrashMode) "永久删除" else "移入回收站",
+            onDismiss = { showBatchDeleteConfirm = false }, destructive = true,
+            content = {
                 Text(
                     if (isTrashMode) "即将彻底删除所选的 $count 个项目，无法恢复。"
                     else "将把所选的 $count 个项目移入回收站，随时可以一键还原。"
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showBatchDeleteConfirm = false
-                    exitMultiSelect()
-                    scope.launch { deleteItemsWithTrash(targets) }
-                }) { Text(if (isTrashMode) "永久删除" else "移入回收站", color = LiquidPalette.DangerCoral, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            showBatchDeleteConfirm = false
+            exitMultiSelect()
+            scope.launch { deleteItemsWithTrash(targets) }
+        }
     }
 
     if (showEmptyTrashConfirm) {
-        AlertDialog(
-            onDismissRequest = { showEmptyTrashConfirm = false },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            titleContentColor = LiquidPalette.TextPrimary,
-            textContentColor = LiquidPalette.TextSecondary,
-            title = { Text("确认清空回收站？", fontWeight = FontWeight.Bold) },
-            text = { Text("将永久删除可清理的项目，待核对项会保留。此操作不可恢复。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val allNames = files.map { it.name }
-                    showEmptyTrashConfirm = false
-                    scope.launch { deleteItemsWithTrash(allNames) }
-                }) { Text("清空", color = LiquidPalette.DangerCoral, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEmptyTrashConfirm = false }) { Text("取消", color = LiquidPalette.TextMuted) }
-            }
-        )
+        FileActionDialog(
+            "确认清空回收站？", "清空", onDismiss = { showEmptyTrashConfirm = false }, destructive = true,
+            content = { Text("将永久删除可清理的项目，待核对项会保留。此操作不可恢复。") }
+        ) {
+            val allNames = files.map { it.name }
+            showEmptyTrashConfirm = false
+            scope.launch { deleteItemsWithTrash(allNames) }
+        }
     }
 
     renameTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            titleContentColor = LiquidPalette.TextPrimary,
-            title = { Text("重命名", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(AppleInputRadius),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = LiquidPalette.TextPrimary,
-                        unfocusedTextColor = LiquidPalette.TextPrimary,
-                        focusedBorderColor = LiquidPalette.FireflyTeal
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val newN = renameText.trim()
-                    renameTarget = null
-                    if (newN.isNotBlank() && newN != target.name) {
-                        val full = if (currentPath == "/") "/${target.name}" else "${currentPath.trimEnd('/')}/${target.name}"
-                        scope.launch {
-                            client.rename(activeHost, config.nasPort, config.nasUsername, config.nasPassword, full, newN)
-                                .onSuccess {
-                                    val newFull = if (currentPath == "/") "/$newN" else "${currentPath.trimEnd('/')}/$newN"
-                                    studyStore.migrateRecordsOnPathChange(
-                                        listOf(io.github.auconputer.app.data.PathMoveRecord(full, newFull, target.isDir))
-                                    )
-                                    loadDir(currentPath, true)
-                                }
-                                .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
+        FileActionDialog(
+            "重命名", "确定", onDismiss = { renameTarget = null }, content = { FileInput(renameText) { renameText = it } }
+        ) {
+            val newN = renameText.trim()
+            renameTarget = null
+            if (newN.isNotBlank() && newN != target.name) {
+                val full = childPath(target.name)
+                scope.launch {
+                    client.rename(activeHost, config.nasPort, config.nasUsername, config.nasPassword, full, newN)
+                        .onSuccess {
+                            val newFull = childPath(newN)
+                            studyStore.migrateRecordsOnPathChange(listOf(PathMoveRecord(full, newFull, target.isDir)))
+                            loadDir(currentPath, true)
                         }
-                    }
-                }) { Text("确定", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
+                        .onFailure { toast(it.message) }
+                }
             }
-        )
+        }
     }
 
     moveTargets?.let { names ->
         val desc = if (names.size == 1) "将「${names.first()}」移动到选定文件夹" else "将已选的 ${names.size} 个项目移动到选定文件夹"
         NasDirectoryPickerDialog(
-            title = "移动到其他目录",
-            subtitle = desc,
-            confirmText = "移动到这里",
-            initialPath = if (isTrashMode) "/" else currentPath,
+            title = "移动到其他目录", subtitle = desc, confirmText = "移动到这里", initialPath = if (isTrashMode) "/" else currentPath,
             config = config,
             onConfirm = { dstDir ->
                 moveTargets = null
                 if (dstDir == currentPath) {
-                    Toast.makeText(context, "目标目录与当前目录相同", Toast.LENGTH_SHORT).show()
+                    toast("目标目录与当前目录相同")
                 } else {
                     exitMultiSelect()
                     val movingSnapshot = files.associateBy { it.name }
@@ -1600,15 +1471,15 @@ private fun AccountFilesScreen(
                         client.move(activeHost, config.nasPort, config.nasUsername, config.nasPassword, currentPath, dstDir, names)
                             .onSuccess {
                                 val moves = names.map { n ->
-                                    val oldP = if (currentPath == "/") "/$n" else "${currentPath.trimEnd('/')}/$n"
+                                    val oldP = childPath(n)
                                     val newP = if (dstDir == "/") "/$n" else "${dstDir.trimEnd('/')}/$n"
-                                    io.github.auconputer.app.data.PathMoveRecord(oldP, newP, movingSnapshot[n]?.isDir == true)
+                                    PathMoveRecord(oldP, newP, movingSnapshot[n]?.isDir == true)
                                 }
                                 studyStore.migrateRecordsOnPathChange(moves)
-                                Toast.makeText(context, "已移动 ${names.size} 项到 $dstDir", Toast.LENGTH_SHORT).show()
+                                toast("已移动 ${names.size} 项到 $dstDir")
                                 loadDir(currentPath, true)
                             }
-                            .onFailure { Toast.makeText(context, "移动失败: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure { longToast("移动失败: ${it.message}") }
                     }
                 }
             },
@@ -1619,11 +1490,8 @@ private fun AccountFilesScreen(
     busyLabel?.let { label ->
         val prog = archiveProgress
         AlertDialog(
-            onDismissRequest = {},
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            titleContentColor = LiquidPalette.TextPrimary,
-            title = { Text("正在处理", fontWeight = FontWeight.Bold) },
+            onDismissRequest = {}, shape = RoundedCornerShape(AppleCardRadius), containerColor = LiquidPalette.DialogSurface,
+            titleContentColor = LiquidPalette.TextPrimary, title = { Text("正在处理", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(label, color = LiquidPalette.TextSecondary, fontSize = 13.sp)
@@ -1637,17 +1505,12 @@ private fun AccountFilesScreen(
                             formatSize(prog.doneBytes)
                         }
                         Text(
-                            text = "${prog.percent.toInt()}% · $speedStr · $sizeStr",
-                            color = LiquidPalette.FireflyTeal,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "${prog.percent.toInt()}% · $speedStr · $sizeStr", color = LiquidPalette.FireflyTeal,
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                         )
                         if (prog.currentFile.isNotBlank()) {
                             Text(
-                                text = "当前：${prog.currentFile}",
-                                color = LiquidPalette.TextMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
+                                text = "当前：${prog.currentFile}", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1660,181 +1523,90 @@ private fun AccountFilesScreen(
 
     // 0ms 隐私文件夹进入验证弹窗（不压缩，输对密码直接进目录看原图/原视频）
     privateEnterTarget?.let { (lockedRoot, targetPath) ->
-        AlertDialog(
-            onDismissRequest = { privateEnterTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("隐私文件夹验证", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "隐私文件夹验证", "验证进入", onDismiss = { privateEnterTarget = null }, password = true,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("「$lockedRoot」已开启隐私保护，请输入密码直接进入：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = privateEnterPwd,
-                        onValueChange = { privateEnterPwd = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("隐私密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
+                    FileInput(privateEnterPwd, "隐私密码") { privateEnterPwd = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val pwd = privateEnterPwd
-                    if (pwd.isEmpty()) return@TextButton
-                    scope.launch {
-                        hubClient.verifyPrivateFolder(activeHost, config.hubPort, config.hubToken, lockedRoot, pwd)
-                            .onSuccess {
-                                unlockedPrivatePaths = unlockedPrivatePaths + lockedRoot
-                                privateEnterTarget = null
-                                privateEnterPwd = ""
-                                loadDir(targetPath, false)
-                            }
-                            .onFailure {
-                                Toast.makeText(context, it.message ?: "密码错误", Toast.LENGTH_SHORT).show()
-                            }
-                    }
-                }) { Text("验证进入", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { privateEnterTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            val pwd = privateEnterPwd
+            if (pwd.isEmpty()) return@FileActionDialog
+            scope.launch {
+                hubClient.verifyPrivateFolder(activeHost, config.hubPort, config.hubToken, lockedRoot, pwd)
+                    .onSuccess {
+                        unlockedPrivatePaths = unlockedPrivatePaths + lockedRoot
+                        privateEnterTarget = null
+                        privateEnterPwd = ""
+                        loadDir(targetPath, false)
+                    }
+                    .onFailure { toast(it.message ?: "密码错误") }
+            }
+        }
     }
 
     // 设置隐私文件夹密码弹窗（0 秒生效，不压缩文件）
     privateSetupTarget?.let { (fullPath, dirName) ->
-        AlertDialog(
-            onDismissRequest = { privateSetupTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("设为隐私文件夹「$dirName」", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "设为隐私文件夹「$dirName」", "立即上锁",
+            onDismiss = { privateSetupTarget = null }, password = true, accent = LiquidPalette.FireflyGold,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "无需压缩、0 秒生效！设置后点击该文件夹需输入密码才能直接进入浏览。",
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                    OutlinedTextField(
-                        value = privateSetupPwd1,
-                        onValueChange = { privateSetupPwd1 = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("设置隐私密码（至少 4 位）") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
-                    OutlinedTextField(
-                        value = privateSetupPwd2,
-                        onValueChange = { privateSetupPwd2 = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("再次确认密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
+                    Text("无需压缩、0 秒生效！设置后点击该文件夹需输入密码才能直接进入浏览。", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
+                    FileInput(privateSetupPwd1, "设置隐私密码（至少 4 位）") { privateSetupPwd1 = it }
+                    FileInput(privateSetupPwd2, "再次确认密码") { privateSetupPwd2 = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (privateSetupPwd1.length < 4) {
-                        Toast.makeText(context, "密码至少需要 4 位字符", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    if (privateSetupPwd1 != privateSetupPwd2) {
-                        Toast.makeText(context, "两次输入的密码不一致", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    val pwd = privateSetupPwd1
-                    privateSetupTarget = null
-                    privateSetupPwd1 = ""
-                    privateSetupPwd2 = ""
-                    scope.launch {
-                        hubClient.setPrivateFolder(activeHost, config.hubPort, config.hubToken, fullPath, pwd)
-                            .onSuccess { normPath ->
-                                privatePaths = privatePaths + normPath
-                                privatePathsLoaded = true
-                                unlockedPrivatePaths = unlockedPrivatePaths - normPath
-                                studyStore.updatePrivatePathsAndPurge(privatePaths)
-                                Toast.makeText(context, "已将「$dirName」设为隐私文件夹", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure {
-                                Toast.makeText(context, "设置失败: ${it.message}", Toast.LENGTH_LONG).show()
-                            }
-                    }
-                }) { Text("立即上锁", color = LiquidPalette.FireflyGold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { privateSetupTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            if (!passwordsMatch(privateSetupPwd1, privateSetupPwd2)) return@FileActionDialog
+            val pwd = privateSetupPwd1
+            privateSetupTarget = null
+            privateSetupPwd1 = ""
+            privateSetupPwd2 = ""
+            scope.launch {
+                hubClient.setPrivateFolder(activeHost, config.hubPort, config.hubToken, fullPath, pwd)
+                    .onSuccess { normPath ->
+                        privatePaths = privatePaths + normPath
+                        privatePathsLoaded = true
+                        unlockedPrivatePaths = unlockedPrivatePaths - normPath
+                        studyStore.updatePrivatePathsAndPurge(privatePaths)
+                        toast("已将「$dirName」设为隐私文件夹")
+                    }
+                    .onFailure { longToast("设置失败: ${it.message}") }
+            }
+        }
     }
 
     // 取消隐私文件夹保护弹窗（需验证原密码）
     privateRemoveTarget?.let { (fullPath, dirName) ->
-        AlertDialog(
-            onDismissRequest = { privateRemoveTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("取消隐私保护「$dirName」", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "取消隐私保护「$dirName」", "解除保护", onDismiss = { privateRemoveTarget = null }, password = true,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("请输入原隐私密码以解除该文件夹的密码锁：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = privateRemovePwd,
-                        onValueChange = { privateRemovePwd = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("原隐私密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
+                    FileInput(privateRemovePwd, "原隐私密码") { privateRemovePwd = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val pwd = privateRemovePwd
-                    if (pwd.isEmpty()) return@TextButton
-                    scope.launch {
-                        hubClient.removePrivateFolder(activeHost, config.hubPort, config.hubToken, fullPath, pwd)
-                            .onSuccess {
-                                val norm = if (fullPath == "/") "/" else fullPath.trimEnd('/')
-                                privatePaths = privatePaths - norm
-                                privatePathsLoaded = true
-                                unlockedPrivatePaths = unlockedPrivatePaths - norm
-                                studyStore.updatePrivatePathsAndPurge(privatePaths)
-                                privateRemoveTarget = null
-                                privateRemovePwd = ""
-                                Toast.makeText(context, "已取消「$dirName」隐私保护", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure {
-                                Toast.makeText(context, it.message ?: "密码错误", Toast.LENGTH_SHORT).show()
-                            }
-                    }
-                }) { Text("解除保护", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { privateRemoveTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            val pwd = privateRemovePwd
+            if (pwd.isEmpty()) return@FileActionDialog
+            scope.launch {
+                hubClient.removePrivateFolder(activeHost, config.hubPort, config.hubToken, fullPath, pwd)
+                    .onSuccess {
+                        val norm = if (fullPath == "/") "/" else fullPath.trimEnd('/')
+                        privatePaths = privatePaths - norm
+                        privatePathsLoaded = true
+                        unlockedPrivatePaths = unlockedPrivatePaths - norm
+                        studyStore.updatePrivatePathsAndPurge(privatePaths)
+                        privateRemoveTarget = null
+                        privateRemovePwd = ""
+                        toast("已取消「$dirName」隐私保护")
+                    }
+                    .onFailure { toast(it.message ?: "密码错误") }
+            }
+        }
     }
 
     fun openGalleryAt(clickedName: String) {
@@ -1852,13 +1624,11 @@ private fun AccountFilesScreen(
             pairs
         }
         val items = sortedPairs.map { (img, dateInfo) ->
-            val fp = if (currentPath == "/") "/${img.name}" else "${currentPath.trimEnd('/')}/${img.name}"
+            val fp = childPath(img.name)
             val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
             val previewW = if (activeRouteType == RouteType.TAILSCALE) 1200 else 1600
             GalleryPhotoItem(
-                name = img.name,
-                fullPath = fp,
-                thumbUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, thumbW),
+                name = img.name, fullPath = fp, thumbUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, thumbW),
                 previewUrl = buildThumbUrl(activeHost, config.hubPort, config.hubToken, fp, previewW),
                 dateTimeLabel = dateInfo.displayDateTime
             )
@@ -1884,11 +1654,7 @@ private fun AccountFilesScreen(
             }
             if (!protectedPath(fullPath)) {
                 val snapRes = hubClient.createFileVersionSnapshot(
-                    host = host,
-                    port = config.hubPort,
-                    token = config.hubToken,
-                    relPath = fullPath,
-                    deviceName = localDeviceName,
+                    host = host, port = config.hubPort, token = config.hubToken, relPath = fullPath, deviceName = localDeviceName,
                     note = "覆盖保存前自动备份"
                 )
                 if (snapRes.isFailure) {
@@ -1896,7 +1662,7 @@ private fun AccountFilesScreen(
                 }
                 if (snapRes.getOrDefault(false)) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "历史版本库已超过 512 MB 建议上限，可按需清理旧版", Toast.LENGTH_LONG).show()
+                        longToast("历史版本库已超过 512 MB 建议上限，可按需清理旧版")
                     }
                 }
             }
@@ -1951,7 +1717,7 @@ private fun AccountFilesScreen(
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val url = resolved ?: local?.let { Uri.fromFile(it).toString() }
             if (url == null) {
-                Toast.makeText(context, "无法获取文件，且没有可用的离线副本", Toast.LENGTH_SHORT).show()
+                toast("无法获取文件，且没有可用的离线副本")
                 return@launch
             }
             closeReaders()
@@ -1990,319 +1756,184 @@ private fun AccountFilesScreen(
         val pair = pendingCreatedFileToOpen ?: return@LaunchedEffect
         pendingCreatedFileToOpen = null
         // C4: 传入 known = null，强制获取远端真实 remoteModified，使新建空文档首次可直接覆盖保存
-        openFileFromWorkspace(
-            fullPath = pair.first,
-            name = pair.second,
-            size = 0L,
-            known = null
-        )
+        openFileFromWorkspace(fullPath = pair.first, name = pair.second, size = 0L, known = null)
     }
 
 
     fun pinFileOffline(item: NasFileItem, fullPath: String) {
-        if (!privatePathsLoaded || StudyWorkspaceStore.isPathProtected(fullPath, privatePaths)) {
-            return
-        }
+        if (!privatePathsLoaded || StudyWorkspaceStore.isPathProtected(fullPath, privatePaths)) return
         if (studyStore.isPinned(fullPath)) {
             studyStore.unpinOffline(fullPath)
-            Toast.makeText(context, "已取消离线常驻: ${item.name}", Toast.LENGTH_SHORT).show()
+            toast("已取消离线常驻: ${item.name}")
             return
         }
         scope.launch {
             val cached = withContext(Dispatchers.IO) { studyStore.resolveCachedFile(fullPath) }
             if (cached != null && cached.length() > 0L) {
                 withContext(Dispatchers.IO) { studyStore.pinOffline(fullPath, item.name, cached) }
-                Toast.makeText(context, "已标为离线常驻: ${item.name}", Toast.LENGTH_SHORT).show()
+                toast("已标为离线常驻: ${item.name}")
                 return@launch
             }
             busyLabel = "正在离线缓存：${item.name}"
             runCatching {
                 val url = resolveDirectOrFetchUrl(item, fullPath).getOrThrow()
-                val fetched = withContext(Dispatchers.IO) {
-                    OfficeDocumentCodec.fetchFileMultiThread(context, url, item.name)
-                }
+                val fetched = withContext(Dispatchers.IO) { OfficeDocumentCodec.fetchFileMultiThread(context, url, item.name) }
                 require(fetched.isFile && fetched.length() > 0L) { "下载文件为空" }
                 withContext(Dispatchers.IO) {
                     studyStore.putCacheFile(fullPath, fetched, pin = true, name = item.name)
                 }
             }.onSuccess {
-                Toast.makeText(context, "已标为离线常驻: ${item.name}", Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                Toast.makeText(context, "离线缓存失败: ${it.message}", Toast.LENGTH_LONG).show()
-            }
+                toast("已标为离线常驻: ${item.name}")
+            }.onFailure { longToast("离线缓存失败: ${it.message}") }
             busyLabel = null
         }
     }
 
 
+    fun downloadPreview(fullPath: String, name: String, requestClose: () -> Unit) {
+        requestClose()
+        TransferService.startDownload(context, fullPath, name)
+        toast("已转入后台下载: $name")
+    }
+
     AnimatedPreviewDialogHost(
-        targetState = previewHtml,
-        onDismissRequest = { previewHtml = null }
+        targetState = previewHtml, onDismissRequest = { previewHtml = null }
     ) { (name, url, fullPath), requestClose ->
         HtmlReaderDialog(
-            fileName = name,
-            fileUrl = url,
-            fullPath = fullPath,
+            fileName = name, fileUrl = url, fullPath = fullPath,
             onDocumentLoaded = { record(fullPath, name, PreviewKind.HTML, openedItem?.size ?: 0L) },
-            onDownload = {
-                requestClose()
-                TransferService.startDownload(context, fullPath, name)
-                Toast.makeText(context, "已转入后台下载: $name", Toast.LENGTH_SHORT).show()
-            },
-            onDismiss = requestClose
+            onDownload = { downloadPreview(fullPath, name, requestClose) }, onDismiss = requestClose
         )
     }
 
     AnimatedPreviewDialogHost(
-        targetState = previewEpub,
-        onDismissRequest = { previewEpub = null }
+        targetState = previewEpub, onDismissRequest = { previewEpub = null }
     ) { (name, url, fullPath), requestClose ->
         EpubReaderDialog(
-            fileName = name,
-            fileUrl = url,
-            fullPath = fullPath,
+            fileName = name, fileUrl = url, fullPath = fullPath,
             onDocumentLoaded = { record(fullPath, name, PreviewKind.EPUB, openedItem?.size ?: 0L) },
-            onDownload = {
-                requestClose()
-                TransferService.startDownload(context, fullPath, name)
-                Toast.makeText(context, "已转入后台下载: $name", Toast.LENGTH_SHORT).show()
-            },
-            onDismiss = requestClose
+            onDownload = { downloadPreview(fullPath, name, requestClose) }, onDismiss = requestClose
         )
     }
 
     AnimatedPreviewDialogHost(
-        targetState = previewArchive,
-        onDismissRequest = { previewArchive = null }
+        targetState = previewArchive, onDismissRequest = { previewArchive = null }
     ) { (name, url, fullPath), requestClose ->
         ZipBrowserDialog(
-            fileName = name,
-            fileUrl = url,
-            fullPath = fullPath,
+            fileName = name, fileUrl = url, fullPath = fullPath,
             onArchiveLoaded = { record(fullPath, name, PreviewKind.ARCHIVE, openedItem?.size ?: 0L) },
-            onDownload = {
-                requestClose()
-                TransferService.startDownload(context, fullPath, name)
-                Toast.makeText(context, "已转入后台下载: $name", Toast.LENGTH_SHORT).show()
-            },
-            onDismiss = requestClose
+            onDownload = { downloadPreview(fullPath, name, requestClose) }, onDismiss = requestClose
         )
     }
 
     // 打包压缩弹窗（可选 AES-256 加密密码）
     compressPromptTargets?.let { targets ->
-        AlertDialog(
-            onDismissRequest = { compressPromptTargets = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("打包压缩（${targets.size} 项）", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "打包压缩（${targets.size} 项）", if (compressPasswordInput.isNotEmpty()) "加密压缩" else "开始压缩",
+            onDismiss = { compressPromptTargets = null }, password = true,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "输入密码将生成 AES-256 加密 ZIP（兼容 7-Zip / WinRAR）；留空则普通压缩。",
-                        color = LiquidPalette.TextSecondary,
+                        "输入密码将生成 AES-256 加密 ZIP（兼容 7-Zip / WinRAR）；留空则普通压缩。", color = LiquidPalette.TextSecondary,
                         fontSize = 12.sp
                     )
-                    OutlinedTextField(
-                        value = compressPasswordInput,
-                        onValueChange = { compressPasswordInput = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("可选压缩密码（留空不加密）") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
+                    FileInput(compressPasswordInput, "可选压缩密码（留空不加密）") { compressPasswordInput = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val pwd = compressPasswordInput
-                    compressPromptTargets = null
-                    compressPasswordInput = ""
-                    startCompress(targets, pwd)
-                }) { Text(if (compressPasswordInput.isNotEmpty()) "加密压缩" else "开始压缩", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { compressPromptTargets = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            val pwd = compressPasswordInput
+            compressPromptTargets = null
+            compressPasswordInput = ""
+            startCompress(targets, pwd)
+        }
     }
 
     // 加密压缩包解压密码弹窗
     extractPasswordTarget?.let { (fullPath, fileName) ->
-        AlertDialog(
-            onDismissRequest = { extractPasswordTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("输入解压密码", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "输入解压密码", "解密解压", onDismiss = { extractPasswordTarget = null }, password = true,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("「$fileName」受密码保护，请输入密码在线解密解压：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = extractPasswordInput,
-                        onValueChange = { extractPasswordInput = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("解压密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
+                    FileInput(extractPasswordInput, "解压密码") { extractPasswordInput = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val pwd = extractPasswordInput
-                    if (pwd.isEmpty()) return@TextButton
-                    extractPasswordTarget = null
-                    extractPasswordInput = ""
-                    startExtract(fullPath, fileName, pwd)
-                }) { Text("解密解压", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { extractPasswordTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            val pwd = extractPasswordInput
+            if (pwd.isEmpty()) return@FileActionDialog
+            extractPasswordTarget = null
+            extractPasswordInput = ""
+            startExtract(fullPath, fileName, pwd)
+        }
     }
 
     // 文件夹 AES-256 保险箱加密弹窗
     vaultLockTarget?.let { (fullPath, dirName) ->
-        AlertDialog(
-            onDismissRequest = { vaultLockTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("加密文件夹「$dirName」", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "加密文件夹「$dirName」", "立即加密",
+            onDismiss = { vaultLockTarget = null }, password = true, accent = LiquidPalette.FireflyGold,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "使用 AES-256 将整个目录打包为「$dirName.vault.zip」保险箱，密码请务必牢记（服务器不存明文密码）。",
-                        color = LiquidPalette.TextSecondary,
+                        "使用 AES-256 将整个目录打包为「$dirName.vault.zip」保险箱，密码请务必牢记（服务器不存明文密码）。", color = LiquidPalette.TextSecondary,
                         fontSize = 12.sp
                     )
-                    OutlinedTextField(
-                        value = vaultLockPwd1,
-                        onValueChange = { vaultLockPwd1 = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("设置加密密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
-                    OutlinedTextField(
-                        value = vaultLockPwd2,
-                        onValueChange = { vaultLockPwd2 = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("再次确认密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = vaultLockRemoveSrc,
-                            onCheckedChange = { vaultLockRemoveSrc = it },
-                            colors = CheckboxDefaults.colors(checkedColor = LiquidPalette.FireflyTeal)
-                        )
-                        Text("加密落盘校验后删除原明文文件夹", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
-                    }
+                    FileInput(vaultLockPwd1, "设置加密密码") { vaultLockPwd1 = it }
+                    FileInput(vaultLockPwd2, "再次确认密码") { vaultLockPwd2 = it }
+                    RemovalOption("加密落盘校验后删除原明文文件夹", vaultLockRemoveSrc) { vaultLockRemoveSrc = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (vaultLockPwd1.length < 4) {
-                        Toast.makeText(context, "密码至少需要 4 位字符", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    if (vaultLockPwd1 != vaultLockPwd2) {
-                        Toast.makeText(context, "两次输入的密码不一致", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    val pwd = vaultLockPwd1
-                    val rm = vaultLockRemoveSrc
-                    vaultLockTarget = null
-                    vaultLockPwd1 = ""
-                    vaultLockPwd2 = ""
-                    startVaultLock(fullPath, dirName, pwd, rm)
-                }) { Text("立即加密", color = LiquidPalette.FireflyGold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { vaultLockTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            if (!passwordsMatch(vaultLockPwd1, vaultLockPwd2)) return@FileActionDialog
+            val pwd = vaultLockPwd1
+            val rm = vaultLockRemoveSrc
+            vaultLockTarget = null
+            vaultLockPwd1 = ""
+            vaultLockPwd2 = ""
+            startVaultLock(fullPath, dirName, pwd, rm)
+        }
     }
 
     // 保险箱解密解锁弹窗
     vaultUnlockTarget?.let { (fullPath, fileName) ->
-        AlertDialog(
-            onDismissRequest = { vaultUnlockTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            title = { Text("解锁加密保险箱", color = LiquidPalette.TextPrimary) },
-            text = {
+        FileActionDialog(
+            "解锁加密保险箱", "解锁还原", onDismiss = { vaultUnlockTarget = null }, password = true,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("输入密码将「$fileName」解密还原为正常文件夹：", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = vaultUnlockPwd,
-                        onValueChange = { vaultUnlockPwd = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(AppleInputRadius),
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("保险箱密码") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LiquidPalette.TextPrimary,
-                            unfocusedTextColor = LiquidPalette.TextPrimary,
-                            focusedBorderColor = LiquidPalette.FireflyTeal
-                        )
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = vaultUnlockRemoveVault,
-                            onCheckedChange = { vaultUnlockRemoveVault = it },
-                            colors = CheckboxDefaults.colors(checkedColor = LiquidPalette.FireflyTeal)
-                        )
-                        Text("解锁还原成功后删除原 .vault.zip 保险箱", color = LiquidPalette.TextPrimary, fontSize = 12.sp)
-                    }
+                    FileInput(vaultUnlockPwd, "保险箱密码") { vaultUnlockPwd = it }
+                    RemovalOption("解锁还原成功后删除原 .vault.zip 保险箱", vaultUnlockRemoveVault) { vaultUnlockRemoveVault = it }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val pwd = vaultUnlockPwd
-                    if (pwd.isEmpty()) return@TextButton
-                    val rm = vaultUnlockRemoveVault
-                    vaultUnlockTarget = null
-                    vaultUnlockPwd = ""
-                    startVaultUnlock(fullPath, fileName, pwd, rm)
-                }) { Text("解锁还原", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { vaultUnlockTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            val pwd = vaultUnlockPwd
+            if (pwd.isEmpty()) return@FileActionDialog
+            val rm = vaultUnlockRemoveVault
+            vaultUnlockTarget = null
+            vaultUnlockPwd = ""
+            startVaultUnlock(fullPath, fileName, pwd, rm)
+        }
+    }
+
+    @Composable
+    fun ItemAction(
+        text: String, icon: ImageVector, start: Color = LiquidPalette.InkGlassFill,
+        end: Color = LiquidPalette.InkGlassFill, modifier: Modifier = Modifier.fillMaxWidth(),
+        action: () -> Unit
+    ) {
+        LiquidGlassButton(text, icon, start, end, modifier = modifier) {
+            selectedItem = null
+            action()
+        }
     }
 
     selectedItem?.let { item ->
         ModalBottomSheet(
             onDismissRequest = { selectedItem = null },
             shape = RoundedCornerShape(topStart = AppleDockRadius, topEnd = AppleDockRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            contentColor = LiquidPalette.TextPrimary
+            containerColor = LiquidPalette.DialogSurface, contentColor = LiquidPalette.TextPrimary
         ) {
-            val fullPath = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+            val fullPath = childPath(item.name)
             val normFullPath = StudyWorkspaceStore.normalizeNasPath(fullPath)
             val isVaultItem = isVaultFile(item.name) || item.name.lowercase(Locale.ROOT).endsWith(".auvault")
             val isProtectedForPathCopy = isTrashMode ||
@@ -2310,9 +1941,7 @@ private fun AccountFilesScreen(
                 !privatePathsLoaded ||
                 StudyWorkspaceStore.isPathProtected(normFullPath, privatePaths)
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
                     .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -2324,28 +1953,12 @@ private fun AccountFilesScreen(
                         Text("原名称：${origin.originalName}", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
                     }
                     Text("原目录：${origin?.originalDir ?: "未显示"}", color = LiquidPalette.TextSecondary, fontSize = 12.sp)
-                    LiquidGlassButton(
-                        text = "还原到原目录",
-                        icon = Icons.Rounded.RestoreFromTrash,
-                        accentStart = Color(0xFF0EA5E9),
-                        accentEnd = LiquidPalette.FireflyTeal,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            selectedItem = null
-                            scope.launch { restoreFromTrash(item.name) }
-                        }
-                    )
-                    LiquidGlassButton(
-                        text = "永久彻底删除",
-                        icon = Icons.Rounded.DeleteForever,
-                        accentStart = Color(0xFFBE123C),
-                        accentEnd = Color(0xFF9F1239),
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            selectedItem = null
-                            scope.launch { deleteItemsWithTrash(listOf(item.name)) }
-                        }
-                    )
+                    ItemAction("还原到原目录", Icons.Rounded.RestoreFromTrash, Color(0xFF0EA5E9), LiquidPalette.FireflyTeal) {
+                        scope.launch { restoreFromTrash(item.name) }
+                    }
+                    ItemAction("永久彻底删除", Icons.Rounded.DeleteForever, Color(0xFFBE123C), Color(0xFF9F1239)) {
+                        scope.launch { deleteItemsWithTrash(listOf(item.name)) }
+                    }
                 } else {
                     if (!item.isDir) {
                         val kind = detectPreviewKind(item.name)
@@ -2367,139 +1980,67 @@ private fun AccountFilesScreen(
                         matchingDoc(fullPath)?.let { match ->
                             TextButton(onClick = { selectedItem = null; switchDoc(match) }) { Text(match.actionLabel) }
                         }
-                            LiquidGlassButton(
-                                text = previewLabel,
-                                icon = Icons.Rounded.PlayCircle,
-                                accentStart = Color(0xFF0EA5E9),
-                                accentEnd = LiquidPalette.FireflyTeal,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    if (kind == PreviewKind.IMAGE) {
-                                        openGalleryAt(item.name)
-                                    } else if (kind == PreviewKind.VIDEO || kind == PreviewKind.AUDIO) {
-                                        playMediaWithDirQueue(item, kind == PreviewKind.VIDEO, displayedFiles)
-                                    } else {
-                                    openFileFromWorkspace(fullPath, item.name, item.size, item)
-                                    }
+                            ItemAction(previewLabel, Icons.Rounded.PlayCircle, Color(0xFF0EA5E9), LiquidPalette.FireflyTeal) {
+                                if (kind == PreviewKind.IMAGE) {
+                                    openGalleryAt(item.name)
+                                } else if (kind == PreviewKind.VIDEO || kind == PreviewKind.AUDIO) {
+                                    playMediaWithDirQueue(item, kind == PreviewKind.VIDEO, displayedFiles)
+                                } else {
+                                openFileFromWorkspace(fullPath, item.name, item.size, item)
                                 }
-                            )
+                            }
                         }
                         if (isVaultFile(item.name)) {
-                            LiquidGlassButton(
-                                text = "解锁保险箱",
-                                icon = Icons.Rounded.LockOpen,
-                                accentStart = Color(0xFFD97706),
-                                accentEnd = Color(0xFFF59E0B),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    vaultUnlockPwd = ""
-                                    vaultUnlockRemoveVault = false
-                                    vaultUnlockTarget = fullPath to item.name
-                                }
-                            )
+                            ItemAction("解锁保险箱", Icons.Rounded.LockOpen, Color(0xFFD97706), Color(0xFFF59E0B)) {
+                                vaultUnlockPwd = ""
+                                vaultUnlockRemoveVault = false
+                                vaultUnlockTarget = fullPath to item.name
+                            }
                         }
                         if (isArchiveFile(item.name)) {
-                            LiquidGlassButton(
-                                text = "在线解压",
-                                icon = Icons.Rounded.Unarchive,
-                                accentStart = Color(0xFF7C3AED),
-                                accentEnd = Color(0xFF2563EB),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    startExtract(fullPath, item.name)
-                                }
-                            )
+                            ItemAction("在线解压", Icons.Rounded.Unarchive, Color(0xFF7C3AED), Color(0xFF2563EB)) {
+                                startExtract(fullPath, item.name)
+                            }
                         }
                         if (kind == PreviewKind.VIDEO || kind == PreviewKind.AUDIO) {
-                            LiquidGlassButton(
-                                text = "用外部播放器打开",
-                                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                                accentStart = Color(0x33475569),
-                                accentEnd = Color(0x33334155),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    scope.launch {
-                                        resolveDirectOrFetchUrl(item, fullPath)
-                                            .onSuccess { url -> openStreamInExternalApp(context, url, kind, item.name) }
-                                    }
+                            ItemAction("用外部播放器打开", Icons.AutoMirrored.Rounded.OpenInNew,
+                                Color(0x33475569), Color(0x33334155)) {
+                                scope.launch {
+                                    resolveDirectOrFetchUrl(item, fullPath)
+                                        .onSuccess { url -> openStreamInExternalApp(context, url, kind, item.name) }
                                 }
-                            )
+                            }
                         }
-                        LiquidGlassButton(
-                            text = "转发给其他应用",
-                            icon = Icons.Rounded.Share,
-                            accentStart = Color(0xFF0284C7),
-                            accentEnd = Color(0xFF0D9488),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                selectedItem = null
-                                startShareBatch(listOf(item))
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "后台下载",
-                            icon = Icons.Rounded.Download,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                selectedItem = null
-                                TransferService.startDownload(context, fullPath, item.name)
-                                Toast.makeText(context, "已转入后台下载", Toast.LENGTH_SHORT).show()
-                            }
-                        )
+                        ItemAction("转发给其他应用", Icons.Rounded.Share, Color(0xFF0284C7), Color(0xFF0D9488)) {
+                            startShareBatch(listOf(item))
+                        }
+                        ItemAction("后台下载", Icons.Rounded.Download) {
+                            TransferService.startDownload(context, fullPath, item.name)
+                            toast("已转入后台下载")
+                        }
                         if (!isProtectedForPathCopy) {
-                            LiquidGlassButton(
-                                text = "复制直链地址",
-                                icon = Icons.Rounded.Link,
-                                accentStart = Color(0x3338BDF8),
-                                accentEnd = Color(0x332DD4BF),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    scope.launch {
-                                        resolveDirectOrFetchUrl(item, fullPath)
-                                            .onSuccess { url ->
-                                                copyToClipboardSafe("url", url, "直链已复制")
-                                            }
-                                    }
+                            ItemAction("复制直链地址", Icons.Rounded.Link, Color(0x3338BDF8), Color(0x332DD4BF)) {
+                                scope.launch {
+                                    resolveDirectOrFetchUrl(item, fullPath)
+                                        .onSuccess { url ->
+                                            copyToClipboardSafe("url", url, "直链已复制")
+                                        }
                                 }
-                            )
+                            }
                         }
                     }
 
                     // 通用：仅非隐私/非回收站/非保险箱时展示复制文件名与复制网盘路径
                     if (!isProtectedForPathCopy) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LiquidGlassButton(
-                                text = "复制文件名",
-                                icon = Icons.Rounded.ContentCopy,
-                                accentStart = Color(0x2E38BDF8),
-                                accentEnd = Color(0x2E2DD4BF),
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (copyToClipboardSafe("filename", item.name, "已复制文件名")) {
-                                        selectedItem = null
-                                    }
-                                }
-                            )
-                            LiquidGlassButton(
-                                text = "复制网盘路径",
-                                icon = Icons.Rounded.ContentCopy,
-                                accentStart = Color(0x2E64748B),
-                                accentEnd = Color(0x2E475569),
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (copyToClipboardSafe("path", normFullPath, "已复制网盘路径")) {
-                                        selectedItem = null
-                                    }
-                                }
-                            )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidGlassButton("复制文件名", Icons.Rounded.ContentCopy,
+                                Color(0x2E38BDF8), Color(0x2E2DD4BF), modifier = Modifier.weight(1f)) {
+                                if (copyToClipboardSafe("filename", item.name, "已复制文件名")) selectedItem = null
+                            }
+                            LiquidGlassButton("复制网盘路径", Icons.Rounded.ContentCopy,
+                                Color(0x2E64748B), Color(0x2E475569), modifier = Modifier.weight(1f)) {
+                                if (copyToClipboardSafe("path", normFullPath, "已复制网盘路径")) selectedItem = null
+                            }
                         }
                     }
 
@@ -2508,46 +2049,22 @@ private fun AccountFilesScreen(
                         val normDir = if (fullPath == "/") "/" else fullPath.trimEnd('/')
                         val isPrivate = normDir in privatePaths
                         if (!isPrivate) {
-                            LiquidGlassButton(
-                                text = "设为隐私文件夹",
-                                icon = Icons.Rounded.Lock,
-                                accentStart = Color(0xFFD97706),
-                                accentEnd = Color(0xFFB45309),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    privateSetupPwd1 = ""
-                                    privateSetupPwd2 = ""
-                                    privateSetupTarget = normDir to item.name
-                                }
-                            )
+                            ItemAction("设为隐私文件夹", Icons.Rounded.Lock, Color(0xFFD97706), Color(0xFFB45309)) {
+                                privateSetupPwd1 = ""
+                                privateSetupPwd2 = ""
+                                privateSetupTarget = normDir to item.name
+                            }
                         } else {
                             if (normDir in unlockedPrivatePaths) {
-                                LiquidGlassButton(
-                                    text = "重新锁定文件夹",
-                                    icon = Icons.Rounded.Lock,
-                                    accentStart = Color(0xFFD97706),
-                                    accentEnd = Color(0xFFB45309),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        selectedItem = null
-                                        unlockedPrivatePaths = unlockedPrivatePaths - normDir
-                                        Toast.makeText(context, "已重新锁定「${item.name}」", Toast.LENGTH_SHORT).show()
-                                    }
-                                )
-                            }
-                            LiquidGlassButton(
-                                text = "取消隐私保护",
-                                icon = Icons.Rounded.LockOpen,
-                                accentStart = Color(0xFF0284C7),
-                                accentEnd = Color(0xFF0D9488),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    selectedItem = null
-                                    privateRemovePwd = ""
-                                    privateRemoveTarget = normDir to item.name
+                                ItemAction("重新锁定文件夹", Icons.Rounded.Lock, Color(0xFFD97706), Color(0xFFB45309)) {
+                                    unlockedPrivatePaths = unlockedPrivatePaths - normDir
+                                    toast("已重新锁定「${item.name}」")
                                 }
-                            )
+                            }
+                            ItemAction("取消隐私保护", Icons.Rounded.LockOpen, Color(0xFF0284C7), Color(0xFF0D9488)) {
+                                privateRemovePwd = ""
+                                privateRemoveTarget = normDir to item.name
+                            }
                         }
                     }
 
@@ -2556,182 +2073,102 @@ private fun AccountFilesScreen(
                         val isFav = favoriteItems.any { it.fullPath == normFullPath }
                         val isPinned = pinnedItems.any { it.fullPath == normFullPath }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LiquidGlassButton(
-                                text = if (isFav) "取消收藏" else "收藏",
-                                icon = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                accentStart = if (isFav) LiquidPalette.FireflyGold else LiquidPalette.SecondarySurface,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    val added = studyStore.toggleFavorite(normFullPath, item.name, item.isDir, item.size)
-                                    selectedItem = null
-                                    Toast.makeText(
-                                        context,
-                                        if (added) "已加入收藏夹" else "已移出收藏夹",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            )
+                            LiquidGlassButton(if (isFav) "取消收藏" else "收藏", if (isFav) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                if (isFav) LiquidPalette.FireflyGold else LiquidPalette.SecondarySurface, modifier = Modifier.weight(1f)) {
+                                val added = studyStore.toggleFavorite(normFullPath, item.name, item.isDir, item.size)
+                                selectedItem = null
+                                Toast.makeText(
+                                    context,
+                                    if (added) "已加入收藏夹" else "已移出收藏夹",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                             if (!item.isDir) {
-                                LiquidGlassButton(
-                                    text = if (isPinned) "取消离线常驻" else "标为离线常驻",
-                                    icon = Icons.Rounded.OfflinePin,
-                                    accentStart = if (isPinned) LiquidPalette.FireflyTeal else LiquidPalette.SecondarySurface,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        selectedItem = null
-                                        pinFileOffline(item, normFullPath)
-                                    }
-                                )
+                                ItemAction(if (isPinned) "取消离线常驻" else "标为离线常驻", Icons.Rounded.OfflinePin,
+                                    if (isPinned) LiquidPalette.FireflyTeal else LiquidPalette.SecondarySurface, modifier = Modifier.weight(1f)) {
+                                    pinFileOffline(item, normFullPath)
+                                }
                             }
                         }
                     }
 
                     // 属性统计与历史版本
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassButton(
-                            text = "查看属性",
-                            icon = Icons.Rounded.Info,
-                            accentStart = Color(0x3338BDF8),
-                            accentEnd = Color(0x332DD4BF),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedItem = null
-                                propertiesTarget = Triple(fullPath, item.name, item.isDir)
-                            }
-                        )
+                        ItemAction("查看属性", Icons.Rounded.Info,
+                            Color(0x3338BDF8), Color(0x332DD4BF), modifier = Modifier.weight(1f)) {
+                            propertiesTarget = Triple(fullPath, item.name, item.isDir)
+                        }
                         if (!item.isDir && !protectedPath(fullPath)) {
-                            LiquidGlassButton(
-                                text = "历史版本",
-                                icon = Icons.Rounded.History,
-                                accentStart = Color(0x33A855F7),
-                                accentEnd = Color(0x3338BDF8),
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    selectedItem = null
-                                    versionTarget = fullPath to item.name
-                                    versionLoading = true
-                                    versionError = null
-                                    versionResult = null
-                                    scope.launch {
-                                        hubClient.listFileVersions(activeHost, config.hubPort, config.hubToken, fullPath)
-                                            .onSuccess { versionResult = it }
-                                            .onFailure { versionError = it.message ?: "获取历史版本失败" }
-                                        versionLoading = false
-                                    }
+                            ItemAction("历史版本", Icons.Rounded.History,
+                                Color(0x33A855F7), Color(0x3338BDF8), modifier = Modifier.weight(1f)) {
+                                versionTarget = fullPath to item.name
+                                versionLoading = true
+                                versionError = null
+                                versionResult = null
+                                scope.launch {
+                                    hubClient.listFileVersions(activeHost, config.hubPort, config.hubToken, fullPath)
+                                        .onSuccess { versionResult = it }
+                                        .onFailure { versionError = it.message ?: "获取历史版本失败" }
+                                    versionLoading = false
                                 }
-                            )
+                            }
                         }
                     }
 
                     if (!protectedPath(fullPath) && !isTrashMode) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (item.isDir) {
-                                LiquidGlassButton(
-                                    text = "目录标色",
-                                    icon = Icons.Rounded.Palette,
-                                    accentStart = LiquidPalette.SecondarySurface,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        selectedItem = null
-                                        colorPickTarget = fullPath to item.name
-                                    }
-                                )
+                                ItemAction("目录标色", Icons.Rounded.Palette,
+                                    LiquidPalette.SecondarySurface, modifier = Modifier.weight(1f)) {
+                                    colorPickTarget = fullPath to item.name
+                                }
                             } else {
-                                LiquidGlassButton(
-                                    text = "文件标签",
-                                    icon = Icons.Rounded.Label,
-                                    accentStart = LiquidPalette.SecondarySurface,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        selectedItem = null
-                                        tagEditTarget = fullPath to item.name
-                                    }
-                                )
+                                ItemAction("文件标签", Icons.Rounded.Label,
+                                    LiquidPalette.SecondarySurface, modifier = Modifier.weight(1f)) {
+                                    tagEditTarget = fullPath to item.name
+                                }
                             }
                         }
                     }
 
                     // 网盘内文件操作：复制到目录 / 剪切 / 移动
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassButton(
-                            text = "复制到目录",
-                            icon = Icons.Rounded.ContentCopy,
-                            accentStart = Color(0xFF0369A1),
-                            accentEnd = Color(0xFF0284C7),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedItem = null
-                                clipboard = NasClipboard(currentPath, listOf(item.name), isCut = false)
-                                Toast.makeText(context, "已复制，进入目标目录点「粘贴」", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "剪切",
-                            icon = Icons.Rounded.ContentCut,
-                            accentStart = Color(0xFF4338CA),
-                            accentEnd = Color(0xFF6366F1),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedItem = null
-                                clipboard = NasClipboard(
-                                    currentPath,
-                                    listOf(item.name),
-                                    isCut = true,
-                                    dirNames = if (item.isDir) setOf(item.name) else emptySet()
-                                )
-                                Toast.makeText(context, "已剪切，进入目标目录点「粘贴」", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "移动",
-                            icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                            accentStart = Color(0xFF1D4ED8),
-                            accentEnd = Color(0xFF0284C7),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedItem = null
-                                moveTargets = listOf(item.name)
-                            }
-                        )
+                        ItemAction("复制到目录", Icons.Rounded.ContentCopy,
+                            Color(0xFF0369A1), Color(0xFF0284C7), modifier = Modifier.weight(1f)) {
+                            clipboard = NasClipboard(currentPath, listOf(item.name), isCut = false)
+                            toast("已复制，进入目标目录点「粘贴」")
+                        }
+                        ItemAction("剪切", Icons.Rounded.ContentCut,
+                            Color(0xFF4338CA), Color(0xFF6366F1), modifier = Modifier.weight(1f)) {
+                            clipboard = NasClipboard(
+                                currentPath,
+                                listOf(item.name),
+                                isCut = true, dirNames = if (item.isDir) setOf(item.name) else emptySet()
+                            )
+                            toast("已剪切，进入目标目录点「粘贴」")
+                        }
+                        ItemAction("移动", Icons.AutoMirrored.Rounded.DriveFileMove,
+                            Color(0xFF1D4ED8), Color(0xFF0284C7), modifier = Modifier.weight(1f)) {
+                            moveTargets = listOf(item.name)
+                        }
                     }
 
                     // 压缩 / 重命名 / 移入回收站
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassButton(
-                            text = "压缩",
-                            icon = Icons.Rounded.FolderZip,
-                            accentStart = Color(0xFF6D28D9),
-                            accentEnd = Color(0xFF4F46E5),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedItem = null
-                                compressPasswordInput = ""
-                                compressPromptTargets = listOf(item.name)
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "重命名",
-                            icon = Icons.Rounded.DriveFileRenameOutline,
-                            accentStart = Color(0xFF475569),
-                            accentEnd = Color(0xFF334155),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedItem = null
-                                renameTarget = item
-                                renameText = item.name
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "删除",
-                            icon = Icons.Rounded.Delete,
-                            accentStart = Color(0xFFBE123C),
-                            accentEnd = Color(0xFF9F1239),
-                            modifier = Modifier.weight(0.95f),
-                            onClick = {
-                                selectedItem = null
-                                scope.launch { deleteItemsWithTrash(listOf(item.name)) }
-                            }
-                        )
+                        ItemAction("压缩", Icons.Rounded.FolderZip,
+                            Color(0xFF6D28D9), Color(0xFF4F46E5), modifier = Modifier.weight(1f)) {
+                            compressPasswordInput = ""
+                            compressPromptTargets = listOf(item.name)
+                        }
+                        ItemAction("重命名", Icons.Rounded.DriveFileRenameOutline,
+                            Color(0xFF475569), Color(0xFF334155), modifier = Modifier.weight(1f)) {
+                            renameTarget = item
+                            renameText = item.name
+                        }
+                        ItemAction("删除", Icons.Rounded.Delete,
+                            Color(0xFFBE123C), Color(0xFF9F1239), modifier = Modifier.weight(0.95f)) {
+                            scope.launch { deleteItemsWithTrash(listOf(item.name)) }
+                        }
                     }
                 }
             }
@@ -2739,13 +2176,58 @@ private fun AccountFilesScreen(
     }
 
 
+    fun countLabel(label: String, count: Int) = if (count > 0) "$label ($count)" else label
+
+    fun canSaveDirPreference() = DirPreferenceEngine.isEligibleDirectory(
+        normPath = currentPath, isProtected = protectedPath(currentPath), isTrash = isTrashMode,
+        isSearchOrFilterActive = searchQuery.isNotBlank() || typeFilter != FileTypeFilter.ALL || globalSearchResults != null
+    )
+
+    fun thumbnail(item: NasFileItem, kind: PreviewKind): String {
+        if (item.isDir || (kind != PreviewKind.IMAGE && kind != PreviewKind.VIDEO)) return ""
+        val width = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
+        return buildThumbUrl(activeHost, config.hubPort, config.hubToken, childPath(item.name), width)
+    }
+
+    fun toggleItem(name: String, checked: Boolean) {
+        selectedNames = if (checked) selectedNames - name else selectedNames + name
+    }
+
+    fun longPressItem(item: NasFileItem, checked: Boolean, grid: Boolean) {
+        if (isTrashMode) return
+        val startListSelection = !grid && !multiSelectMode
+        multiSelectMode = true
+        if (startListSelection) selectedNames = setOf(item.name) else toggleItem(item.name, checked)
+    }
+
+    fun clickItem(item: NasFileItem, kind: PreviewKind, checked: Boolean, grid: Boolean) {
+        when {
+            multiSelectMode -> toggleItem(item.name, checked)
+            item.isDir && (grid || !isTrashMode) -> {
+                val next = childPath(item.name)
+                scope.launch { loadDir(next, false) }
+            }
+            isTrashMode -> selectedItem = item
+            kind == PreviewKind.IMAGE -> openGalleryAt(item.name)
+            (tablet || wide) && kind in listOf(PreviewKind.TEXT, PreviewKind.PDF, PreviewKind.OFFICE) ->
+                openFileFromWorkspace(TrashRecoveryEngine.joinPath(currentPath, item.name), item.name, item.size, item)
+            else -> selectedItem = item
+        }
+    }
+
+    @Composable
+    fun MediaTile(item: NasFileItem) {
+        val checked = item.name in selectedNames
+        val kind = if (item.isDir) PreviewKind.OTHER else detectPreviewKind(item.name)
+        GridMediaTile(
+            item, thumbnail(item, kind), kind == PreviewKind.VIDEO, checked, multiSelectMode,
+            onClick = { clickItem(item, kind, checked, grid = true) }, onLongClick = { longPressItem(item, checked, grid = true) }
+        )
+    }
+
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .predictiveBackGraphicsLayer(
-                    progress = dirBackProgress.value,
-                    swipeEdge = dirBackEdge,
-                    maxCornerDp = 28f
+            modifier = Modifier.fillMaxSize().predictiveBackGraphicsLayer(
+                    progress = dirBackProgress.value, swipeEdge = dirBackEdge, maxCornerDp = 28f
                 )
                 .graphicsLayer {
                     val s = dirEntryScale.value
@@ -2758,12 +2240,9 @@ private fun AccountFilesScreen(
         ) {
             // 顶部路径与操作栏（iOS 26 液态玻璃浮层顶栏）
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlassSurface(shape = RoundedCornerShape(AppleButtonRadius))
+                modifier = Modifier.fillMaxWidth().liquidGlassSurface(shape = RoundedCornerShape(AppleButtonRadius))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     if (multiSelectMode) {
@@ -2772,18 +2251,11 @@ private fun AccountFilesScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "已选择 ${effectiveSelected.size} 项",
-                                color = LiquidPalette.TextPrimary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "已选择 ${effectiveSelected.size} 项", color = LiquidPalette.TextPrimary, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "点击勾选或操作",
-                                color = LiquidPalette.TextSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
+                                text = "点击勾选或操作", color = LiquidPalette.TextSecondary, fontSize = 12.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -2805,17 +2277,11 @@ private fun AccountFilesScreen(
                             Text(
                                 text = folderTitle,
                                 color = if (isTrashMode) LiquidPalette.FireflyGold else LiquidPalette.TextPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                             if (currentPath != "/" && !isTrashMode) {
                                 Text(
-                                    text = currentPath,
-                                    color = LiquidPalette.TextSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
+                                    text = currentPath, color = LiquidPalette.TextSecondary, fontSize = 12.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -2853,48 +2319,29 @@ private fun AccountFilesScreen(
                                 Icon(Icons.Rounded.CreateNewFolder, contentDescription = "新建", tint = LiquidPalette.TextPrimary)
                             }
                             DropdownMenu(
-                                expanded = showCreateMenu,
-                                onDismissRequest = { showCreateMenu = false },
-                                shape = RoundedCornerShape(AppleButtonRadius),
-                                containerColor = LiquidPalette.DialogSurface,
+                                expanded = showCreateMenu, onDismissRequest = { showCreateMenu = false },
+                                shape = RoundedCornerShape(AppleButtonRadius), containerColor = LiquidPalette.DialogSurface,
                                 border = BorderStroke(1.dp, LiquidPalette.CardBorder)
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("新建文件夹", color = LiquidPalette.TextPrimary, fontSize = 14.sp) },
-                                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null, tint = LiquidPalette.FireflyGold, modifier = Modifier.size(18.dp)) },
-                                    onClick = {
-                                        showCreateMenu = false
-                                        createItemKind = io.github.auconputer.app.data.NewItemKind.FOLDER
-                                        createInitialBytes = ByteArray(0)
-                                        mkdirName = ""
-                                        mkdirError = null
-                                        showMkdirDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("新建文本文档 (.txt)", color = LiquidPalette.TextPrimary, fontSize = 14.sp) },
-                                    leadingIcon = { Icon(Icons.Rounded.Description, null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp)) },
-                                    onClick = {
-                                        showCreateMenu = false
-                                        createItemKind = io.github.auconputer.app.data.NewItemKind.TXT
-                                        createInitialBytes = ByteArray(0)
-                                        mkdirName = ""
-                                        mkdirError = null
-                                        showMkdirDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("新建 Markdown (.md)", color = LiquidPalette.TextPrimary, fontSize = 14.sp) },
-                                    leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp)) },
-                                    onClick = {
-                                        showCreateMenu = false
-                                        createItemKind = io.github.auconputer.app.data.NewItemKind.MARKDOWN
-                                        createInitialBytes = ByteArray(0)
-                                        mkdirName = ""
-                                        mkdirError = null
-                                        showMkdirDialog = true
-                                    }
-                                )
+                                @Composable
+                                fun CreateOption(kind: NewItemKind, title: String, icon: ImageVector) {
+                                    val tint = if (kind == NewItemKind.FOLDER) LiquidPalette.FireflyGold else LiquidPalette.FireflyTeal
+                                    DropdownMenuItem(
+                                        text = { Text(title, color = LiquidPalette.TextPrimary, fontSize = 14.sp) },
+                                        leadingIcon = { Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            showCreateMenu = false
+                                            createItemKind = kind
+                                            createInitialBytes = ByteArray(0)
+                                            mkdirName = ""
+                                            mkdirError = null
+                                            showMkdirDialog = true
+                                        }
+                                    )
+                                }
+                                CreateOption(NewItemKind.FOLDER, "新建文件夹", Icons.Rounded.CreateNewFolder)
+                                CreateOption(NewItemKind.TXT, "新建文本文档 (.txt)", Icons.Rounded.Description)
+                                CreateOption(NewItemKind.MARKDOWN, "新建 Markdown (.md)", Icons.Rounded.EditNote)
                                 DropdownMenuItem(
                                     text = { Text("从剪贴板新建文本", color = LiquidPalette.TextPrimary, fontSize = 14.sp) },
                                     leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp)) },
@@ -2903,9 +2350,9 @@ private fun AccountFilesScreen(
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                                         if (clipText.isBlank()) {
-                                            Toast.makeText(context, "剪贴板中没有文本内容", Toast.LENGTH_SHORT).show()
+                                            toast("剪贴板中没有文本内容")
                                         } else {
-                                            createItemKind = io.github.auconputer.app.data.NewItemKind.TXT
+                                            createItemKind = NewItemKind.TXT
                                             createInitialBytes = clipText.toByteArray(Charsets.UTF_8)
                                             val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US).format(java.util.Date())
                                             mkdirName = "剪贴板_$ts.txt"
@@ -2937,17 +2384,14 @@ private fun AccountFilesScreen(
                     if (globalSearchResults == null) {
                     Box {
                         ActionChip(
-                            label = "排序",
-                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            label = "排序", icon = Icons.AutoMirrored.Rounded.Sort,
                             highlighted = sortMode != FileSortMode.NAME_ASC || showSortMenu,
                             modifier = Modifier.semantics { contentDescription = sortMode.a11yDesc },
                             onClick = { showSortMenu = true }
                         )
                         DropdownMenu(
-                            expanded = showSortMenu,
-                            onDismissRequest = { showSortMenu = false },
-                            shape = RoundedCornerShape(AppleButtonRadius),
-                            containerColor = LiquidPalette.DialogSurface,
+                            expanded = showSortMenu, onDismissRequest = { showSortMenu = false },
+                            shape = RoundedCornerShape(AppleButtonRadius), containerColor = LiquidPalette.DialogSurface,
                             border = BorderStroke(1.dp, LiquidPalette.CardBorder)
                         ) {
                             FileSortMode.entries.forEach { mode ->
@@ -2964,10 +2408,8 @@ private fun AccountFilesScreen(
                                     trailingIcon = if (isSelected) {
                                         {
                                             Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = LiquidPalette.FireflyTeal,
-                                                modifier = Modifier.size(18.dp)
+                                                imageVector = Icons.Rounded.Check, contentDescription = null,
+                                                tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     } else null,
@@ -2978,13 +2420,7 @@ private fun AccountFilesScreen(
                                         if (viewMode == FileViewMode.TIMELINE) viewMode = FileViewMode.LIST
                                         sortMode = mode
                                         showSortMenu = false
-                                        val eligible = io.github.auconputer.app.data.DirPreferenceEngine.isEligibleDirectory(
-                                            normPath = currentPath,
-                                            isProtected = protectedPath(currentPath),
-                                            isTrash = isTrashMode,
-                                            isSearchOrFilterActive = searchQuery.isNotBlank() || typeFilter != FileTypeFilter.ALL || globalSearchResults != null
-                                        )
-                                        if (eligible) {
+                                        if (canSaveDirPreference()) {
                                             studyStore.saveDirPreference(currentPath, sortModeName = mode.name, viewModeName = viewMode.name)
                                         }
                                     }
@@ -2998,32 +2434,17 @@ private fun AccountFilesScreen(
                             ActionChip("多选", Icons.Rounded.Checklist, false) { multiSelectMode = true }
                         }
                     item {
-                        ActionChip(
-                            label = if (recentItems.isNotEmpty()) "最近 (${recentItems.size})" else "最近",
-                            icon = Icons.Rounded.History,
-                            highlighted = showRecentsSheet,
-                            onClick = { showRecentsSheet = true }
-                        )
+                        ActionChip(countLabel("最近", recentItems.size), Icons.Rounded.History, showRecentsSheet) { showRecentsSheet = true }
                     }
                     item {
                         ActionChip(label = "传输队列", icon = Icons.Rounded.Download, highlighted = showTransfers,
                             onClick = { showTransfers = true })
                     }
                     item {
-                        ActionChip(
-                            label = if (favoriteItems.isNotEmpty()) "收藏 (${favoriteItems.size})" else "收藏",
-                            icon = Icons.Rounded.StarOutline,
-                            highlighted = showFavoritesSheet,
-                            onClick = { showFavoritesSheet = true }
-                        )
+                        ActionChip(countLabel("收藏", favoriteItems.size), Icons.Rounded.StarOutline, showFavoritesSheet) { showFavoritesSheet = true }
                     }
                     item {
-                        ActionChip(
-                            label = if (pinnedItems.isNotEmpty()) "离线 (${pinnedItems.size})" else "离线",
-                            icon = Icons.Rounded.OfflinePin,
-                            highlighted = showPinnedSheet,
-                            onClick = { showPinnedSheet = true }
-                        )
+                        ActionChip(countLabel("离线", pinnedItems.size), Icons.Rounded.OfflinePin, showPinnedSheet) { showPinnedSheet = true }
                     }
                     item {
                         val vIcon = when (viewMode) {
@@ -3032,20 +2453,12 @@ private fun AccountFilesScreen(
                             FileViewMode.TIMELINE -> Icons.Rounded.PhotoLibrary
                         }
                         ActionChip(
-                            label = viewMode.label,
-                            icon = vIcon,
-                            highlighted = viewMode != FileViewMode.LIST,
+                            label = viewMode.label, icon = vIcon, highlighted = viewMode != FileViewMode.LIST,
                             onClick = {
                                 val vals = FileViewMode.entries
                                 val nextView = vals[(vals.indexOf(viewMode) + 1) % vals.size]
                                 viewMode = nextView
-                                val eligible = io.github.auconputer.app.data.DirPreferenceEngine.isEligibleDirectory(
-                                    normPath = currentPath,
-                                    isProtected = protectedPath(currentPath),
-                                    isTrash = isTrashMode,
-                                    isSearchOrFilterActive = searchQuery.isNotBlank() || typeFilter != FileTypeFilter.ALL || globalSearchResults != null
-                                )
-                                if (eligible) {
+                                if (canSaveDirPreference()) {
                                     studyStore.saveDirPreference(currentPath, viewModeName = nextView.name)
                                 }
                             }
@@ -3053,25 +2466,12 @@ private fun AccountFilesScreen(
                     }
                     if (!isTrashMode && !protectedPath(currentPath)) {
                         item {
-                            ActionChip(
-                                label = if (studyPairMode) "配对中" else "学习配对",
-                                icon = Icons.Rounded.AutoStories,
-                                highlighted = studyPairMode,
-                                onClick = { studyPairMode = !studyPairMode }
-                            )
+                            ActionChip(if (studyPairMode) "配对中" else "学习配对", Icons.Rounded.AutoStories, studyPairMode) { studyPairMode = !studyPairMode }
                         }
                         item {
                             Box {
-                                ActionChip(
-                                    label = activeTagFilter?.let { "#$it" } ?: "标签",
-                                    icon = Icons.Rounded.Label,
-                                    highlighted = activeTagFilter != null,
-                                    onClick = { showTagFilterMenu = true }
-                                )
-                                DropdownMenu(
-                                    expanded = showTagFilterMenu,
-                                    onDismissRequest = { showTagFilterMenu = false }
-                                ) {
+                                ActionChip(activeTagFilter?.let { "#$it" } ?: "标签", Icons.Rounded.Label, activeTagFilter != null) { showTagFilterMenu = true }
+                                DropdownMenu(expanded = showTagFilterMenu, onDismissRequest = { showTagFilterMenu = false }) {
                                     DropdownMenuItem(
                                         text = { Text(if (activeTagFilter == null) "全部文件（当前）" else "清除标签筛选") },
                                         onClick = {
@@ -3104,8 +2504,7 @@ private fun AccountFilesScreen(
                     }
                     item {
                         ActionChip(
-                            label = if (showSearchBar) "收起搜索" else "搜索",
-                            icon = Icons.Rounded.Search,
+                            label = if (showSearchBar) "收起搜索" else "搜索", icon = Icons.Rounded.Search,
                             highlighted = showSearchBar || searchQuery.isNotBlank(),
                             onClick = {
                                 showSearchBar = !showSearchBar
@@ -3118,29 +2517,10 @@ private fun AccountFilesScreen(
                     }
 
                     item {
-                        ActionChip(
-                            label = "相册备份",
-                            icon = Icons.Rounded.Backup,
-                            highlighted = extrasStore.photoAutoBackupEnabled,
-                            onClick = { showPhotoBackupDialog = true }
-                        )
+                        ActionChip("相册备份", Icons.Rounded.Backup, extrasStore.photoAutoBackupEnabled) { showPhotoBackupDialog = true }
                     }
-                    item {
-                        ActionChip(
-                            label = "离线下载",
-                            icon = Icons.Rounded.CloudDownload,
-                            highlighted = false,
-                            onClick = { showOfflineDialog = true }
-                        )
-                    }
-                    item {
-                        ActionChip(
-                            label = "回收站",
-                            icon = Icons.Rounded.DeleteOutline,
-                            highlighted = false,
-                            onClick = { scope.launch { loadDir(TRASH_DIR, true) } }
-                        )
-                    }
+                    item { ActionChip("离线下载", Icons.Rounded.CloudDownload, false) { showOfflineDialog = true } }
+                    item { ActionChip("回收站", Icons.Rounded.DeleteOutline, false) { scope.launch { loadDir(TRASH_DIR, true) } } }
                     }
                 }
             }
@@ -3148,13 +2528,11 @@ private fun AccountFilesScreen(
             // 搜索栏 + 模式切换（文件名 / 六科内容）+ 类型筛选胶囊
             if (showSearchBar && !isTrashMode) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
-                        modifier = Modifier
-                            .liquidGlassSurface(
+                        modifier = Modifier.liquidGlassSurface(
                                 shape = CircleShape,
                                 tintColor = if (!ftsContentMode) LiquidPalette.FireflyTeal.copy(alpha = 0.18f) else Color.Transparent
                             )
@@ -3167,8 +2545,7 @@ private fun AccountFilesScreen(
                         Text("文件名", color = if (!ftsContentMode) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary, fontSize = 12.sp)
                     }
                     Box(
-                        modifier = Modifier
-                            .liquidGlassSurface(
+                        modifier = Modifier.liquidGlassSurface(
                                 shape = CircleShape,
                                 tintColor = if (ftsContentMode) LiquidPalette.FireflyTeal.copy(alpha = 0.18f) else Color.Transparent
                             )
@@ -3202,15 +2579,10 @@ private fun AccountFilesScreen(
                     }
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .liquidGlassSurface(shape = RoundedCornerShape(AppleButtonRadius))
-                    ) {
+                    Box(modifier = Modifier.weight(1f).liquidGlassSurface(shape = RoundedCornerShape(AppleButtonRadius))) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = {
@@ -3224,26 +2596,21 @@ private fun AccountFilesScreen(
                             placeholder = {
                                 Text(
                                     if (ftsContentMode) "搜六科资料正文（如 渐开线齿轮）" else "搜索当前目录或全盘",
-                                    color = LiquidPalette.TextMuted,
-                                    fontSize = 12.sp
+                                    color = LiquidPalette.TextMuted, fontSize = 12.sp
                                 )
                             },
                             shape = RoundedCornerShape(AppleButtonRadius),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = LiquidPalette.TextPrimary,
-                                unfocusedTextColor = LiquidPalette.TextPrimary,
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent
+                                focusedTextColor = LiquidPalette.TextPrimary, unfocusedTextColor = LiquidPalette.TextPrimary,
+                                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     LiquidGlassButton(
                         text = if (searchingGlobal || ftsSearching) "..." else if (ftsContentMode) "搜正文" else "全盘搜",
-                        icon = Icons.Rounded.Search,
-                        enabled = !searchingGlobal && !ftsSearching && searchQuery.isNotBlank(),
+                        icon = Icons.Rounded.Search, enabled = !searchingGlobal && !ftsSearching && searchQuery.isNotBlank(),
                         onClick = {
                             if (ftsContentMode) {
                                 ftsSearching = true
@@ -3251,11 +2618,9 @@ private fun AccountFilesScreen(
                                     hubClient.searchFtsContent(activeHost, config.hubPort, config.hubToken, searchQuery.trim())
                                         .onSuccess { res ->
                                             ftsHits = res.hits
-                                            if (res.indexedDocs == 0) {
-                                                Toast.makeText(context, "尚未建立全文索引，请先点「索引目录」勾选学习文件夹", Toast.LENGTH_LONG).show()
-                                            }
+                                            if (res.indexedDocs == 0) longToast("尚未建立全文索引，请先点「索引目录」勾选学习文件夹")
                                         }
-                                        .onFailure { Toast.makeText(context, "全文搜索失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { toast("全文搜索失败: ${it.message}") }
                                     ftsSearching = false
                                 }
                             } else {
@@ -3263,7 +2628,7 @@ private fun AccountFilesScreen(
                                 scope.launch {
                                     hubClient.searchGlobal(activeHost, config.hubPort, config.hubToken, searchQuery.trim(), "/")
                                         .onSuccess { globalSearchResults = it }
-                                        .onFailure { Toast.makeText(context, "全盘搜索失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { toast("全盘搜索失败: ${it.message}") }
                                     searchingGlobal = false
                                 }
                             }
@@ -3276,9 +2641,7 @@ private fun AccountFilesScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = if (hitsList.isEmpty()) "未在已索引目录中找到匹配内容" else "内容命中 ${hitsList.size} 处（点击直达）",
-                                color = LiquidPalette.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                color = LiquidPalette.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium
                             )
                             if (hitsList.isNotEmpty()) {
                                 LazyColumn(
@@ -3287,9 +2650,7 @@ private fun AccountFilesScreen(
                                 ) {
                                     items(hitsList, key = { "${it.relPath}_${it.pageNum}_${it.lineNum}" }) { hit ->
                                         Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                                                 .background(Color.White.copy(alpha = 0.06f))
                                                 .clickable {
                                                     if (hit.kind == "pdf" && hit.pageNum > 0) {
@@ -3310,32 +2671,22 @@ private fun AccountFilesScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Text(
-                                                    text = hit.name,
-                                                    color = LiquidPalette.TextPrimary,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
+                                                    text = hit.name, color = LiquidPalette.TextPrimary, fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                                                 )
                                                 Text(
                                                     text = if (hit.kind == "pdf") "第 ${hit.pageNum} 页" else "第 ${hit.lineNum} 行",
-                                                    color = LiquidPalette.FireflyTeal,
-                                                    fontSize = 12.sp
+                                                    color = LiquidPalette.FireflyTeal, fontSize = 12.sp
                                                 )
                                             }
                                             Text(
-                                                text = hit.snippet,
-                                                color = LiquidPalette.TextSecondary,
-                                                fontSize = 12.sp,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
+                                                text = hit.snippet, color = LiquidPalette.TextSecondary, fontSize = 12.sp,
+                                                maxLines = 2, overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 text = hit.relPath.substringBeforeLast('/', "").ifBlank { "/" },
-                                                color = LiquidPalette.TextMuted,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
+                                                color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -3349,12 +2700,10 @@ private fun AccountFilesScreen(
                     items(FileTypeFilter.entries) { f ->
                         val sel = typeFilter == f
                         Box(
-                            modifier = Modifier
-                                .liquidGlassSurface(
+                            modifier = Modifier.liquidGlassSurface(
                                     shape = CircleShape,
                                     tintColor = if (sel) LiquidPalette.FireflyTeal.copy(alpha = 0.18f) else Color.Transparent
-                                )
-                                .clickable { typeFilter = f }
+                                ).clickable { typeFilter = f }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -3381,10 +2730,10 @@ private fun AccountFilesScreen(
                                 accentStart = Color(0xFF0284C7), accentEnd = LiquidPalette.FireflyTeal,
                                 modifier = Modifier.weight(1f), onClick = {
                                     val paths = chosenItems
-                                        .map { if (currentPath == "/") "/${it.name}" else "${currentPath.trimEnd('/')}/${it.name}" }
+                                        .map { childPath(it.name) }
                                         .filterNot { protectedPath(it) }
                                     if (paths.isEmpty()) {
-                                        Toast.makeText(context, "受保护路径不参与批量复制", Toast.LENGTH_SHORT).show()
+                                        toast("受保护路径不参与批量复制")
                                     } else {
                                         copyToClipboardSafe("nas_paths", paths.joinToString("\n"), "已复制 ${paths.size} 条路径", "复制失败")
                                         exitMultiSelect()
@@ -3393,7 +2742,7 @@ private fun AccountFilesScreen(
                             )
                         }
                         val favPaths = chosenItems
-                            .map { if (currentPath == "/") "/${it.name}" else "${currentPath.trimEnd('/')}/${it.name}" }
+                            .map { childPath(it.name) }
                             .filter { studyStore.isFavorite(it) }
                         if (favPaths.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
@@ -3402,102 +2751,60 @@ private fun AccountFilesScreen(
                                 accentStart = Color(0xFF64748B), accentEnd = Color(0xFF475569),
                                 modifier = Modifier.fillMaxWidth(), onClick = {
                                     favPaths.forEach { studyStore.removeFavorite(it) }
-                                    Toast.makeText(context, "已取消 ${favPaths.size} 项收藏", Toast.LENGTH_SHORT).show()
+                                    toast("已取消 ${favPaths.size} 项收藏")
                                     exitMultiSelect()
                                 }
                             )
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    LiquidGlassButton(
-                        text = "批量下载到手机 (${chosenItems.size} 项)",
-                        icon = Icons.Rounded.Download,
-                        accentStart = Color(0xFF0EA5E9),
-                        accentEnd = LiquidPalette.FireflyTeal,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val batch = chosenItems.map { item ->
-                                val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
-                                Triple(full, item.name, item.isDir)
-                            }
-                            exitMultiSelect()
-                            TransferService.startDownloadBatch(context, batch)
-                            Toast.makeText(context, "已加入后台批量下载 (${batch.size} 项)", Toast.LENGTH_SHORT).show()
+                    LiquidGlassButton("批量下载到手机 (${chosenItems.size} 项)", Icons.Rounded.Download,
+                        Color(0xFF0EA5E9), LiquidPalette.FireflyTeal, modifier = Modifier.fillMaxWidth()) {
+                        val batch = chosenItems.map { item ->
+                            val full = childPath(item.name)
+                            Triple(full, item.name, item.isDir)
                         }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassButton(
-                            text = "复制",
-                            icon = Icons.Rounded.ContentCopy,
-                            accentStart = Color(0xFF0369A1),
-                            accentEnd = Color(0xFF0284C7),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                clipboard = NasClipboard(currentPath, chosenNames, isCut = false)
-                                exitMultiSelect()
-                                Toast.makeText(context, "已复制 ${chosenNames.size} 项", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "剪切",
-                            icon = Icons.Rounded.ContentCut,
-                            accentStart = Color(0xFF4338CA),
-                            accentEnd = Color(0xFF6366F1),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                clipboard = NasClipboard(
-                                    currentPath,
-                                    chosenNames,
-                                    isCut = true,
-                                    dirNames = chosenItems.filter { it.isDir }.map { it.name }.toSet()
-                                )
-                                exitMultiSelect()
-                                Toast.makeText(context, "已剪切 ${chosenNames.size} 项", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "移动",
-                            icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                            accentStart = Color(0xFF1D4ED8),
-                            accentEnd = Color(0xFF0284C7),
-                            modifier = Modifier.weight(1f),
-                            onClick = { moveTargets = chosenNames }
-                        )
+                        exitMultiSelect()
+                        TransferService.startDownloadBatch(context, batch)
+                        toast("已加入后台批量下载 (${batch.size} 项)")
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassButton(
-                            text = "压缩",
-                            icon = Icons.Rounded.FolderZip,
-                            accentStart = Color(0xFF6D28D9),
-                            accentEnd = Color(0xFF4F46E5),
-                            modifier = Modifier.weight(0.95f),
-                            onClick = {
-                                exitMultiSelect()
-                                compressPasswordInput = ""
-                                compressPromptTargets = chosenNames
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "转发 (${chosenItems.count { !it.isDir }})",
-                            icon = Icons.Rounded.Share,
-                            accentStart = Color(0xFF0284C7),
-                            accentEnd = Color(0xFF0D9488),
-                            modifier = Modifier.weight(1.1f),
-                            onClick = {
-                                exitMultiSelect()
-                                startShareBatch(chosenItems)
-                            }
-                        )
-                        LiquidGlassButton(
-                            text = "删除",
-                            icon = Icons.Rounded.Delete,
-                            accentStart = Color(0xFFBE123C),
-                            accentEnd = Color(0xFF9F1239),
-                            modifier = Modifier.weight(0.95f),
-                            onClick = { showBatchDeleteConfirm = true }
-                        )
+                        LiquidGlassButton("复制", Icons.Rounded.ContentCopy,
+                            Color(0xFF0369A1), Color(0xFF0284C7), modifier = Modifier.weight(1f)) {
+                            clipboard = NasClipboard(currentPath, chosenNames, isCut = false)
+                            exitMultiSelect()
+                            toast("已复制 ${chosenNames.size} 项")
+                        }
+                        LiquidGlassButton("剪切", Icons.Rounded.ContentCut,
+                            Color(0xFF4338CA), Color(0xFF6366F1), modifier = Modifier.weight(1f)) {
+                            clipboard = NasClipboard(
+                                currentPath, chosenNames,
+                                isCut = true, dirNames = chosenItems.filter { it.isDir }.map { it.name }.toSet()
+                            )
+                            exitMultiSelect()
+                            toast("已剪切 ${chosenNames.size} 项")
+                        }
+                        LiquidGlassButton("移动", Icons.AutoMirrored.Rounded.DriveFileMove,
+                            Color(0xFF1D4ED8), Color(0xFF0284C7), modifier = Modifier.weight(1f)) { moveTargets = chosenNames
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidGlassButton("压缩", Icons.Rounded.FolderZip,
+                            Color(0xFF6D28D9), Color(0xFF4F46E5), modifier = Modifier.weight(0.95f)) {
+                            exitMultiSelect()
+                            compressPasswordInput = ""
+                            compressPromptTargets = chosenNames
+                        }
+                        LiquidGlassButton("转发 (${chosenItems.count { !it.isDir }})", Icons.Rounded.Share,
+                            Color(0xFF0284C7), Color(0xFF0D9488), modifier = Modifier.weight(1.1f)) {
+                            exitMultiSelect()
+                            startShareBatch(chosenItems)
+                        }
+                        LiquidGlassButton("删除", Icons.Rounded.Delete,
+                            Color(0xFFBE123C), Color(0xFF9F1239), modifier = Modifier.weight(0.95f)) { showBatchDeleteConfirm = true
+                        }
                     }
                 }
             }
@@ -3507,8 +2814,7 @@ private fun AccountFilesScreen(
                 if (!isTrashMode) {
                     LiquidGlassCard(contentPadding = 12.dp, tintColor = LiquidPalette.FireflyTeal.copy(alpha = 0.10f)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -3518,13 +2824,11 @@ private fun AccountFilesScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 LiquidGlassButton(
-                                    text = "粘贴到此",
-                                    icon = Icons.Rounded.ContentPaste,
-                                    accentStart = Color(0xFF0EA5E9),
+                                    text = "粘贴到此", icon = Icons.Rounded.ContentPaste, accentStart = Color(0xFF0EA5E9),
                                     accentEnd = LiquidPalette.FireflyTeal,
                                     onClick = {
                                         if (clip.isCut && clip.srcDir == currentPath) {
-                                            Toast.makeText(context, "请先进入其他目标文件夹再粘贴", Toast.LENGTH_SHORT).show()
+                                            toast("请先进入其他目标文件夹再粘贴")
                                             return@LiquidGlassButton
                                         }
                                         scope.launch {
@@ -3538,17 +2842,15 @@ private fun AccountFilesScreen(
                                                 if (clip.isCut) {
                                                     val moves = clip.names.map { n ->
                                                         val oldP = if (clip.srcDir == "/") "/$n" else "${clip.srcDir.trimEnd('/')}/$n"
-                                                        val newP = if (currentPath == "/") "/$n" else "${currentPath.trimEnd('/')}/$n"
-                                                        io.github.auconputer.app.data.PathMoveRecord(oldP, newP, isDir = n in clip.dirNames)
+                                                        val newP = childPath(n)
+                                                        PathMoveRecord(oldP, newP, isDir = n in clip.dirNames)
                                                     }
                                                     studyStore.migrateRecordsOnPathChange(moves)
                                                 }
                                                 clipboard = null
-                                                Toast.makeText(context, "已$verb ${clip.names.size} 项到 $currentPath", Toast.LENGTH_SHORT).show()
+                                                toast("已$verb ${clip.names.size} 项到 $currentPath")
                                                 loadDir(currentPath, true)
-                                            }.onFailure {
-                                                Toast.makeText(context, "粘贴失败: ${it.message}", Toast.LENGTH_LONG).show()
-                                            }
+                                            }.onFailure { longToast("粘贴失败: ${it.message}") }
                                         }
                                     }
                                 )
@@ -3564,19 +2866,14 @@ private fun AccountFilesScreen(
             if (transferState.active) {
                 LiquidGlassCard(contentPadding = 14.dp, tintColor = Color(0x222DD4BF)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         val verb = if (transferState.isUpload) "后台上传" else "后台下载"
                         Text(
                             text = "$verb ${transferState.indexLabel}${transferState.fileName}",
-                            color = LiquidPalette.TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            color = LiquidPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { TransferService.cancelCurrent(context) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Rounded.Cancel, contentDescription = "取消", tint = LiquidPalette.DangerCoral, modifier = Modifier.size(20.dp))
@@ -3586,8 +2883,7 @@ private fun AccountFilesScreen(
                     val pctInt = (transferState.progress * 100).toInt()
                     Text(
                         text = "${pctInt}% · ${TransferService.formatSpeed(transferState.speedBytesPerSec)} · ${TransferService.formatEta(transferState.etaSeconds)} (${TransferService.formatBytes(transferState.transferredBytes)} / ${TransferService.formatBytes(transferState.totalBytes)})",
-                        color = LiquidPalette.FireflyTeal,
-                        fontSize = 12.sp
+                        color = LiquidPalette.FireflyTeal, fontSize = 12.sp
                     )
                     Spacer(Modifier.height(8.dp))
                     LiquidProgressBar(progress = transferState.progress)
@@ -3636,8 +2932,7 @@ private fun AccountFilesScreen(
                             hit.dir.ifBlank { null }
                         }
                         LiquidGlassCard(
-                            cornerRadius = 24.dp,
-                            contentPadding = 12.dp,
+                            cornerRadius = 24.dp, contentPadding = 12.dp,
                             modifier = Modifier.combinedClickable(
                                 onClick = {
                                     if (navigateTarget != null) {
@@ -3648,9 +2943,7 @@ private fun AccountFilesScreen(
                                     }
                                 },
                                 onLongClick = {
-                                    if (canCopyHitPath) {
-                                        copyToClipboardSafe("path", candidateHitPath, "已复制网盘路径")
-                                    }
+                                    if (canCopyHitPath) copyToClipboardSafe("path", candidateHitPath, "已复制网盘路径")
                                 }
                             )
                         ) {
@@ -3662,7 +2955,7 @@ private fun AccountFilesScreen(
                                     modifier = Modifier.size(24.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(hit.name, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    WorkspaceItemName(hit.name)
                                     val dirLabel = if (hasExplicitDir) hit.dir else "未知目录"
                                     Text("$dirLabel · ${if (hit.isDir) "文件夹" else formatSize(hit.size)}", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -3672,10 +2965,8 @@ private fun AccountFilesScreen(
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = "复制网盘路径",
-                                            tint = LiquidPalette.TextSecondary,
-                                            modifier = Modifier.size(16.dp)
+                                            imageVector = Icons.Rounded.ContentCopy, contentDescription = "复制网盘路径",
+                                            tint = LiquidPalette.TextSecondary, modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
@@ -3695,16 +2986,13 @@ private fun AccountFilesScreen(
                                 compareByDescending<Pair<NasFileItem, PhotoDateInfo>> { it.second.dayKey }
                                     .thenByDescending { it.second.sortMillis }
                                     .thenBy { it.first.name }
-                            )
-                            .groupBy({ it.second.dayKey }, { it.first })
+                            ).groupBy({ it.second.dayKey }, { it.first })
                     } else emptyMap()
                 }
 
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    columns = GridCells.Fixed(3), modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (displayedFiles.isEmpty() && !loading && errorMsg == null) {
                         item(span = { GridItemSpan(3) }) {
@@ -3720,30 +3008,7 @@ private fun AccountFilesScreen(
                                 Text("文件夹 (${dirItems.size})", color = LiquidPalette.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        items(dirItems, key = { "dir_${it.name}" }) { dir ->
-                            val isChecked = dir.name in selectedNames
-                            GridMediaTile(
-                                item = dir,
-                                thumbUrl = "",
-                                isVideo = false,
-                                isChecked = isChecked,
-                                multiSelectMode = multiSelectMode,
-                                onClick = {
-                                    if (multiSelectMode) {
-                                        selectedNames = if (isChecked) selectedNames - dir.name else selectedNames + dir.name
-                                    } else {
-                                        val next = if (currentPath == "/") "/${dir.name}" else "${currentPath.trimEnd('/')}/${dir.name}"
-                                        scope.launch { loadDir(next, false) }
-                                    }
-                                },
-                                onLongClick = {
-                                    if (!isTrashMode) {
-                                        multiSelectMode = true
-                                        selectedNames = if (isChecked) selectedNames - dir.name else selectedNames + dir.name
-                                    }
-                                }
-                            )
-                        }
+                        items(dirItems, key = { "dir_${it.name}" }) { MediaTile(it) }
                     }
 
                     if (viewMode == FileViewMode.TIMELINE) {
@@ -3753,9 +3018,7 @@ private fun AccountFilesScreen(
                             val allDayChecked = dayNames.isNotEmpty() && dayNames.all { it in selectedNames }
                             item(span = { GridItemSpan(3) }, key = "hdr_$dayKey") {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 10.dp, bottom = 4.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3764,26 +3027,16 @@ private fun AccountFilesScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = friendlyTitle,
-                                            color = LiquidPalette.TextPrimary,
-                                            fontSize = 15.sp,
+                                            text = friendlyTitle, color = LiquidPalette.TextPrimary, fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        Text(
-                                            text = "${groupItems.size} 项",
-                                            color = LiquidPalette.TextMuted,
-                                            fontSize = 12.sp
-                                        )
+                                        Text(text = "${groupItems.size} 项", color = LiquidPalette.TextMuted, fontSize = 12.sp)
                                     }
                                     if (!isTrashMode) {
                                         Text(
-                                            text = if (allDayChecked) "取消全选" else "全选当天",
-                                            color = LiquidPalette.FireflyTeal,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(LiquidPalette.FireflyTeal.copy(alpha = 0.14f))
+                                            text = if (allDayChecked) "取消全选" else "全选当天", color = LiquidPalette.FireflyTeal,
+                                            fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier
+                                                .clip(CircleShape).background(LiquidPalette.FireflyTeal.copy(alpha = 0.14f))
                                                 .clickable {
                                                     if (!multiSelectMode) multiSelectMode = true
                                                     selectedNames = if (allDayChecked) {
@@ -3797,89 +3050,19 @@ private fun AccountFilesScreen(
                                     }
                                 }
                             }
-                            items(groupItems, key = { "tl_${it.name}" }) { item ->
-                                val isChecked = item.name in selectedNames
-                                val kind = detectPreviewKind(item.name)
-                                val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
-                                val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
-                                val tUrl = if (kind == PreviewKind.IMAGE || kind == PreviewKind.VIDEO) {
-                                    buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
-                                } else ""
-                                GridMediaTile(
-                                    item = item,
-                                    thumbUrl = tUrl,
-                                    isVideo = kind == PreviewKind.VIDEO,
-                                    isChecked = isChecked,
-                                    multiSelectMode = multiSelectMode,
-                                    onClick = {
-                                        if (multiSelectMode) {
-                                            selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
-                                        } else if (!isTrashMode && kind == PreviewKind.IMAGE) {
-                                            openGalleryAt(item.name)
-                                        } else {
-                                                if ((tablet || wide) && !isTrashMode && kind in listOf(PreviewKind.TEXT, PreviewKind.PDF, PreviewKind.OFFICE)) {
-                                        openFileFromWorkspace(TrashRecoveryEngine.joinPath(currentPath, item.name), item.name, item.size, item)
-                                    } else
-                                            selectedItem = item
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (!isTrashMode) {
-                                            multiSelectMode = true
-                                            selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
-                                        }
-                                    }
-                                )
-                            }
+                            items(groupItems, key = { "tl_${it.name}" }) { MediaTile(it) }
                         }
                     } else {
-                        items(fileItems, key = { "grid_${it.name}" }) { item ->
-                            val isChecked = item.name in selectedNames
-                            val kind = detectPreviewKind(item.name)
-                            val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
-                            val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
-                            val tUrl = if (kind == PreviewKind.IMAGE || kind == PreviewKind.VIDEO) {
-                                buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
-                            } else ""
-                            GridMediaTile(
-                                item = item,
-                                thumbUrl = tUrl,
-                                isVideo = kind == PreviewKind.VIDEO,
-                                isChecked = isChecked,
-                                multiSelectMode = multiSelectMode,
-                                onClick = {
-                                    if (multiSelectMode) {
-                                        selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
-                                    } else if (!isTrashMode && kind == PreviewKind.IMAGE) {
-                                        openGalleryAt(item.name)
-                                    } else {
-                                            if ((tablet || wide) && !isTrashMode && kind in listOf(PreviewKind.TEXT, PreviewKind.PDF, PreviewKind.OFFICE)) {
-                                        openFileFromWorkspace(TrashRecoveryEngine.joinPath(currentPath, item.name), item.name, item.size, item)
-                                    } else
-                                        selectedItem = item
-                                    }
-                                },
-                                onLongClick = {
-                                    if (!isTrashMode) {
-                                        multiSelectMode = true
-                                        selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
-                                    }
-                                }
-                            )
-                        }
+                        items(fileItems, key = { "grid_${it.name}" }) { MediaTile(it) }
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
+                LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     if (displayedFiles.isEmpty() && !loading && errorMsg == null) {
                         item {
                             Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = if (isTrashMode) "回收站为空" else "当前无匹配文件，点击右上角上传文件",
-                                    color = LiquidPalette.TextMuted,
+                                    text = if (isTrashMode) "回收站为空" else "当前无匹配文件，点击右上角上传文件", color = LiquidPalette.TextMuted,
                                     fontSize = 14.sp
                                 )
                             }
@@ -3888,142 +3071,60 @@ private fun AccountFilesScreen(
                     val pairEntries = if (
                         studyPairMode &&
                         !multiSelectMode &&
-                        io.github.auconputer.app.data.StudyPairCardEngine.isEligibleForPairing(
+                        StudyPairCardEngine.isEligibleForPairing(
                             currentPath,
                             protectedPath(currentPath),
                             isTrashMode
                         )
                     ) {
-                        io.github.auconputer.app.data.StudyPairCardEngine.buildStudyViewEntries(
+                        StudyPairCardEngine.buildStudyViewEntries(
                             items = displayedFiles.map { f ->
-                                io.github.auconputer.app.data.StudyFileRef(
-                                    name = f.name,
-                                    fullPath = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}",
-                                    isDir = f.isDir,
-                                    size = f.size,
+                                StudyFileRef(
+                                    name = f.name, fullPath = childPath(f.name), isDir = f.isDir, size = f.size,
                                     modified = f.modified
                                 )
                             },
-                            dirPath = currentPath,
-                            isProtected = protectedPath(currentPath),
-                            isTrash = isTrashMode
+                            dirPath = currentPath, isProtected = protectedPath(currentPath), isTrash = isTrashMode
                         )
                     } else null
-                    val pairedNames = pairEntries
-                        ?.filterIsInstance<io.github.auconputer.app.data.StudyViewEntry.PairedCard>()
-                        ?.flatMap { listOf(it.primary.name, it.secondary.name) }
-                        ?.toSet()
-                        ?: emptySet()
-                    if (pairEntries != null) {
-                        val pairedCards = pairEntries.filterIsInstance<io.github.auconputer.app.data.StudyViewEntry.PairedCard>()
-                        items(pairedCards, key = { "pair_${it.stem}" }) { pair ->
-                            StudyPairedItemCard(
-                                pair = pair,
-                                onOpenMd = { ref ->
-                                    val raw = displayedFiles.firstOrNull { it.name == ref.name }
-                                    openFileFromWorkspace(ref.fullPath, ref.name, ref.size, raw)
-                                },
-                                onOpenPdf = { ref ->
-                                    val raw = displayedFiles.firstOrNull { it.name == ref.name }
-                                    openFileFromWorkspace(ref.fullPath, ref.name, ref.size, raw)
-                                }
-                            )
+                    val pairedCards = pairEntries?.filterIsInstance<StudyViewEntry.PairedCard>().orEmpty()
+                    val pairedNames = pairedCards.flatMap { listOf(it.primary.name, it.secondary.name) }.toSet()
+                    items(pairedCards, key = { "pair_${it.stem}" }) { pair ->
+                        val openStudyFile: (StudyFileRef) -> Unit = { ref ->
+                            val raw = displayedFiles.firstOrNull { it.name == ref.name }
+                            openFileFromWorkspace(ref.fullPath, ref.name, ref.size, raw)
                         }
+                        StudyPairedItemCard(pair = pair, onOpenMd = openStudyFile, onOpenPdf = openStudyFile)
                     }
                     val listRenderFiles = if (pairedNames.isEmpty()) displayedFiles else displayedFiles.filter { it.name !in pairedNames }
                     items(listRenderFiles, key = { it.name }) { item ->
                         val isChecked = item.name in selectedNames
                         val kind = detectPreviewKind(item.name)
-                        val full = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
-                        val thumbW = if (activeRouteType == RouteType.TAILSCALE) 220 else 360
-                        val thumbUrl = if (!item.isDir && (kind == PreviewKind.IMAGE || kind == PreviewKind.VIDEO)) {
-                            buildThumbUrl(activeHost, config.hubPort, config.hubToken, full, thumbW)
-                        } else ""
+                        val thumbUrl = thumbnail(item, kind)
                         LiquidGlassCard(
-                            cornerRadius = 24.dp,
-                            contentPadding = 13.dp,
+                            cornerRadius = 24.dp, contentPadding = 13.dp,
                             tintColor = if (isChecked) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else Color.Transparent,
                             modifier = Modifier.combinedClickable(
-                                onClick = {
-                                    if (multiSelectMode) {
-                                        selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
-                                    } else if (item.isDir && !isTrashMode) {
-                                        val next = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
-                                        scope.launch { loadDir(next, false) }
-                                    } else if (!item.isDir && !isTrashMode && kind == PreviewKind.IMAGE) {
-                                        openGalleryAt(item.name)
-                                    } else if ((tablet || wide) && !isTrashMode && kind in listOf(PreviewKind.PDF, PreviewKind.TEXT, PreviewKind.OFFICE)) {
-                                        openFileFromWorkspace(TrashRecoveryEngine.joinPath(currentPath, item.name), item.name, item.size, item)
-                                    } else {
-                                        selectedItem = item
-                                    }
-                                },
-                                onLongClick = {
-                                    if (!isTrashMode) {
-                                        if (!multiSelectMode) {
-                                            multiSelectMode = true
-                                            selectedNames = setOf(item.name)
-                                        } else {
-                                            selectedNames = if (isChecked) selectedNames - item.name else selectedNames + item.name
-                                        }
-                                    }
-                                }
+                                onClick = { clickItem(item, kind, isChecked, grid = false) },
+                                onLongClick = { longPressItem(item, isChecked, grid = false) }
                             )
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (multiSelectMode) {
-                                    Icon(
-                                        imageVector = if (isChecked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                                        contentDescription = if (isChecked) "已勾选" else "未勾选",
-                                        tint = if (isChecked) LiquidPalette.FireflyTeal else LiquidPalette.TextMuted,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
+                                if (multiSelectMode) SelectionBadge(isChecked, Modifier.size(24.dp), grid = false)
                                 if (thumbUrl.isNotBlank()) {
                                     Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(14.dp))
+                                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
                                             .background(Color(0x28000000)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        val (fallbackIcon, fallbackTint) = pickFileIcon(item)
-                                        val listThumbReq = remember(thumbUrl) {
-                                            ImageRequest.Builder(context)
-                                                .data(thumbUrl)
-                                                .size(128, 128)
-                                                .precision(Precision.INEXACT)
-                                                .bitmapConfig(Bitmap.Config.RGB_565)
-                                                .allowRgb565(true)
-                                                .build()
-                                        }
-                                        SubcomposeAsyncImage(
-                                            model = listThumbReq,
-                                            contentDescription = item.name,
-                                            contentScale = ContentScale.Crop,
-                                            loading = { Icon(fallbackIcon, contentDescription = null, tint = fallbackTint, modifier = Modifier.size(22.dp)) },
-                                            error = { Icon(fallbackIcon, contentDescription = null, tint = fallbackTint, modifier = Modifier.size(22.dp)) },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        if (kind == PreviewKind.VIDEO) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(2.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xAA000000))
-                                                    .padding(2.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
-                                            }
-                                        }
+                                        FileThumbnail(item, thumbUrl, grid = false)
+                                        if (kind == PreviewKind.VIDEO) VideoBadge(Modifier.align(Alignment.BottomEnd), grid = false)
                                     }
                                 } else {
-                                    val normItemPath = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                                    val normItemPath = childPath(item.name)
                                     val isPrivDir = item.isDir && normItemPath in privatePaths
                                     val (icon, tint) = if (isPrivDir) {
                                         if (normItemPath in unlockedPrivatePaths) {
@@ -4044,14 +3145,10 @@ private fun AccountFilesScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = item.name,
-                                        color = LiquidPalette.TextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = item.name, color = LiquidPalette.TextPrimary, fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
-                                    val normItemPath = if (currentPath == "/") "/${item.name}" else "${currentPath.trimEnd('/')}/${item.name}"
+                                    val normItemPath = childPath(item.name)
                                     val sub = if (isTrashMode) {
                                         val origin = trashState.getOrigin(item.name)?.takeUnless { protectedPath(it.originalDir) }
                                         val dirStr = origin?.originalDir ?: "未显示"
@@ -4063,14 +3160,16 @@ private fun AccountFilesScreen(
                                     } else if (item.isDir && normItemPath in privatePaths) {
                                         if (normItemPath in unlockedPrivatePaths) "隐私文件夹 · 已解锁" else "隐私文件夹 · 已锁定"
                                     } else if (item.isDir) {
-                                        "文件夹"
+                                        ""
                                     } else {
                                         val tags = remember(tagVersion, activeTagScope, normItemPath, privatePaths) {
                                             tagStore.getFileTags(activeTagScope, normItemPath, privatePaths)
                                         }
                                         if (tags.isNotEmpty()) "${formatSize(item.size)} · ${tags.joinToString(" ") { "#$it" }}" else formatSize(item.size)
                                     }
-                                    Text(sub, color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (sub.isNotBlank()) {
+                                        Text(sub, color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                                 if (!multiSelectMode) {
                                     if (isTrashMode) {
@@ -4097,19 +3196,17 @@ private fun AccountFilesScreen(
 
 
     AnimatedPreviewDialogHost(
-        targetState = previewGallery,
-        onDismissRequest = { previewGallery = null }
+        targetState = previewGallery, onDismissRequest = { previewGallery = null }
     ) { (galleryItems, startIdx), requestClose ->
         ImagePreviewDialog(
 
             onImageDisplayed = { photo ->
                 record(photo.fullPath, photo.name, PreviewKind.IMAGE, files.firstOrNull { it.name == photo.name }?.size ?: 0L)
             },
-            photos = galleryItems,
-            initialIndex = startIdx,
+            photos = galleryItems, initialIndex = startIdx,
             onResolveOriginalUrl = { fullPath ->
                 val matched = files.firstOrNull { f ->
-                    val fp = if (currentPath == "/") "/${f.name}" else "${currentPath.trimEnd('/')}/${f.name}"
+                    val fp = childPath(f.name)
                     fp == fullPath
                 }
                 if (matched != null) {
@@ -4120,43 +3217,41 @@ private fun AccountFilesScreen(
             },
             onDownload = { photo ->
                 TransferService.startDownload(context, photo.fullPath, photo.name)
-                Toast.makeText(context, "已转入后台下载: ${photo.name}", Toast.LENGTH_SHORT).show()
+                toast("已转入后台下载: ${photo.name}")
             },
             onDismiss = requestClose
         )
     }
+    fun SplitDocKind.previewKind() = when (this) {
+        SplitDocKind.PDF -> PreviewKind.PDF
+        SplitDocKind.TEXT -> PreviewKind.TEXT
+        SplitDocKind.OFFICE -> PreviewKind.OFFICE
+        SplitDocKind.IMAGE -> PreviewKind.IMAGE
+    }
+
     fun enterDualSplitFrom(
         name: String,
         url: String,
         fullPath: String,
-        kind: io.github.auconputer.app.data.SplitDocKind
+        kind: SplitDocKind
     ) {
         val leftItem = openedItem ?: files.firstOrNull { it.name == name }
-        val leftSpec = io.github.auconputer.app.data.SplitDocSpec(
-            name = name,
-            url = url,
-            fullPath = fullPath,
-            kind = kind,
-            remoteSize = leftItem?.size ?: -1L,
-            remoteModified = leftItem?.modified.orEmpty(),
+        val leftSpec = SplitDocSpec(
+            name = name, url = url, fullPath = fullPath, kind = kind,
+            remoteSize = leftItem?.size ?: -1L, remoteModified = leftItem?.modified.orEmpty(),
             isProtected = protectedPath(fullPath)
         )
         val autoCompanion = matchingDoc(fullPath)
         closeReaders()
-        dualSplitSession = io.github.auconputer.app.data.DualSplitSession(
-            left = leftSpec,
-            right = null,
-            ratio = io.github.auconputer.app.data.DualSplitLogic.DEFAULT_RATIO
-        )
+        dualSplitSession = DualSplitSession(left = leftSpec, right = null, ratio = DualSplitLogic.DEFAULT_RATIO)
         if (autoCompanion != null) {
-            val rightKind = io.github.auconputer.app.data.DualSplitLogic.detectSplitKind(autoCompanion.targetItem.name)
+            val rightKind = DualSplitLogic.detectSplitKind(autoCompanion.targetItem.name)
             if (rightKind != null) {
                 scope.launch {
                     val rightPath = autoCompanion.targetFullPath
                     val localCached = withContext(Dispatchers.IO) {
                         studyStore.inspectCachedFile(
-                            rightPath,
-                            autoCompanion.targetItem.size,
+                            rightPath, autoCompanion.targetItem.size,
                             autoCompanion.targetItem.modified.takeIf { it.isNotBlank() }
                         ).takeIf { it.freshness == CacheFreshness.FRESH }?.file
                     }
@@ -4166,14 +3261,10 @@ private fun AccountFilesScreen(
                         val cur = dualSplitSession
                         if (cur != null && cur.left.fullPath == leftSpec.fullPath && cur.right == null) {
                             dualSplitSession = cur.copy(
-                                right = io.github.auconputer.app.data.SplitDocSpec(
-                                    name = autoCompanion.targetItem.name,
-                                    url = resolvedUrl,
-                                    fullPath = rightPath,
-                                    kind = rightKind,
-                                    remoteSize = autoCompanion.targetItem.size,
-                                    remoteModified = autoCompanion.targetItem.modified,
-                                    isProtected = protectedPath(rightPath)
+                                right = SplitDocSpec(
+                                    name = autoCompanion.targetItem.name, url = resolvedUrl, fullPath = rightPath,
+                                    kind = rightKind, remoteSize = autoCompanion.targetItem.size,
+                                    remoteModified = autoCompanion.targetItem.modified, isProtected = protectedPath(rightPath)
                                 )
                             )
                         }
@@ -4194,18 +3285,13 @@ private fun AccountFilesScreen(
     ) { (name, url, fullPath), requestClose ->
         val match = matchingDoc(fullPath)
         TextPreviewDialog(
-            fileName = name,
-            fileUrl = url,
-            fullPath = fullPath,
-            remoteSize = openedItem?.size ?: -1L,
-            remoteModified = openedItem?.modified.orEmpty(),
+            fileName = name, fileUrl = url, fullPath = fullPath,
+            remoteSize = openedItem?.size ?: -1L, remoteModified = openedItem?.modified.orEmpty(),
 
             onDocumentLoaded = { record(fullPath, name, PreviewKind.TEXT, openedItem?.size ?: 0L) },
-            companionLabel = match?.actionLabel,
-            onSwitchCompanion = match?.let { { switchDoc(it) } },
-            onOpenSplitView = { enterDualSplitFrom(name, url, fullPath, io.github.auconputer.app.data.SplitDocKind.TEXT) },
-            startInEditMode = textStartInEditMode,
-            initialHighlightLine = textInitialHighlightLine,
+            companionLabel = match?.actionLabel, onSwitchCompanion = match?.let { { switchDoc(it) } },
+            onOpenSplitView = { enterDualSplitFrom(name, url, fullPath, SplitDocKind.TEXT) },
+            startInEditMode = textStartInEditMode, initialHighlightLine = textInitialHighlightLine,
             initialSearchQuery = textInitialSearchQuery,
             onSaveToNas = { file, overwrite -> saveEditedFileToNas(fullPath, name, file, overwrite, openedItem) },
             onDismiss = requestClose
@@ -4242,52 +3328,33 @@ private fun AccountFilesScreen(
             }
         }
         PdfPreviewDialog(
-            fileName = name,
-            fileUrl = url,
-            fullPath = fullPath,
-            remoteSize = curSize,
-            remoteModified = curMod,
+            fileName = name, fileUrl = url, fullPath = fullPath, remoteSize = curSize, remoteModified = curMod,
 
             onSaveToNas = { file, overwrite -> saveEditedFileToNas(fullPath, name, file, overwrite, openedItem) },
             onDocumentLoaded = { record(fullPath, name, PreviewKind.PDF, openedItem?.size ?: 0L) },
-            companionLabel = match?.actionLabel,
-            onSwitchCompanion = match?.let { { switchDoc(it) } },
-            onOpenSplitView = { enterDualSplitFrom(name, url, fullPath, io.github.auconputer.app.data.SplitDocKind.PDF) },
-            initialPageOverride = pdfInitialPageOverride,
-            cloudRelayLabel = pdfCloudRelay?.first,
-            cloudRelayPage = pdfCloudRelay?.second,
-            onDismissCloudRelay = { pdfCloudRelay = null },
+            companionLabel = match?.actionLabel, onSwitchCompanion = match?.let { { switchDoc(it) } },
+            onOpenSplitView = { enterDualSplitFrom(name, url, fullPath, SplitDocKind.PDF) },
+            initialPageOverride = pdfInitialPageOverride, cloudRelayLabel = pdfCloudRelay?.first,
+            cloudRelayPage = pdfCloudRelay?.second, onDismissCloudRelay = { pdfCloudRelay = null },
             onPageProgressChanged = { pageIdx, totalPages ->
                 if (!protectedPath(fullPath) && activeHost.isNotBlank() && fingerprint.isNotBlank()) {
                     scope.launch {
                         hubClient.pushReadingProgress(
-                            activeHost,
-                            config.hubPort,
+                            activeHost, config.hubPort,
                             config.hubToken,
                             CloudReadingProgress(
-                                scopeKey = account,
-                                path = fullPath,
-                                kind = "PDF",
-                                position = pageIdx.toLong(),
+                                scopeKey = account, path = fullPath, kind = "PDF", position = pageIdx.toLong(),
                                 total = totalPages.toLong(),
                                 ratio = if (totalPages > 0) pageIdx.toDouble() / totalPages.toDouble() else 0.0,
-                                versionFingerprint = fingerprint,
-                                deviceId = localDeviceId,
-                                deviceName = localDeviceName,
+                                versionFingerprint = fingerprint, deviceId = localDeviceId, deviceName = localDeviceName,
                                 updatedAtMs = System.currentTimeMillis()
                             )
                         )
                     }
                 }
             },
-            onDownload = {
-                requestClose()
-                TransferService.startDownload(context, fullPath, name)
-                Toast.makeText(context, "已转入后台下载: $name", Toast.LENGTH_SHORT).show()
-            },
-            onOpenExternal = {
-                openStreamInExternalApp(context, url, PreviewKind.PDF, name)
-            },
+            onDownload = { downloadPreview(fullPath, name, requestClose) },
+            onOpenExternal = { openStreamInExternalApp(context, url, PreviewKind.PDF, name) },
             onDismiss = {
                 pdfInitialPageOverride = null
                 pdfCloudRelay = null
@@ -4298,10 +3365,7 @@ private fun AccountFilesScreen(
 
     versionTarget?.let { (vPath, vName) ->
         FileVersionsDialog(
-            fileName = vName,
-            loading = versionLoading,
-            result = versionResult,
-            errorMsg = versionError,
+            fileName = vName, loading = versionLoading, result = versionResult, errorMsg = versionError,
             busyVersionId = versionBusyId,
             onRefresh = {
                 versionLoading = true
@@ -4318,22 +3382,15 @@ private fun AccountFilesScreen(
                 scope.launch {
                     val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
                         .format(java.util.Date(entry.createdAtMs.coerceAtLeast(0L)))
-                    val outName = io.github.auconputer.app.data.EditDraftEngine.buildVersionDownloadFileName(vName, ts)
+                    val outName = EditDraftEngine.buildVersionDownloadFileName(vName, ts)
                     hubClient.downloadFileVersionToDownloads(
-                        context = context,
-                        host = activeHost,
-                        port = config.hubPort,
-                        token = config.hubToken,
-                        relPath = vPath,
-                        versionId = entry.versionId,
-                        fileName = outName
+                        context = context, host = activeHost, port = config.hubPort, token = config.hubToken, relPath = vPath,
+                        versionId = entry.versionId, fileName = outName
                     )
                         .onSuccess { savedRel ->
-                            Toast.makeText(context, "已下载旧版：$savedRel", Toast.LENGTH_LONG).show()
+                            longToast("已下载旧版：$savedRel")
                         }
-                        .onFailure {
-                            Toast.makeText(context, "下载失败: ${it.message}", Toast.LENGTH_LONG).show()
-                        }
+                        .onFailure { longToast("下载失败: ${it.message}") }
                     versionBusyId = null
                 }
             },
@@ -4342,10 +3399,10 @@ private fun AccountFilesScreen(
                 scope.launch {
                     hubClient.restoreFileVersionCopy(activeHost, config.hubPort, config.hubToken, vPath, entry.versionId)
                         .onSuccess { restoredName ->
-                            Toast.makeText(context, "已恢复为副本：$restoredName", Toast.LENGTH_LONG).show()
+                            longToast("已恢复为副本：$restoredName")
                             loadDir(currentPath, true)
                         }
-                        .onFailure { Toast.makeText(context, "恢复失败: ${it.message}", Toast.LENGTH_LONG).show() }
+                        .onFailure { longToast("恢复失败: ${it.message}") }
                     versionBusyId = null
                 }
             },
@@ -4357,7 +3414,7 @@ private fun AccountFilesScreen(
                             hubClient.listFileVersions(activeHost, config.hubPort, config.hubToken, vPath)
                                 .onSuccess { versionResult = it }
                         }
-                        .onFailure { Toast.makeText(context, "删除失败: ${it.message}", Toast.LENGTH_LONG).show() }
+                        .onFailure { longToast("删除失败: ${it.message}") }
                     versionBusyId = null
                 }
             },
@@ -4367,10 +3424,7 @@ private fun AccountFilesScreen(
 
     if (showFtsManager) {
         FtsIndexManagerDialog(
-            currentDir = currentPath,
-            status = ftsStatus,
-            loading = ftsStatusLoading,
-            rebuilding = ftsRebuilding,
+            currentDir = currentPath, status = ftsStatus, loading = ftsStatusLoading, rebuilding = ftsRebuilding,
             errorMsg = ftsError,
             onAddCurrentDir = {
                 val curDirs = ftsStatus?.dirs.orEmpty()
@@ -4381,7 +3435,7 @@ private fun AccountFilesScreen(
                     hubClient.saveFtsConfig(activeHost, config.hubPort, config.hubToken, next)
                         .onSuccess { updated ->
                             ftsStatus = (ftsStatus ?: FtsStatusResult()).copy(dirs = updated)
-                            Toast.makeText(context, "已加入索引目录：$currentPath", Toast.LENGTH_SHORT).show()
+                            toast("已加入索引目录：$currentPath")
                         }
                         .onFailure { ftsError = it.message ?: "保存目录失败" }
                     ftsStatusLoading = false
@@ -4407,7 +3461,7 @@ private fun AccountFilesScreen(
                     hubClient.rebuildFtsIndex(activeHost, config.hubPort, config.hubToken, forceFull)
                         .onSuccess { res ->
                             ftsStatus = res.copy(dirs = ftsStatus?.dirs.orEmpty())
-                            Toast.makeText(context, "全文索引已刷新：共 ${res.indexedDocs} 篇", Toast.LENGTH_SHORT).show()
+                            toast("全文索引已刷新：共 ${res.indexedDocs} 篇")
                         }
                         .onFailure { ftsError = it.message ?: "刷新索引失败" }
                     ftsRebuilding = false
@@ -4418,114 +3472,80 @@ private fun AccountFilesScreen(
     }
 
     AnimatedPreviewDialogHost(
-        targetState = previewOffice,
-        onDismissRequest = { previewOffice = null }
+        targetState = previewOffice, onDismissRequest = { previewOffice = null }
     ) { (name, url, fullPath), requestClose ->
         OfficePreviewDialog(
-            fileName = name,
-            fileUrl = url,
-            remoteSize = openedItem?.size ?: -1L,
-            remoteModified = openedItem?.modified.orEmpty(),
+            fileName = name, fileUrl = url,
+            remoteSize = openedItem?.size ?: -1L, remoteModified = openedItem?.modified.orEmpty(),
 
-            onDocumentLoaded = { record(fullPath, name, PreviewKind.OFFICE, openedItem?.size ?: 0L) },
-            fullPath = fullPath,
-            onOpenSplitView = { enterDualSplitFrom(name, url, fullPath, io.github.auconputer.app.data.SplitDocKind.OFFICE) },
-            onDownload = {
-                requestClose()
-                TransferService.startDownload(context, fullPath, name)
-                Toast.makeText(context, "已转入后台下载: $name", Toast.LENGTH_SHORT).show()
-            },
-            onOpenExternal = {
-                openStreamInExternalApp(context, url, PreviewKind.OFFICE, name)
-            },
+            onDocumentLoaded = { record(fullPath, name, PreviewKind.OFFICE, openedItem?.size ?: 0L) }, fullPath = fullPath,
+            onOpenSplitView = { enterDualSplitFrom(name, url, fullPath, SplitDocKind.OFFICE) },
+            onDownload = { downloadPreview(fullPath, name, requestClose) },
+            onOpenExternal = { openStreamInExternalApp(context, url, PreviewKind.OFFICE, name) },
             onSaveToNas = { file, overwrite -> saveEditedFileToNas(fullPath, name, file, overwrite, openedItem) },
             onDismiss = requestClose
         )
     }
 
     AnimatedPreviewDialogHost(
-        targetState = dualSplitSession,
-        onDismissRequest = { dualSplitSession = null }
+        targetState = dualSplitSession, onDismissRequest = { dualSplitSession = null }
     ) { splitSession, requestClose ->
         DualDocumentSplitDialog(
             session = splitSession,
             initialBrowseDir = splitSession.left.fullPath.substringBeforeLast('/', "").ifBlank { currentPath },
-            initialDirFiles = files,
-            isProtectedPath = ::protectedPath,
+            initialDirFiles = files, isProtectedPath = ::protectedPath,
             onListDirectory = { dirPath ->
                 client.listDir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, dirPath, refresh = false)
             },
             onResolveSplitDoc = { dirPath, item ->
                 runCatching {
-                    val kind = io.github.auconputer.app.data.DualSplitLogic.detectSplitKind(item.name)
+                    val kind = DualSplitLogic.detectSplitKind(item.name)
                         ?: error("暂不支持对照该文件格式")
-                    val fp = io.github.auconputer.app.data.DualSplitLogic.joinPath(dirPath, item.name)
+                    val fp = DualSplitLogic.joinPath(dirPath, item.name)
                     val localCached = withContext(Dispatchers.IO) {
                         studyStore.inspectCachedFile(
-                            fp,
-                            item.size,
+                            fp, item.size,
                             item.modified.takeIf { it.isNotBlank() }
                         ).takeIf { it.freshness == CacheFreshness.FRESH }?.file
                     }
                     val url = localCached?.let { Uri.fromFile(it).toString() }
                         ?: resolveDirectOrFetchUrl(item, fp).getOrThrow()
-                    io.github.auconputer.app.data.SplitDocSpec(
-                        name = item.name,
-                        url = url,
-                        fullPath = fp,
-                        kind = kind,
-                        remoteSize = item.size,
-                        remoteModified = item.modified,
-                        isProtected = protectedPath(fp)
+                    SplitDocSpec(
+                        name = item.name, url = url, fullPath = fp, kind = kind, remoteSize = item.size,
+                        remoteModified = item.modified, isProtected = protectedPath(fp)
                     )
                 }
             },
             onSaveToNas = { spec, editedFile, overwrite ->
                 val metaItem = NasFileItem(
-                    name = spec.name,
-                    size = spec.remoteSize.coerceAtLeast(0L),
-                    isDir = false,
-                    modified = spec.remoteModified
+                    name = spec.name, size = spec.remoteSize.coerceAtLeast(0L), isDir = false, modified = spec.remoteModified
                 )
                 saveEditedFileToNas(spec.fullPath, spec.name, editedFile, overwrite, metaItem)
             },
             onDocumentLoaded = { spec ->
-                val pk = when (spec.kind) {
-                    io.github.auconputer.app.data.SplitDocKind.PDF -> PreviewKind.PDF
-                    io.github.auconputer.app.data.SplitDocKind.TEXT -> PreviewKind.TEXT
-                    io.github.auconputer.app.data.SplitDocKind.OFFICE -> PreviewKind.OFFICE
-                    io.github.auconputer.app.data.SplitDocKind.IMAGE -> PreviewKind.IMAGE
-                }
+                val pk = spec.kind.previewKind()
                 record(spec.fullPath, spec.name, pk, spec.remoteSize.coerceAtLeast(0L))
             },
             onDownload = { spec ->
                 TransferService.startDownload(context, spec.fullPath, spec.name)
-                Toast.makeText(context, "已转入后台下载: ${spec.name}", Toast.LENGTH_SHORT).show()
+                toast("已转入后台下载: ${spec.name}")
             },
             onOpenExternal = { spec ->
-                val pk = when (spec.kind) {
-                    io.github.auconputer.app.data.SplitDocKind.PDF -> PreviewKind.PDF
-                    io.github.auconputer.app.data.SplitDocKind.TEXT -> PreviewKind.TEXT
-                    io.github.auconputer.app.data.SplitDocKind.OFFICE -> PreviewKind.OFFICE
-                    io.github.auconputer.app.data.SplitDocKind.IMAGE -> PreviewKind.IMAGE
-                }
+                val pk = spec.kind.previewKind()
                 openStreamInExternalApp(context, spec.url, pk, spec.name)
             },
             onUpdateSession = { updated -> dualSplitSession = updated },
             onMaximizeSingle = { spec ->
                 dualSplitSession = null
                 openedItem = NasFileItem(
-                    name = spec.name,
-                    size = spec.remoteSize.coerceAtLeast(0L),
-                    isDir = false,
-                    modified = spec.remoteModified
+                    name = spec.name, size = spec.remoteSize.coerceAtLeast(0L), isDir = false, modified = spec.remoteModified
                 )
                 val triple = Triple(spec.name, spec.url, spec.fullPath)
                 when (spec.kind) {
-                    io.github.auconputer.app.data.SplitDocKind.PDF -> previewPdf = triple
-                    io.github.auconputer.app.data.SplitDocKind.TEXT -> previewText = triple
-                    io.github.auconputer.app.data.SplitDocKind.OFFICE -> previewOffice = triple
-                    io.github.auconputer.app.data.SplitDocKind.IMAGE -> previewGallery = listOf(
+                    SplitDocKind.PDF -> previewPdf = triple
+                    SplitDocKind.TEXT -> previewText = triple
+                    SplitDocKind.OFFICE -> previewOffice = triple
+                    SplitDocKind.IMAGE -> previewGallery = listOf(
                         GalleryPhotoItem(spec.name, spec.fullPath, spec.url, spec.url)
                     ) to 0
                 }
@@ -4535,62 +3555,46 @@ private fun AccountFilesScreen(
     }
 
     if (showRecentsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showRecentsSheet = false },
-            shape = RoundedCornerShape(topStart = AppleDockRadius, topEnd = AppleDockRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            contentColor = LiquidPalette.TextPrimary
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        WorkspaceSheet(onDismiss = { showRecentsSheet = false }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("最近打开 (${recentItems.size})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    if (recentItems.isNotEmpty()) {
-                        TextButton(shape = CircleShape, onClick = { studyStore.clearRecent() }) {
-                            Text("清空", color = LiquidPalette.SystemRed, fontSize = 14.sp)
-                        }
+                Text("最近打开 (${recentItems.size})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (recentItems.isNotEmpty()) {
+                    TextButton(shape = CircleShape, onClick = { studyStore.clearRecent() }) {
+                        Text("清空", color = LiquidPalette.SystemRed, fontSize = 14.sp)
                     }
                 }
-                if (recentItems.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无最近打开记录", color = LiquidPalette.TextMuted, fontSize = 14.sp)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(recentItems, key = { it.fullPath }) { r ->
-                            LiquidGlassCard(
-                                cornerRadius = 22.dp,
-                                contentPadding = 12.dp,
-                                modifier = Modifier.clickable {
-                                    showRecentsSheet = false
-                                    openFileFromWorkspace(r.fullPath, r.name, r.size)
-                                }
+            }
+            if (recentItems.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                    Text("暂无最近打开记录", color = LiquidPalette.TextMuted, fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(recentItems, key = { it.fullPath }) { r ->
+                        LiquidGlassCard(
+                            cornerRadius = 22.dp, contentPadding = 12.dp,
+                            modifier = Modifier.clickable {
+                                showRecentsSheet = false
+                                openFileFromWorkspace(r.fullPath, r.name, r.size)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(Icons.Rounded.History, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(20.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(r.name, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${r.fullPath} · ${formatSize(r.size)}", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    IconButton(onClick = { studyStore.removeRecent(r.fullPath) }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "移除", tint = LiquidPalette.TextMuted, modifier = Modifier.size(16.dp))
-                                    }
+                                Icon(Icons.Rounded.History, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    WorkspaceItemName(r.name)
+                                    Text("${r.fullPath} · ${formatSize(r.size)}", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { studyStore.removeRecent(r.fullPath) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "移除", tint = LiquidPalette.TextMuted, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -4601,142 +3605,124 @@ private fun AccountFilesScreen(
     }
 
     if (showFavoritesSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showFavoritesSheet = false },
-            shape = RoundedCornerShape(topStart = AppleDockRadius, topEnd = AppleDockRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            contentColor = LiquidPalette.TextPrimary
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("收藏夹 (${favoriteItems.size})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                if (favoriteItems.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无收藏项目，可在文件或文件夹菜单中收藏", color = LiquidPalette.TextMuted, fontSize = 14.sp)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(favoriteItems, key = { it.fullPath }) { fav ->
-                            val isInvalid = fav.fullPath in invalidFavoritePaths
-                            LiquidGlassCard(
-                                cornerRadius = 22.dp,
-                                contentPadding = 12.dp,
-                                modifier = Modifier.clickable {
-                                    if (isInvalid) {
-                                        relocateFavTarget = fav
-                                        relocateInputPath = fav.fullPath
-                                        return@clickable
+        WorkspaceSheet(onDismiss = { showFavoritesSheet = false }) {
+            Text("收藏夹 (${favoriteItems.size})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            if (favoriteItems.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                    Text("暂无收藏项目，可在文件或文件夹菜单中收藏", color = LiquidPalette.TextMuted, fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(favoriteItems, key = { it.fullPath }) { fav ->
+                        val isInvalid = fav.fullPath in invalidFavoritePaths
+                        LiquidGlassCard(
+                            cornerRadius = 22.dp, contentPadding = 12.dp,
+                            modifier = Modifier.clickable {
+                                if (isInvalid) {
+                                    relocateFavTarget = fav
+                                    relocateInputPath = fav.fullPath
+                                    return@clickable
+                                }
+                                scope.launch {
+                                    if (activeHost.isBlank()) {
+                                        toast("暂时无法连接")
+                                        return@launch
                                     }
-                                    scope.launch {
-                                        if (activeHost.isBlank()) {
-                                            Toast.makeText(context, "暂时无法连接", Toast.LENGTH_SHORT).show()
-                                            return@launch
-                                        }
-                                        val probeRes = if (fav.isDir) {
-                                            client.listDir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fav.fullPath, refresh = false)
-                                                .map { Unit }
+                                    val probeRes = if (fav.isDir) {
+                                        client.listDir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fav.fullPath, refresh = false)
+                                            .map { Unit }
+                                    } else {
+                                        client.getFileItemMeta(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fav.fullPath)
+                                            .map { Unit }
+                                    }
+                                    probeRes.onSuccess {
+                                        invalidFavoritePaths = invalidFavoritePaths - fav.fullPath
+                                        showFavoritesSheet = false
+                                        if (fav.isDir) {
+                                            loadDir(fav.fullPath, false)
                                         } else {
-                                            client.getFileItemMeta(activeHost, config.nasPort, config.nasUsername, config.nasPassword, fav.fullPath)
-                                                .map { Unit }
+                                            openFileFromWorkspace(fav.fullPath, fav.name, fav.size)
                                         }
-                                        probeRes.onSuccess {
-                                            invalidFavoritePaths = invalidFavoritePaths - fav.fullPath
-                                            showFavoritesSheet = false
-                                            if (fav.isDir) {
-                                                loadDir(fav.fullPath, false)
-                                            } else {
-                                                openFileFromWorkspace(fav.fullPath, fav.name, fav.size)
-                                            }
-                                        }.onFailure { err ->
-                                            val kind = io.github.auconputer.app.data.FavoriteOrderingAndProbeEngine.classifyOpenFailure(err.message)
-                                            if (kind == io.github.auconputer.app.data.FavoriteProbeFailureKind.NOT_FOUND) {
-                                                invalidFavoritePaths = invalidFavoritePaths + fav.fullPath
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                io.github.auconputer.app.data.FavoriteOrderingAndProbeEngine.userMessageForFailure(kind),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                    }.onFailure { err ->
+                                        val kind = FavoriteOrderingAndProbeEngine.classifyOpenFailure(err.message)
+                                        if (kind == FavoriteProbeFailureKind.NOT_FOUND) {
+                                            invalidFavoritePaths = invalidFavoritePaths + fav.fullPath
                                         }
+                                        Toast.makeText(
+                                            context,
+                                            FavoriteOrderingAndProbeEngine.userMessageForFailure(kind),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 }
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (fav.isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
+                                        contentDescription = null,
+                                        tint = when {
+                                            isInvalid -> LiquidPalette.DangerCoral
+                                            fav.isDir -> LiquidPalette.FireflyGold
+                                            else -> LiquidPalette.FireflyTeal
+                                        },
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (fav.pinned) {
+                                                Text("置顶", color = LiquidPalette.FireflyGold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            WorkspaceItemName(fav.name)
+                                        }
+                                        Text(
+                                            if (isInvalid) "源文件不存在 · ${fav.fullPath}"
+                                            else if (fav.isDir) fav.fullPath
+                                            else "${fav.fullPath} · ${formatSize(fav.size)}",
+                                            color = if (isInvalid) LiquidPalette.DangerCoral else LiquidPalette.TextMuted,
+                                            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { studyStore.toggleFavoritePinned(fav.fullPath) },
+                                        modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (fav.isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
-                                            contentDescription = null,
-                                            tint = when {
-                                                isInvalid -> LiquidPalette.DangerCoral
-                                                fav.isDir -> LiquidPalette.FireflyGold
-                                                else -> LiquidPalette.FireflyTeal
-                                            },
-                                            modifier = Modifier.size(22.dp)
+                                            Icons.Rounded.PushPin, contentDescription = if (fav.pinned) "取消置顶" else "置顶",
+                                            tint = if (fav.pinned) LiquidPalette.FireflyGold else LiquidPalette.TextMuted,
+                                            modifier = Modifier.size(17.dp)
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                if (fav.pinned) {
-                                                    Text("置顶", color = LiquidPalette.FireflyGold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                Text(fav.name, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Text(
-                                                if (isInvalid) "源文件不存在 · ${fav.fullPath}"
-                                                else if (fav.isDir) fav.fullPath
-                                                else "${fav.fullPath} · ${formatSize(fav.size)}",
-                                                color = if (isInvalid) LiquidPalette.DangerCoral else LiquidPalette.TextMuted,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { studyStore.toggleFavoritePinned(fav.fullPath) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.PushPin,
-                                                contentDescription = if (fav.pinned) "取消置顶" else "置顶",
-                                                tint = if (fav.pinned) LiquidPalette.FireflyGold else LiquidPalette.TextMuted,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                invalidFavoritePaths = invalidFavoritePaths - fav.fullPath
-                                                studyStore.removeFavorite(fav.fullPath)
-                                            },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Star, contentDescription = "移除收藏", tint = LiquidPalette.FireflyGold, modifier = Modifier.size(18.dp))
-                                        }
                                     }
-                                    if (isInvalid) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            TextButton(onClick = {
-                                                relocateFavTarget = fav
-                                                relocateInputPath = fav.fullPath
-                                            }) {
-                                                Text("重新定位", color = LiquidPalette.FireflyTeal, fontSize = 13.sp)
-                                            }
-                                            TextButton(onClick = {
-                                                invalidFavoritePaths = invalidFavoritePaths - fav.fullPath
-                                                studyStore.removeFavorite(fav.fullPath)
-                                            }) {
-                                                Text("移除记录", color = LiquidPalette.DangerCoral, fontSize = 13.sp)
-                                            }
+                                    IconButton(
+                                        onClick = {
+                                            invalidFavoritePaths = invalidFavoritePaths - fav.fullPath
+                                            studyStore.removeFavorite(fav.fullPath)
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Star, contentDescription = "移除收藏", tint = LiquidPalette.FireflyGold, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (isInvalid) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = {
+                                            relocateFavTarget = fav
+                                            relocateInputPath = fav.fullPath
+                                        }) {
+                                            Text("重新定位", color = LiquidPalette.FireflyTeal, fontSize = 13.sp)
+                                        }
+                                        TextButton(onClick = {
+                                            invalidFavoritePaths = invalidFavoritePaths - fav.fullPath
+                                            studyStore.removeFavorite(fav.fullPath)
+                                        }) {
+                                            Text("移除记录", color = LiquidPalette.DangerCoral, fontSize = 13.sp)
                                         }
                                     }
                                 }
@@ -4749,120 +3735,87 @@ private fun AccountFilesScreen(
     }
 
     relocateFavTarget?.let { targetFav ->
-        AlertDialog(
-            onDismissRequest = { relocateFavTarget = null },
-            shape = RoundedCornerShape(AppleCardRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            titleContentColor = LiquidPalette.TextPrimary,
-            title = { Text("重新定位收藏项", fontWeight = FontWeight.Bold) },
-            text = {
+        FileActionDialog(
+            "重新定位收藏项", "确认定位并打开", onDismiss = { relocateFavTarget = null },
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("输入新路径（如 /学习资料/数学.pdf），不会删除任何 NAS 文件。", color = LiquidPalette.TextSecondary, fontSize = 13.sp)
                     OutlinedTextField(
-                        value = relocateInputPath,
-                        onValueChange = { relocateInputPath = it },
-                        singleLine = true,
+                        value = relocateInputPath, onValueChange = { relocateInputPath = it }, singleLine = true,
                         shape = RoundedCornerShape(AppleInputRadius),
-                        placeholder = { Text("/目录/文件名", color = LiquidPalette.TextMuted) },
-                        modifier = Modifier.fillMaxWidth()
+                        placeholder = { Text("/目录/文件名", color = LiquidPalette.TextMuted) }, modifier = Modifier.fillMaxWidth()
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val normNew = StudyWorkspaceStore.normalizeNasPath(relocateInputPath)
-                    if (normNew.isBlank() || activeHost.isBlank()) {
-                        Toast.makeText(context, "请输入有效路径", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    if (protectedPath(normNew)) {
-                        Toast.makeText(context, "受保护或隐私路径不支持收藏重定位", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    scope.launch {
-                        val checkRes = if (targetFav.isDir) {
-                            client.listDir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, normNew, refresh = true)
-                                .map { NasFileItem(normNew.substringAfterLast('/').ifBlank { "/" }, 0L, true, "") }
-                        } else {
-                            client.getFileItemMeta(activeHost, config.nasPort, config.nasUsername, config.nasPassword, normNew)
-                        }
-                        checkRes.onSuccess { meta ->
-                            val newName = meta.name.ifBlank { normNew.substringAfterLast('/') }
-                            studyStore.relocateFavorite(targetFav.fullPath, normNew, newName, meta.isDir, meta.size)
-                            invalidFavoritePaths = invalidFavoritePaths - targetFav.fullPath
-                            relocateFavTarget = null
-                            showFavoritesSheet = false
-                            if (meta.isDir) {
-                                loadDir(normNew, false)
-                            } else {
-                                openFileFromWorkspace(normNew, newName, meta.size, meta)
-                            }
-                        }.onFailure { err ->
-                            val kind = io.github.auconputer.app.data.FavoriteOrderingAndProbeEngine.classifyOpenFailure(err.message)
-                            Toast.makeText(
-                                context,
-                                io.github.auconputer.app.data.FavoriteOrderingAndProbeEngine.userMessageForFailure(kind),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                }) { Text("确认定位并打开", color = LiquidPalette.FireflyTeal) }
-            },
-            dismissButton = {
-                TextButton(onClick = { relocateFavTarget = null }) { Text("取消", color = LiquidPalette.TextMuted) }
             }
-        )
+        ) {
+            val normNew = StudyWorkspaceStore.normalizeNasPath(relocateInputPath)
+            if (normNew.isBlank() || activeHost.isBlank()) {
+                toast("请输入有效路径")
+                return@FileActionDialog
+            }
+            if (protectedPath(normNew)) {
+                toast("受保护或隐私路径不支持收藏重定位")
+                return@FileActionDialog
+            }
+            scope.launch {
+                val checkRes = if (targetFav.isDir) {
+                    client.listDir(activeHost, config.nasPort, config.nasUsername, config.nasPassword, normNew, refresh = true)
+                        .map { NasFileItem(normNew.substringAfterLast('/').ifBlank { "/" }, 0L, true, "") }
+                } else {
+                    client.getFileItemMeta(activeHost, config.nasPort, config.nasUsername, config.nasPassword, normNew)
+                }
+                checkRes.onSuccess { meta ->
+                    val newName = meta.name.ifBlank { normNew.substringAfterLast('/') }
+                    studyStore.relocateFavorite(targetFav.fullPath, normNew, newName, meta.isDir, meta.size)
+                    invalidFavoritePaths = invalidFavoritePaths - targetFav.fullPath
+                    relocateFavTarget = null
+                    showFavoritesSheet = false
+                    if (meta.isDir) loadDir(normNew, false) else openFileFromWorkspace(normNew, newName, meta.size, meta)
+                }.onFailure { err ->
+                    val kind = FavoriteOrderingAndProbeEngine.classifyOpenFailure(err.message)
+                    Toast.makeText(
+                        context,
+                        FavoriteOrderingAndProbeEngine.userMessageForFailure(kind),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
     }
 
     if (showPinnedSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showPinnedSheet = false },
-            shape = RoundedCornerShape(topStart = AppleDockRadius, topEnd = AppleDockRadius),
-            containerColor = LiquidPalette.DialogSurface,
-            contentColor = LiquidPalette.TextPrimary
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("离线常驻 (${pinnedItems.size})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                if (pinnedItems.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无离线常驻文件，可在文件菜单中标为离线常驻", color = LiquidPalette.TextMuted, fontSize = 14.sp)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(pinnedItems, key = { it.fullPath }) { pin ->
-                            LiquidGlassCard(
-                                cornerRadius = 22.dp,
-                                contentPadding = 12.dp,
-                                modifier = Modifier.clickable {
-                                    showPinnedSheet = false
-                                    openFileFromWorkspace(pin.fullPath, pin.name, pin.size)
-                                }
+        WorkspaceSheet(onDismiss = { showPinnedSheet = false }) {
+            Text("离线常驻 (${pinnedItems.size})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            if (pinnedItems.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                    Text("暂无离线常驻文件，可在文件菜单中标为离线常驻", color = LiquidPalette.TextMuted, fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(pinnedItems, key = { it.fullPath }) { pin ->
+                        LiquidGlassCard(
+                            cornerRadius = 22.dp, contentPadding = 12.dp,
+                            modifier = Modifier.clickable {
+                                showPinnedSheet = false
+                                openFileFromWorkspace(pin.fullPath, pin.name, pin.size)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                Icon(Icons.Rounded.OfflinePin, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(22.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    WorkspaceItemName(pin.name)
+                                    Text("${pin.fullPath} · ${formatSize(pin.size)}", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(
+                                    onClick = { studyStore.unpinOffline(pin.fullPath) }, modifier = Modifier.size(30.dp)
                                 ) {
-                                    Icon(Icons.Rounded.OfflinePin, contentDescription = null, tint = LiquidPalette.FireflyTeal, modifier = Modifier.size(22.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(pin.name, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${pin.fullPath} · ${formatSize(pin.size)}", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    IconButton(
-                                        onClick = { studyStore.unpinOffline(pin.fullPath) },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "取消常驻", tint = LiquidPalette.TextMuted, modifier = Modifier.size(18.dp))
-                                    }
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "取消常驻", tint = LiquidPalette.TextMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -4873,6 +3826,110 @@ private fun AccountFilesScreen(
     }
 }
 
+
+@Composable
+private fun WorkspaceItemName(name: String) {
+    Text(name, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = AppleDockRadius, topEnd = AppleDockRadius),
+        containerColor = LiquidPalette.DialogSurface, contentColor = LiquidPalette.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp), content = content
+        )
+    }
+}
+
+@Composable
+private fun FileActionDialog(
+    title: String, confirm: String, onDismiss: () -> Unit,
+    enabled: Boolean = true, onCancel: () -> Unit = onDismiss,
+    password: Boolean = false, destructive: Boolean = false,
+    accent: Color = if (destructive) LiquidPalette.DangerCoral else LiquidPalette.FireflyTeal,
+    content: @Composable () -> Unit, onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss, shape = RoundedCornerShape(AppleCardRadius),
+        containerColor = LiquidPalette.DialogSurface, titleContentColor = LiquidPalette.TextPrimary,
+        textContentColor = if (destructive) LiquidPalette.TextSecondary else AlertDialogDefaults.textContentColor,
+        title = { Text(title, fontWeight = if (password) null else FontWeight.Bold) }, text = content,
+        confirmButton = {
+            TextButton(enabled = enabled, onClick = onConfirm) {
+                Text(confirm, color = accent, fontWeight = if (destructive) FontWeight.Bold else null)
+            }
+        },
+        dismissButton = { TextButton(enabled = enabled, onClick = onCancel) { Text("取消", color = LiquidPalette.TextMuted) } }
+    )
+}
+
+@Composable
+private fun FileInput(value: String, passwordLabel: String? = null, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, singleLine = true, shape = RoundedCornerShape(AppleInputRadius),
+        visualTransformation = if (passwordLabel == null) VisualTransformation.None else PasswordVisualTransformation(),
+        label = if (passwordLabel == null) null else ({ Text(passwordLabel) }),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = LiquidPalette.TextPrimary, unfocusedTextColor = LiquidPalette.TextPrimary,
+            focusedBorderColor = LiquidPalette.FireflyTeal
+        )
+    )
+}
+
+@Composable
+private fun RemovalOption(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onChange, colors = CheckboxDefaults.colors(checkedColor = LiquidPalette.FireflyTeal))
+        Text(label, color = LiquidPalette.TextPrimary, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun SelectionBadge(checked: Boolean, modifier: Modifier, grid: Boolean) {
+    Icon(
+        if (checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+        contentDescription = if (grid) null else if (checked) "已勾选" else "未勾选",
+        tint = if (checked) LiquidPalette.FireflyTeal else if (grid) Color.White else LiquidPalette.TextMuted, modifier = modifier
+    )
+}
+
+@Composable
+private fun VideoBadge(modifier: Modifier, grid: Boolean) {
+    Box(modifier.padding(if (grid) 5.dp else 2.dp).clip(CircleShape)
+        .background(if (grid) Color(0xBB000000) else Color(0xAA000000)).padding(if (grid) 3.dp else 2.dp)) {
+        Icon(Icons.Rounded.PlayArrow, if (grid) "视频" else null, tint = Color.White,
+            modifier = Modifier.size(if (grid) 14.dp else 11.dp))
+    }
+}
+
+@Composable
+private fun FileThumbnail(item: NasFileItem, thumbUrl: String, grid: Boolean) {
+    val context = LocalContext.current
+    val request = remember(thumbUrl, grid) {
+        val size = if (grid) 320 else 128
+        ImageRequest.Builder(context).data(thumbUrl).size(size, size).precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565).allowRgb565(true).build()
+    }
+    val (icon, tint) = pickFileIcon(item)
+    val fallback: @Composable () -> Unit = {
+        if (grid) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(30.dp))
+            }
+        } else Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+    }
+    SubcomposeAsyncImage(
+        model = request, contentDescription = item.name, contentScale = ContentScale.Crop,
+        loading = { fallback() }, error = { fallback() }, modifier = Modifier.fillMaxSize()
+    )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -4886,57 +3943,23 @@ private fun GridMediaTile(
     onLongClick: () -> Unit
 ) {
     LiquidGlassCard(
-        cornerRadius = 22.dp,
-        contentPadding = 0.dp,
-        tintColor = if (isChecked) LiquidPalette.FireflyTeal.copy(alpha = 0.20f) else Color.Transparent,
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        cornerRadius = 22.dp, contentPadding = 0.dp,
+        tintColor = if (isChecked) LiquidPalette.FireflyTeal.copy(alpha = 0.20f) else Color.Transparent, modifier = Modifier
+            .fillMaxWidth().aspectRatio(1f).combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (thumbUrl.isNotBlank()) {
-                val tileContext = LocalContext.current
-                val (fallbackIcon, fallbackTint) = pickFileIcon(item)
-                val gridThumbReq = remember(thumbUrl) {
-                    ImageRequest.Builder(tileContext)
-                        .data(thumbUrl)
-                        .size(Size(320, 320))
-                        .precision(Precision.INEXACT)
-                        .bitmapConfig(Bitmap.Config.RGB_565)
-                        .allowRgb565(true)
-                        .build()
-                }
-                SubcomposeAsyncImage(
-                    model = gridThumbReq,
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    loading = {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(fallbackIcon, contentDescription = null, tint = fallbackTint, modifier = Modifier.size(30.dp))
-                        }
-                    },
-                    error = {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(fallbackIcon, contentDescription = null, tint = fallbackTint, modifier = Modifier.size(30.dp))
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                FileThumbnail(item, thumbUrl, grid = true)
             } else {
                 val (icon, tint) = pickFileIcon(item)
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(34.dp))
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = item.name,
-                        color = LiquidPalette.TextPrimary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
+                        text = item.name, color = LiquidPalette.TextPrimary, fontSize = 12.sp, maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -4945,43 +3968,15 @@ private fun GridMediaTile(
             if (thumbUrl.isNotBlank()) {
                 // 底部轻量文件名条
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(Color(0x99050914))
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99050914))
                         .padding(horizontal = 6.dp, vertical = 3.dp)
                 ) {
-                    Text(
-                        text = item.name,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(text = item.name, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            if (isVideo) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xBB000000))
-                        .padding(3.dp)
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "视频", tint = Color.White, modifier = Modifier.size(14.dp))
-                }
-            }
-
-            if (multiSelectMode) {
-                Icon(
-                    imageVector = if (isChecked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                    contentDescription = null,
-                    tint = if (isChecked) LiquidPalette.FireflyTeal else Color.White,
-                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp)
-                )
-            }
+            if (isVideo) VideoBadge(Modifier.align(Alignment.TopEnd), grid = true)
+            if (multiSelectMode) SelectionBadge(isChecked, Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp), grid = true)
         }
     }
 }
@@ -4999,9 +3994,7 @@ private fun ActionChip(
             .liquidGlassSurface(
                 shape = CircleShape,
                 tintColor = if (highlighted) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else Color.Transparent
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            ).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -5057,7 +4050,5 @@ private fun shareFilesToOtherApp(context: Context, files: List<File>) {
             }
             context.startActivity(Intent.createChooser(intent, "批量转发 ${uris.size} 个文件给其他 App"))
         }
-    }.onFailure {
-        Toast.makeText(context, "调起系统分享失败: ${it.message}", Toast.LENGTH_LONG).show()
-    }
+    }.onFailure { Toast.makeText(context, "调起系统分享失败: ${it.message}", Toast.LENGTH_LONG).show() }
 }

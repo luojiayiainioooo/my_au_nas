@@ -1,7 +1,10 @@
 package io.github.auconputer.app.edition
 
+import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,10 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.network.TailscaleAutoManager
 import io.github.auconputer.app.service.AiPushService
 import io.github.auconputer.app.service.MediaPlaybackService
+import io.github.auconputer.app.service.PhotoBackupService
+import io.github.auconputer.app.service.TransferService
 import io.github.auconputer.app.ui.ClientMediaHostState
 import io.github.auconputer.app.ui.glass.appleTween
 import io.github.auconputer.app.ui.glass.iosBouncySpring
@@ -37,12 +44,58 @@ import io.github.auconputer.app.ui.screens.FilesScreen
 import io.github.auconputer.app.ui.screens.LiquidGlassMiniPlayerBar
 import io.github.auconputer.app.ui.screens.MediaPlayerDialog
 import io.github.auconputer.app.ui.screens.MusicPlayerOverlay
+import io.github.auconputer.app.ui.screens.NasDirectoryPickerDialog
+import io.github.auconputer.app.ui.screens.SettingsScreen
 
 /**
  * 客户使用端 (client) 编译期运行时绑定：极轻 NAS 网盘 + 远程开机 + 户外自动 Tailscale
  */
 object EditionRuntime {
     const val isHub: Boolean = false
+
+    fun triggerAutoPhotoBackupIfEnabled(context: Context) {
+        val extras = NasExtrasStore(context)
+        if (!extras.photoAutoBackupEnabled) return
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+        if (hasPerm) {
+            PhotoBackupService.startBackup(context, forceRun = false)
+        }
+    }
+
+    fun loadTransfers(context: Context) {
+        TransferService.ensureLoaded(context)
+    }
+
+    fun syncTransferAccount(context: Context, scopeKey: String) {
+        TransferService.syncActiveAccount(context, scopeKey)
+    }
+
+    fun startUploadCachedFiles(context: Context, targetDir: String, files: List<Pair<String, String>>) {
+        TransferService.startUploadCachedFiles(context, targetDir, files)
+    }
+
+    @Composable
+    fun RenderClientSettingsScreen(config: ServerConfig, onSave: suspend (ServerConfig) -> Unit) {
+        SettingsScreen(config, onSave)
+    }
+
+    @Composable
+    fun RenderUploadDirectoryPicker(
+        title: String,
+        subtitle: String,
+        confirmText: String,
+        initialPath: String,
+        config: ServerConfig,
+        onConfirm: (String) -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        NasDirectoryPickerDialog(title, subtitle, confirmText, initialPath, config, onConfirm, onDismiss)
+    }
 
     fun getBleController(context: Context): BleController? = null
 

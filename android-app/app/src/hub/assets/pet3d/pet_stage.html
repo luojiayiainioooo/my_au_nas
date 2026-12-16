@@ -325,8 +325,19 @@
   let accTime = 0;
   let smileWeight = 0;
 
+  let frameId = null;
+  window.setPetPaused = function(paused) {
+    if (paused) {
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      frameId = null;
+    } else if (frameId === null) {
+      lastFrameMs = performance.now();
+      frameId = requestAnimationFrame(animate);
+    }
+  };
+
   function animate(nowMs) {
-    requestAnimationFrame(animate);
+    frameId = requestAnimationFrame(animate);
     syncViewportSize();
     if (lastW <= 4 || lastH <= 4) return;
     const minInterval = 1000 / targetFps;
@@ -427,7 +438,7 @@
 
     renderer.render(scene, camera);
   }
-  requestAnimationFrame(animate);
+  window.setPetPaused(false);
   } catch (e) {
     if (window.AndroidPetBridge && window.AndroidPetBridge.onModelLoaded) {
       window.AndroidPetBridge.onModelLoaded(false, 'WebGL 初始化失败: ' + String(e && e.message ? e.message : e));

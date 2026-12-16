@@ -12,23 +12,10 @@ import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import android.view.WindowManager
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,75 +23,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.BrightnessHigh
-import androidx.compose.material.icons.rounded.BrightnessLow
-import androidx.compose.material.icons.rounded.BrightnessMedium
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.FullscreenExit
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.ScreenRotation
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.SubtitlesOff
-import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.VolumeDown
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +50,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -144,21 +74,10 @@ import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.NasFileItem
 import io.github.auconputer.app.data.StudyWorkspaceStore
 import io.github.auconputer.app.service.MediaPlaybackService
+import io.github.auconputer.app.service.MediaPlaybackService.Companion.formatTime as playbackTime
 import io.github.auconputer.app.service.MediaQueueItem
 import io.github.auconputer.app.ui.PiPController
-import io.github.auconputer.app.ui.glass.AppleButtonRadius
-import io.github.auconputer.app.ui.glass.AppleCardRadius
-import io.github.auconputer.app.ui.glass.AppleEaseOut
-import io.github.auconputer.app.ui.glass.LiquidGlassButton
-import io.github.auconputer.app.ui.glass.LiquidGlassCard
-import io.github.auconputer.app.ui.glass.LiquidPalette
-import io.github.auconputer.app.ui.glass.LiquidProgressBar
-import io.github.auconputer.app.ui.glass.appleTween
-import io.github.auconputer.app.ui.glass.iosBouncySpring
-import io.github.auconputer.app.ui.glass.iosPressScale
-import io.github.auconputer.app.ui.glass.liquidGlassSurface
-import io.github.auconputer.app.ui.glass.predictiveBackGraphicsLayer
-import kotlinx.coroutines.CancellationException
+import io.github.auconputer.app.ui.glass.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -234,9 +153,7 @@ fun matchSiblingSubtitles(
         matched += ScoredSub(
             score = score,
             item = MatchedSubtitleItem(
-                file = item,
-                label = label,
-                mimeType = mimeType,
+                file = item, label = label, mimeType = mimeType,
                 language = lang
             )
         )
@@ -446,9 +363,7 @@ fun MediaPlayerDialog(
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            PiPController.canAutoEnterPip = false
-        }
+        onDispose { PiPController.canAutoEnterPip = false }
     }
 
     val dialogView = LocalView.current
@@ -535,9 +450,7 @@ fun MediaPlayerDialog(
 
     // 退出当前集/关闭前持久化最新播放进度，并每 5 秒落盘 StudyWorkspaceStore
     DisposableEffect(activeRemotePath) {
-        onDispose {
-            saveCurrentStudyProgress()
-        }
+        onDispose { saveCurrentStudyProgress() }
     }
 
     LaunchedEffect(activeRemotePath) {
@@ -572,17 +485,11 @@ fun MediaPlayerDialog(
                     ?: serviceState.durationMs.takeIf { it > 0L }
                     ?: 0L
                 val nowMs = System.currentTimeMillis()
-                if (!isGestureSeeking && nowMs >= seekLockUntilMs) {
-                    livePositionMs = pos
-                }
-                if (dur > 0L) {
-                    liveDurationMs = dur
-                }
+                if (!isGestureSeeking && nowMs >= seekLockUntilMs) livePositionMs = pos
+                if (dur > 0L) liveDurationMs = dur
             } else {
                 livePlaying = serviceState.isPlaying
-                if (!isGestureSeeking) {
-                    livePositionMs = serviceState.positionMs
-                }
+                if (!isGestureSeeking) livePositionMs = serviceState.positionMs
                 liveDurationMs = serviceState.durationMs
             }
             delay(350L)
@@ -618,9 +525,7 @@ fun MediaPlayerDialog(
                         var cursor = 0
                         for (group in it) {
                             for (i in 0 until group.length) {
-                                if (group.isTrackSelected(i)) {
-                                    found = cursor
-                                }
+                                if (group.isTrackSelected(i)) found = cursor
                                 cursor++
                             }
                         }
@@ -661,9 +566,9 @@ fun MediaPlayerDialog(
                         runCatching { sp.seekTo(savedPos) }
                     }
                     livePositionMs = savedPos
-                    showHint("已从 ${MediaPlaybackService.formatTime(savedPos)} 续播")
+                    showHint("已从 ${playbackTime(savedPos)} 续播")
                 } else if (resumedFromMs > 3_000L && resumedFromMs < dur - 5_000L) {
-                    showHint("已从 ${MediaPlaybackService.formatTime(resumedFromMs)} 续播")
+                    showHint("已从 ${playbackTime(resumedFromMs)} 续播")
                 }
                 return@LaunchedEffect
             }
@@ -769,35 +674,19 @@ fun MediaPlayerDialog(
     val cycleSubtitles: () -> Unit = {
         val sp = MediaPlaybackService.sharedPlayer
         if (sp == null || availableTextTracks.isEmpty()) {
-            if (matchedSubtitles.isEmpty()) {
-                showHint("同目录无外挂字幕")
-            } else {
-                showHint("外挂字幕加载中，请稍候")
-            }
+            showHint(if (matchedSubtitles.isEmpty()) "同目录无外挂字幕" else "外挂字幕加载中，请稍候")
         } else {
             val nextIdx = if (selectedSubtitleIdx >= availableTextTracks.lastIndex) -1 else selectedSubtitleIdx + 1
             selectedSubtitleIdx = nextIdx
-            if (nextIdx == -1) {
-                runCatching {
-                    sp.trackSelectionParameters = sp.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .build()
-                }
-                showHint("字幕：已关闭")
-            } else {
-                val track = availableTextTracks[nextIdx]
-                runCatching {
-                    sp.trackSelectionParameters = sp.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .addOverride(TrackSelectionOverride(track.trackGroup, track.trackIndex))
-                        .build()
-                }
-                showHint("字幕：${track.label}")
+            val track = availableTextTracks.getOrNull(nextIdx)
+            runCatching {
+                val builder = sp.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, track == null)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                if (track != null) builder.addOverride(TrackSelectionOverride(track.trackGroup, track.trackIndex))
+                sp.trackSelectionParameters = builder.build()
             }
+            showHint("字幕：${track?.label ?: "已关闭"}")
         }
     }
 
@@ -822,9 +711,7 @@ fun MediaPlayerDialog(
         val w = vs?.width?.takeIf { it > 0 } ?: 16
         val h = vs?.height?.takeIf { it > 0 } ?: 9
         val entered = activity?.let { PiPController.requestEnterPip(it, w, h) } ?: false
-        if (!entered) {
-            showHint("当前设备或窗口暂不支持画中画")
-        }
+        if (!entered) showHint("当前设备或窗口暂不支持画中画")
     }
 
     val switchToBackgroundListen: () -> Unit = {
@@ -833,9 +720,7 @@ fun MediaPlayerDialog(
         showEpisodeDrawer = false
         val currentUrl = serviceState.url
         val track = MediaQueueItem(
-            remotePath = activeRemotePath,
-            title = activeTitle,
-            url = currentUrl,
+            remotePath = activeRemotePath, title = activeTitle, url = currentUrl,
             isVideo = false
         )
         if (onSwitchBackgroundAudio != null) {
@@ -844,12 +729,8 @@ fun MediaPlayerDialog(
             val pos = MediaPlaybackService.sharedPlayer?.currentPosition?.coerceAtLeast(0L)
                 ?: livePositionMs.coerceAtLeast(serviceState.positionMs)
             MediaPlaybackService.play(
-                context = context,
-                url = currentUrl,
-                title = activeTitle,
-                isVideo = false,
-                remotePath = activeRemotePath,
-                startPositionMs = pos,
+                context = context, url = currentUrl, title = activeTitle, isVideo = false,
+                remotePath = activeRemotePath, startPositionMs = pos,
                 isFromVideoAudio = true
             )
         }
@@ -900,8 +781,7 @@ fun MediaPlayerDialog(
     val latestIsLocked by rememberUpdatedState(isLocked)
     val latestInPip by rememberUpdatedState(isInPipMode)
 
-    val videoGestureModifier = Modifier
-        .pointerInput(isVideo) {
+    val videoGestureModifier = Modifier.pointerInput(isVideo) {
             if (!isVideo) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1018,9 +898,7 @@ fun MediaPlayerDialog(
 
                             when (mode) {
                                 VideoDragMode.SEEK -> if (dur > 0L) {
-                                    val fullSpanMs = minOf(dur, 120_000L).coerceAtLeast(15_000L)
-                                    val deltaMs = ((totalDx / boxW) * fullSpanMs).toLong()
-                                    seekTargetPosMs = (startSeekPos + deltaMs).coerceIn(0L, dur)
+                                    seekTargetPosMs = dragSeekTarget(startSeekPos, dur, totalDx / boxW)
                                 }
                                 VideoDragMode.BRIGHTNESS -> {
                                     val delta = -totalDy / (boxH * 0.72f)
@@ -1118,9 +996,7 @@ fun MediaPlayerDialog(
                 change.consume()
                 accumPx += dragAmount
                 val widthPx = size.width.coerceAtLeast(1).toFloat()
-                val fullSpanMs = minOf(seekDurationMs, 120_000L).coerceAtLeast(15_000L)
-                val deltaMs = ((accumPx / widthPx) * fullSpanMs).toLong()
-                seekTargetPosMs = (seekStartPosMs + deltaMs).coerceIn(0L, seekDurationMs)
+                seekTargetPosMs = dragSeekTarget(seekStartPosMs, seekDurationMs, accumPx / widthPx)
             },
             onDragEnd = {
                 if (isGestureSeeking) {
@@ -1140,17 +1016,13 @@ fun MediaPlayerDialog(
         Box(modifier = modifier) {
             // 顶部 2.0x 倍速快进胶囊（带非线性的脉冲光点）
             AnimatedVisibility(
-                visible = isSpeedBoostActive && !isInPipMode,
-                enter = fadeIn(appleTween(180)),
+                visible = isSpeedBoostActive && !isInPipMode, enter = fadeIn(appleTween(180)),
                 exit = fadeOut(appleTween(180)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (isCompactStage) 12.dp else 22.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = if (isCompactStage) 12.dp else 22.dp)
             ) {
                 val pulseTransition = rememberInfiniteTransition(label = "boostDot")
                 val dotAlpha by pulseTransition.animateFloat(
-                    initialValue = 0.35f,
-                    targetValue = 1.0f,
+                    initialValue = 0.35f, targetValue = 1.0f,
                     animationSpec = infiniteRepeatable(
                         animation = tween(durationMillis = 520, easing = AppleEaseOut),
                         repeatMode = RepeatMode.Reverse
@@ -1158,38 +1030,24 @@ fun MediaPlayerDialog(
                     label = "boostDotAlpha"
                 )
                 Row(
-                    modifier = Modifier
-                        .liquidGlassSurface(shape = CircleShape, isLight = false, baseAlpha = 0.72f)
+                    modifier = Modifier.liquidGlassSurface(shape = CircleShape, isLight = false, baseAlpha = 0.72f)
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
+                        modifier = Modifier.size(7.dp).clip(CircleShape)
                             .background(LiquidPalette.FireflyTeal.copy(alpha = dotAlpha))
                     )
-                    Icon(
-                        imageVector = Icons.Rounded.FastForward,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "2.0x 倍速快进中",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Icon(Icons.Rounded.FastForward, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text("2.0x 倍速快进中", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
             // 居中手势 HUD：横向进度 / 左侧亮度 / 右侧音量 / 双击反馈
             AnimatedVisibility(
                 visible = !isInPipMode && (isGestureSeeking || isGestureBrightness || isGestureVolume || doubleTapFeedbackText != null),
-                enter = fadeIn(appleTween(140)),
-                exit = fadeOut(appleTween(180)),
+                enter = fadeIn(appleTween(140)), exit = fadeOut(appleTween(180)),
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 when {
@@ -1202,27 +1060,20 @@ fun MediaPlayerDialog(
                         }
                         val ratio = (seekTargetPosMs.toFloat() / seekDurationMs.toFloat()).coerceIn(0f, 1f)
                         Column(
-                            modifier = Modifier
-                                .widthIn(min = 196.dp, max = 250.dp)
+                            modifier = Modifier.widthIn(min = 196.dp, max = 250.dp)
                                 .liquidGlassSurface(
-                                    shape = RoundedCornerShape(AppleCardRadius),
-                                    isLight = false,
-                                    baseAlpha = 0.76f
+                                    shape = RoundedCornerShape(AppleCardRadius), isLight = false, baseAlpha = 0.76f
                                 )
                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "${MediaPlaybackService.formatTime(seekTargetPosMs)} / ${MediaPlaybackService.formatTime(seekDurationMs)}",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                "${playbackTime(seekTargetPosMs)} / ${playbackTime(seekDurationMs)}",
+                                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "松手跳转 ($deltaLabel)",
-                                color = LiquidPalette.FireflyTeal,
-                                fontSize = 12.sp,
+                                "松手跳转 ($deltaLabel)", color = LiquidPalette.FireflyTeal, fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             LiquidProgressBar(progress = ratio)
@@ -1235,8 +1086,7 @@ fun MediaPlayerDialog(
                             else -> Icons.Rounded.BrightnessHigh
                         }
                         GlassMeterHud(
-                            icon = icon,
-                            title = "亮度 ${(brightnessHudRatio * 100f).roundToInt().coerceIn(1, 100)}%",
+                            icon = icon, title = "亮度 ${(brightnessHudRatio * 100f).roundToInt().coerceIn(1, 100)}%",
                             progress = brightnessHudRatio
                         )
                     }
@@ -1247,29 +1097,23 @@ fun MediaPlayerDialog(
                             else -> Icons.Rounded.VolumeUp
                         }
                         GlassMeterHud(
-                            icon = icon,
-                            title = "音量 $volumeHudPercent%",
-                            progress = volumeHudPercent / 100f
+                            icon = icon, title = "音量 $volumeHudPercent%", progress = volumeHudPercent / 100f
                         )
                     }
                     doubleTapFeedbackText != null -> {
                         Row(
-                            modifier = Modifier
-                                .liquidGlassSurface(shape = CircleShape, isLight = false, baseAlpha = 0.74f)
+                            modifier = Modifier.liquidGlassSurface(shape = CircleShape, isLight = false, baseAlpha = 0.74f)
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (livePlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                contentDescription = null,
+                                if (livePlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null,
                                 tint = LiquidPalette.FireflyTeal,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = doubleTapFeedbackText.orEmpty(),
-                                color = Color.White,
-                                fontSize = 14.sp,
+                                doubleTapFeedbackText.orEmpty(), color = Color.White, fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -1280,40 +1124,28 @@ fun MediaPlayerDialog(
             // 轻量状态提示胶囊（续播位置、画面比例、字幕切换等）
             AnimatedVisibility(
                 visible = !isInPipMode && toastHintText != null && !isSpeedBoostActive,
-                enter = fadeIn(appleTween(180)),
-                exit = fadeOut(appleTween(200)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (isCompactStage) 12.dp else if (controlsVisible) 68.dp else 20.dp)
+                enter = fadeIn(appleTween(180)), exit = fadeOut(appleTween(200)),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = if (isCompactStage) 12.dp else if (controlsVisible) 68.dp else 20.dp)
             ) {
                 Box(
-                    modifier = Modifier
-                        .liquidGlassSurface(shape = CircleShape, isLight = false, baseAlpha = 0.72f)
+                    modifier = Modifier.liquidGlassSurface(shape = CircleShape, isLight = false, baseAlpha = 0.72f)
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = toastHintText.orEmpty(),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        toastHintText.orEmpty(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium
                     )
                 }
             }
 
             // 锁屏防误触：仅在左侧边保留一把半透明解锁按钮
             AnimatedVisibility(
-                visible = !isInPipMode && isLocked,
-                enter = fadeIn(appleTween(200)),
-                exit = fadeOut(appleTween(200)),
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 16.dp)
+                visible = !isInPipMode && isLocked, enter = fadeIn(appleTween(200)), exit = fadeOut(appleTween(200)),
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 16.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .liquidGlassSurface(
-                            shape = CircleShape,
-                            isLight = false,
+                            shape = CircleShape, isLight = false,
                             baseAlpha = if (lockedUnlockHintTick > 0) 0.72f else 0.46f
                         )
                         .iosPressScale(pressedScale = 0.96f) {
@@ -1325,89 +1157,146 @@ fun MediaPlayerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LockOpen,
-                        contentDescription = "解锁屏幕",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "解锁",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Icon(Icons.Rounded.LockOpen, "解锁屏幕", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text("解锁", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
             // 持续缓冲超过 800ms 时才显示轻量提示
             AnimatedVisibility(
                 visible = !isInPipMode && showBufferingSpinner && !isGestureSeeking && !isGestureBrightness && !isGestureVolume && serviceState.errorMessage.isNullOrBlank(),
-                enter = fadeIn(appleTween(180)),
-                exit = fadeOut(appleTween(180)),
+                enter = fadeIn(appleTween(180)), exit = fadeOut(appleTween(180)),
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 Row(
                     modifier = Modifier
                         .liquidGlassSurface(
-                            shape = RoundedCornerShape(AppleButtonRadius),
-                            isLight = false,
-                            baseAlpha = 0.72f
+                            shape = RoundedCornerShape(AppleButtonRadius), isLight = false, baseAlpha = 0.72f
                         )
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     androidx.compose.material3.CircularProgressIndicator(
-                        color = LiquidPalette.FireflyTeal,
-                        strokeWidth = 2.dp,
+                        color = LiquidPalette.FireflyTeal, strokeWidth = 2.dp,
                         modifier = Modifier.size(16.dp)
                     )
-                    Text(
-                        text = "正在缓冲...",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Text("正在缓冲...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
             // 异常提示
             serviceState.errorMessage?.takeIf { !isInPipMode && it.isNotBlank() }?.let { errMsg ->
                 Row(
-                    modifier = Modifier
-                        .align(Alignment.Center)
+                    modifier = Modifier.align(Alignment.Center)
                         .liquidGlassSurface(
-                            shape = RoundedCornerShape(AppleButtonRadius),
-                            isLight = false,
-                            baseAlpha = 0.80f
+                            shape = RoundedCornerShape(AppleButtonRadius), isLight = false, baseAlpha = 0.80f
                         )
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = LiquidPalette.DangerCoral,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = errMsg,
-                        color = LiquidPalette.DangerCoral,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    PlaybackError(errMsg)
                 }
             }
         }
     }
 
-    // ---------------- 主界面分发 ----------------
+    val togglePlayback: () -> Unit = {
+        MediaPlaybackService.sharedPlayer?.let { if (it.isPlaying) it.pause() else it.play() }
+    }
 
-    val playerBackProgress = remember { Animatable(0f) }
-    var playerBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    fun copyModifier(radius: Dp): Modifier = Modifier.clip(RoundedCornerShape(radius)).let {
+        if (canCopyTitle) it.clickable(onClick = copyCurrentFileName) else it
+    }
+
+    @Composable
+    fun PlayerTitle(fullscreen: Boolean, modifier: Modifier = Modifier) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                activeTitle, Modifier.weight(1f, fill = false),
+                color = if (fullscreen) Color.White else LiquidPalette.TextPrimary,
+                fontSize = if (fullscreen) 15.sp else 16.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            if (canCopyTitle) {
+                Icon(
+                    Icons.Rounded.ContentCopy, "复制文件名", Modifier.size(if (fullscreen) 14.dp else 15.dp),
+                    tint = if (fullscreen) Color.White.copy(alpha = 0.75f) else LiquidPalette.TextSecondary
+                )
+            }
+        }
+    }
+
+    @Composable
+    fun PlayerStage(compact: Boolean, applyResize: Boolean = true) {
+        AndroidView(
+            factory = {
+                (playerView.parent as? android.view.ViewGroup)?.removeView(playerView)
+                playerView
+            },
+            update = { view ->
+                if (view.player == null) runCatching { view.player = MediaPlaybackService.sharedPlayer }
+                if (applyResize) view.resizeMode = resizeOption.resizeMode
+                view.useController = !isVideo
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        VideoOverlays(isCompactStage = compact, modifier = Modifier.fillMaxSize())
+    }
+
+    @Composable
+    fun VideoTimeline(onCommit: (Long) -> Unit) {
+        LiquidVideoSeekBar(
+            positionMs = if (isGestureSeeking) seekTargetPosMs else livePositionMs,
+            durationMs = liveDurationMs,
+            onSeekPreview = { previewMs ->
+                isGestureSeeking = true
+                seekStartPosMs = livePositionMs
+                seekDurationMs = liveDurationMs
+                seekTargetPosMs = previewMs
+            },
+            onSeekCommit = { targetMs ->
+                onCommit(targetMs)
+                isGestureSeeking = false
+            }
+        )
+    }
+
+    @Composable
+    fun SubtitleButton(modifier: Modifier = Modifier) {
+        val active = selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty()
+        GlassPillControlButton(
+            if (active) "字幕·开" else "字幕",
+            if (active) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
+            highlighted = active, dimmed = matchedSubtitles.isEmpty() && availableTextTracks.isEmpty(),
+            modifier = modifier, onClick = cycleSubtitles
+        )
+    }
+
+    @Composable
+    fun PlaybackActions(landscapeAudio: Boolean) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiquidGlassButton(
+                "${basePlaybackSpeed}x", Icons.Rounded.Speed, Color(0xFF334155), Color(0xFF475569),
+                modifier = Modifier.weight(if (landscapeAudio) 0.8f else 0.85f), onClick = cyclePlaybackSpeed
+            )
+            LiquidGlassButton(
+                if (landscapeAudio) "竖屏" else "横屏",
+                if (landscapeAudio) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                Color(0xFF1E3A5F), Color(0xFF2563EB),
+                modifier = Modifier.weight(if (landscapeAudio) 0.9f else 0.95f), onClick = toggleOrientation
+            )
+            LiquidGlassButton(
+                if (isVideo) "后台听课" else "后台播放", Icons.Rounded.Headphones,
+                LiquidPalette.FireflyTeal, LiquidPalette.FireflyTeal,
+                modifier = Modifier.weight(if (landscapeAudio) 1.2f else 1.25f),
+                onClick = if (isVideo) switchToBackgroundListen else onMinimizeToBackground
+            )
+        }
+    }
+
+    // ---------------- 主界面分发 ----------------
 
     BackHandler(enabled = !isInPipMode && (isLocked || showEpisodeDrawer)) {
         if (isLocked) {
@@ -1418,115 +1307,37 @@ fun MediaPlayerDialog(
         }
     }
 
-    PredictiveBackHandler(enabled = !isInPipMode && !isLocked && !showEpisodeDrawer) { progressFlow ->
-        try {
-            progressFlow.collect { event ->
-                playerBackEdge = event.swipeEdge
-                playerBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
-            }
-            onMinimizeToBackground()
-        } catch (_: CancellationException) {
-            scope.launch {
-                playerBackProgress.animateTo(0f, animationSpec = iosBouncySpring())
-            }
-        }
-    }
-
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {}
-            .predictiveBackGraphicsLayer(
-                progress = playerBackProgress.value,
-                swipeEdge = playerBackEdge,
-                maxCornerDp = 24f
-            )
+        modifier = Modifier.fillMaxSize()
+            .playerBackGesture(!isInPipMode && !isLocked && !showEpisodeDrawer, 24f, onMinimizeToBackground)
     ) {
         if (isVideo && (isInPipMode || isLandscape)) {
             // 全屏横屏视频模式 & PiP 纯净小窗模式
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .then(videoGestureModifier)
+                modifier = Modifier.fillMaxSize().background(Color.Black).then(videoGestureModifier)
             ) {
-                AndroidView(
-                    factory = {
-                        (playerView.parent as? android.view.ViewGroup)?.removeView(playerView)
-                        playerView
-                    },
-                    update = { view ->
-                        if (view.player == null) {
-                            runCatching { view.player = MediaPlaybackService.sharedPlayer }
-                        }
-                        view.resizeMode = resizeOption.resizeMode
-                        view.useController = false
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                VideoOverlays(isCompactStage = false, modifier = Modifier.fillMaxSize())
+                PlayerStage(compact = false)
 
                 if (!isInPipMode && !isLocked) {
                     // 横屏顶部液态玻璃控制栏
                     AnimatedVisibility(
-                        visible = controlsVisible,
-                        enter = fadeIn(appleTween(200)),
+                        visible = controlsVisible, enter = fadeIn(appleTween(200)),
                         exit = fadeOut(appleTween(200)),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth()
                                 .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color(0xD9050914), Color(0x00050914))
-                                    )
+                                    Brush.verticalGradient(listOf(Color(0xD9050914), Color(0x00050914)))
                                 )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {}
+                                .playerTap()
                                 .statusBarsPadding()
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .let { mod ->
-                                        if (canCopyTitle) mod.clickable(onClick = copyCurrentFileName) else mod
-                                    }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = activeTitle,
-                                        color = Color.White,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (canCopyTitle) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = "复制文件名",
-                                            tint = Color.White.copy(alpha = 0.75f),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
+                            Column(modifier = Modifier.weight(1f).then(copyModifier(10.dp))) {
+                                PlayerTitle(fullscreen = true)
                                 val epTip = if (videoEpisodes.size > 1) {
                                     val idx = videoEpisodes.indexOfFirst { it.name == activeTitle }.coerceAtLeast(0)
                                     "第 ${idx + 1}/${videoEpisodes.size} 集"
@@ -1536,53 +1347,36 @@ fun MediaPlayerDialog(
                                     "在线视频"
                                 }
                                 Text(
-                                    text = "$epTip · 左滑亮度 · 右滑音量 · 长按 2.0x",
-                                    color = LiquidPalette.FireflyTeal,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    "$epTip · 左滑亮度 · 右滑音量 · 长按 2.0x", color = LiquidPalette.FireflyTeal,
+                                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
 
                             if (videoEpisodes.size > 1) {
                                 GlassPillControlButton(
-                                    label = "选集",
-                                    icon = Icons.Rounded.VideoLibrary,
-                                    highlighted = showEpisodeDrawer,
+                                    label = "选集", icon = Icons.Rounded.VideoLibrary, highlighted = showEpisodeDrawer,
                                     onClick = { showEpisodeDrawer = !showEpisodeDrawer }
                                 )
                             }
 
-                            GlassPillControlButton(
-                                label = if (selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty()) "字幕·开" else "字幕",
-                                icon = if (selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty()) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
-                                highlighted = selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty(),
-                                dimmed = matchedSubtitles.isEmpty() && availableTextTracks.isEmpty(),
-                                onClick = cycleSubtitles
-                            )
+                            SubtitleButton()
 
                             GlassPillControlButton(
-                                label = resizeOption.label,
-                                icon = Icons.Rounded.AspectRatio,
+                                label = resizeOption.label, icon = Icons.Rounded.AspectRatio,
                                 onClick = cycleResizeMode
                             )
 
                             GlassPillControlButton(
-                                label = "${basePlaybackSpeed}x",
-                                icon = Icons.Rounded.Speed,
+                                label = "${basePlaybackSpeed}x", icon = Icons.Rounded.Speed,
                                 onClick = cyclePlaybackSpeed
                             )
 
                             GlassPillControlButton(
-                                label = "画中画",
-                                icon = Icons.Rounded.PictureInPictureAlt,
-                                onClick = enterPipMode
+                                label = "画中画", icon = Icons.Rounded.PictureInPictureAlt, onClick = enterPipMode
                             )
 
                             GlassPillControlButton(
-                                label = "后台听课",
-                                icon = Icons.Rounded.Headphones,
-                                highlighted = true,
+                                label = "后台听课", icon = Icons.Rounded.Headphones, highlighted = true,
                                 onClick = switchToBackgroundListen
                             )
 
@@ -1591,74 +1385,39 @@ fun MediaPlayerDialog(
                                 controlsVisible = false
                                 showEpisodeDrawer = false
                             }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "锁屏防误触",
-                                    tint = Color.White
-                                )
+                                Icon(Icons.Rounded.Lock, "锁屏防误触", tint = Color.White)
                             }
 
                             IconButton(onClick = toggleOrientation) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FullscreenExit,
-                                    contentDescription = "退出横屏",
-                                    tint = Color.White
-                                )
+                                Icon(Icons.Rounded.FullscreenExit, "退出横屏", tint = Color.White)
                             }
 
                             IconButton(onClick = handleStopAndClose) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "停止并关闭",
-                                    tint = Color.White
-                                )
+                                Icon(Icons.Rounded.Close, "停止并关闭", tint = Color.White)
                             }
                         }
                     }
 
                     // 横屏底部液态玻璃进度与播控栏
                     AnimatedVisibility(
-                        visible = controlsVisible,
-                        enter = fadeIn(appleTween(200)),
+                        visible = controlsVisible, enter = fadeIn(appleTween(200)),
                         exit = fadeOut(appleTween(200)),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth()
                                 .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color(0x00050914), Color(0xE0050914))
-                                    )
+                                    Brush.verticalGradient(listOf(Color(0x00050914), Color(0xE0050914)))
                                 )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {}
+                                .playerTap()
                                 .navigationBarsPadding()
                                 .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            LiquidVideoSeekBar(
-                                positionMs = if (isGestureSeeking) seekTargetPosMs else livePositionMs,
-                                durationMs = liveDurationMs,
-                                onSeekPreview = { previewMs ->
-                                    isGestureSeeking = true
-                                    seekStartPosMs = livePositionMs
-                                    seekDurationMs = liveDurationMs
-                                    seekTargetPosMs = previewMs
-                                },
-                                onSeekCommit = { targetMs ->
-                                    commitVideoSeek(targetMs)
-                                    isGestureSeeking = false
-                                }
-                            )
+                            VideoTimeline(onCommit = commitVideoSeek)
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(
@@ -1671,23 +1430,12 @@ fun MediaPlayerDialog(
                                         }
                                     }
                                     Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
+                                        modifier = Modifier.size(40.dp).clip(CircleShape)
                                             .background(LiquidPalette.FireflyTeal)
-                                            .iosPressScale(pressedScale = 0.94f) {
-                                                MediaPlaybackService.sharedPlayer?.let { p ->
-                                                    if (p.isPlaying) p.pause() else p.play()
-                                                }
-                                            },
+                                            .iosPressScale(pressedScale = 0.94f, onClick = togglePlayback),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = if (livePlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (livePlaying) "暂停" else "播放",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
+                                        PlayPauseIcon(livePlaying, Color.White, Modifier.size(22.dp))
                                     }
                                     if (queueSize > 1 || videoEpisodes.size > 1) {
                                         IconButton(onClick = onNext) {
@@ -1697,9 +1445,8 @@ fun MediaPlayerDialog(
                                 }
 
                                 Text(
-                                    text = "${MediaPlaybackService.formatTime(livePositionMs)} / ${MediaPlaybackService.formatTime(liveDurationMs)}",
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    fontSize = 13.sp,
+                                    "${playbackTime(livePositionMs)} / ${playbackTime(liveDurationMs)}",
+                                    color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -1710,69 +1457,32 @@ fun MediaPlayerDialog(
         } else {
             // 竖屏视频 / 音频模式
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xF0080A10))
-                    .padding(14.dp),
+                modifier = Modifier.fillMaxSize().background(Color(0xF0080A10)).padding(14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 LiquidGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             val queueTip = if (queueSize > 1) " (${queueIndex + 1}/$queueSize)" else ""
-                            val resumeTip = if (resumedFromMs > 3_000L) " · 续播 ${MediaPlaybackService.formatTime(resumedFromMs)}" else ""
+                            val resumeTip = if (resumedFromMs > 3_000L) " · 续播 ${playbackTime(resumedFromMs)}" else ""
                             Text(
-                                text = (if (isVideo) "在线视频" else "在线音频") + queueTip + resumeTip,
-                                color = LiquidPalette.FireflyTeal,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                (if (isVideo) "在线视频" else "在线音频") + queueTip + resumeTip,
+                                color = LiquidPalette.FireflyTeal, fontSize = 12.sp, fontWeight = FontWeight.Medium
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .let { mod ->
-                                        if (canCopyTitle) mod.clickable(onClick = copyCurrentFileName) else mod
-                                    }
-                            ) {
-                                Text(
-                                    text = activeTitle,
-                                    color = LiquidPalette.TextPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (canCopyTitle) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "复制文件名",
-                                        tint = LiquidPalette.TextSecondary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
-                            }
+                            PlayerTitle(fullscreen = false, modifier = copyModifier(8.dp))
                         }
                         if (isVideo) {
                             IconButton(onClick = enterPipMode) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PictureInPictureAlt,
-                                    contentDescription = "画中画",
-                                    tint = LiquidPalette.TextPrimary
-                                )
+                                Icon(Icons.Rounded.PictureInPictureAlt, "画中画", tint = LiquidPalette.TextPrimary)
                             }
                         }
                         IconButton(onClick = toggleOrientation) {
                             Icon(
-                                imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.ScreenRotation,
-                                contentDescription = if (isLandscape) "切换竖屏" else "切换横屏",
-                                tint = LiquidPalette.FireflyTeal
+                                if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.ScreenRotation,
+                                if (isLandscape) "切换竖屏" else "切换横屏", tint = LiquidPalette.FireflyTeal
                             )
                         }
                         IconButton(onClick = handleStopAndClose) {
@@ -1788,129 +1498,50 @@ fun MediaPlayerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = LiquidPalette.DangerCoral,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = errMsg,
-                                color = LiquidPalette.DangerCoral,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            PlaybackError(errMsg)
                         }
                     }
 
                     if (!isVideo && isLandscape) {
                         // 横屏音频：左右分栏布局，防溢出
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(168.dp),
+                            modifier = Modifier.fillMaxWidth().height(168.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 12.dp),
+                                modifier = Modifier.fillMaxHeight().padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
-                                    contentDescription = "cover",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(124.dp)
-                                        .clip(CircleShape)
-                                        .border(2.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.8f), CircleShape)
-                                )
+                                AudioCover(124.dp)
                             }
                             Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(100.dp)
+                                    modifier = Modifier.fillMaxWidth().height(100.dp)
                                         .clip(RoundedCornerShape(AppleButtonRadius))
                                         .background(Color.Black)
                                         .then(audioSeekModifier)
                                 ) {
-                                    AndroidView(
-                                        factory = {
-                                            (playerView.parent as? android.view.ViewGroup)?.removeView(playerView)
-                                            playerView
-                                        },
-                                        update = { view ->
-                                            if (view.player == null) {
-                                                runCatching { view.player = MediaPlaybackService.sharedPlayer }
-                                            }
-                                            view.useController = true
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    VideoOverlays(isCompactStage = true, modifier = Modifier.fillMaxSize())
+                                    PlayerStage(compact = true, applyResize = false)
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    LiquidGlassButton(
-                                        text = "${basePlaybackSpeed}x",
-                                        icon = Icons.Rounded.Speed,
-                                        accentStart = Color(0xFF334155),
-                                        accentEnd = Color(0xFF475569),
-                                        modifier = Modifier.weight(0.8f),
-                                        onClick = cyclePlaybackSpeed
-                                    )
-                                    LiquidGlassButton(
-                                        text = "竖屏",
-                                        icon = Icons.Rounded.FullscreenExit,
-                                        accentStart = Color(0xFF1E3A5F),
-                                        accentEnd = Color(0xFF2563EB),
-                                        modifier = Modifier.weight(0.9f),
-                                        onClick = toggleOrientation
-                                    )
-                                    LiquidGlassButton(
-                                        text = "后台播放",
-                                        icon = Icons.Rounded.Headphones,
-                                        accentStart = LiquidPalette.FireflyTeal,
-                                        accentEnd = LiquidPalette.FireflyTeal,
-                                        modifier = Modifier.weight(1.2f),
-                                        onClick = onMinimizeToBackground
-                                    )
-                                }
+                                PlaybackActions(landscapeAudio = true)
                             }
                         }
                     } else {
                         // 竖屏视频 或 竖屏音频
                         if (!isVideo) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 18.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
-                                    contentDescription = "cover",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(150.dp)
-                                        .clip(CircleShape)
-                                        .border(2.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.8f), CircleShape)
-                                )
+                                AudioCover(150.dp)
                             }
                         }
 
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth()
                                 .then(
                                     if (isVideo) Modifier.aspectRatio(16f / 9f)
                                     else Modifier.height(110.dp)
@@ -1919,56 +1550,25 @@ fun MediaPlayerDialog(
                                 .background(Color.Black)
                                 .then(if (isVideo) videoGestureModifier else audioSeekModifier)
                         ) {
-                            AndroidView(
-                                factory = {
-                                    (playerView.parent as? android.view.ViewGroup)?.removeView(playerView)
-                                    playerView
-                                },
-                                update = { view ->
-                                    if (view.player == null) {
-                                        runCatching { view.player = MediaPlaybackService.sharedPlayer }
-                                    }
-                                    view.resizeMode = resizeOption.resizeMode
-                                    view.useController = !isVideo
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            VideoOverlays(isCompactStage = true, modifier = Modifier.fillMaxSize())
+                            PlayerStage(compact = true)
 
                             // 竖屏视频自带轻薄底部播控条（可拖动进度 + 播停 + 锁屏 + 全屏）
                             if (isVideo && !isLocked && controlsVisible) {
                                 Column(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                                         .background(
                                             Brush.verticalGradient(
                                                 listOf(Color.Transparent, Color(0xCC050914))
                                             )
                                         )
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {}
+                                        .playerTap()
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    LiquidVideoSeekBar(
-                                        positionMs = if (isGestureSeeking) seekTargetPosMs else livePositionMs,
-                                        durationMs = liveDurationMs,
-                                        onSeekPreview = { previewMs ->
-                                            isGestureSeeking = true
-                                            seekStartPosMs = livePositionMs
-                                            seekDurationMs = liveDurationMs
-                                            seekTargetPosMs = previewMs
-                                        },
-                                        onSeekCommit = { targetMs ->
-                                            runCatching { MediaPlaybackService.sharedPlayer?.seekTo(targetMs) }
-                                            livePositionMs = targetMs
-                                            isGestureSeeking = false
-                                        }
-                                    )
+                                    VideoTimeline { targetMs ->
+                                        runCatching { MediaPlaybackService.sharedPlayer?.seekTo(targetMs) }
+                                        livePositionMs = targetMs
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1978,23 +1578,13 @@ fun MediaPlayerDialog(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = if (livePlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (livePlaying) "暂停" else "播放",
-                                                tint = Color.White,
-                                                modifier = Modifier
-                                                    .size(26.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable {
-                                                        MediaPlaybackService.sharedPlayer?.let { p ->
-                                                            if (p.isPlaying) p.pause() else p.play()
-                                                        }
-                                                    }
+                                            PlayPauseIcon(
+                                                livePlaying, Color.White,
+                                                Modifier.size(26.dp).clip(CircleShape).clickable(onClick = togglePlayback)
                                             )
                                             Text(
-                                                text = "${MediaPlaybackService.formatTime(livePositionMs)} / ${MediaPlaybackService.formatTime(liveDurationMs)}",
-                                                color = Color.White.copy(alpha = 0.9f),
-                                                fontSize = 12.sp
+                                                "${playbackTime(livePositionMs)} / ${playbackTime(liveDurationMs)}",
+                                                color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp
                                             )
                                         }
                                         Row(
@@ -2002,12 +1592,9 @@ fun MediaPlayerDialog(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Lock,
-                                                contentDescription = "锁屏",
+                                                imageVector = Icons.Rounded.Lock, contentDescription = "锁屏",
                                                 tint = Color.White,
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
+                                                modifier = Modifier.size(22.dp).clip(CircleShape)
                                                     .clickable {
                                                         isLocked = true
                                                         controlsVisible = false
@@ -2015,11 +1602,8 @@ fun MediaPlayerDialog(
                                             )
                                             Icon(
                                                 imageVector = Icons.Rounded.Fullscreen,
-                                                contentDescription = "全屏横屏",
-                                                tint = Color.White,
-                                                modifier = Modifier
-                                                    .size(24.dp)
-                                                    .clip(CircleShape)
+                                                contentDescription = "全屏横屏", tint = Color.White,
+                                                modifier = Modifier.size(24.dp).clip(CircleShape)
                                                     .clickable { toggleOrientation() }
                                             )
                                         }
@@ -2032,27 +1616,16 @@ fun MediaPlayerDialog(
                         if (isVideo) {
                             Spacer(Modifier.height(10.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                SubtitleButton(Modifier.weight(1f))
                                 GlassPillControlButton(
-                                    label = if (selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty()) "字幕·开" else "字幕",
-                                    icon = if (selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty()) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
-                                    highlighted = selectedSubtitleIdx >= 0 && availableTextTracks.isNotEmpty(),
-                                    dimmed = matchedSubtitles.isEmpty() && availableTextTracks.isEmpty(),
-                                    modifier = Modifier.weight(1f),
-                                    onClick = cycleSubtitles
-                                )
-                                GlassPillControlButton(
-                                    label = "比例:${resizeOption.label}",
-                                    icon = Icons.Rounded.AspectRatio,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = cycleResizeMode
+                                    label = "比例:${resizeOption.label}", icon = Icons.Rounded.AspectRatio,
+                                    modifier = Modifier.weight(1f), onClick = cycleResizeMode
                                 )
                                 if (videoEpisodes.size > 1) {
                                     GlassPillControlButton(
-                                        label = "选集 (${videoEpisodes.size})",
-                                        icon = Icons.Rounded.VideoLibrary,
+                                        label = "选集 (${videoEpisodes.size})", icon = Icons.Rounded.VideoLibrary,
                                         highlighted = showEpisodeDrawer,
                                         modifier = Modifier.weight(1f),
                                         onClick = { showEpisodeDrawer = !showEpisodeDrawer }
@@ -2064,59 +1637,24 @@ fun MediaPlayerDialog(
                         if (queueSize > 1) {
                             Spacer(Modifier.height(8.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 LiquidGlassButton(
-                                    text = "上一集",
-                                    icon = Icons.Rounded.SkipPrevious,
-                                    accentStart = Color(0xFF1E293B),
+                                    text = "上一集", icon = Icons.Rounded.SkipPrevious, accentStart = Color(0xFF1E293B),
                                     accentEnd = Color(0xFF334155),
-                                    modifier = Modifier.weight(1f),
-                                    onClick = onPrev
+                                    modifier = Modifier.weight(1f), onClick = onPrev
                                 )
                                 LiquidGlassButton(
-                                    text = "下一集 (${queueIndex + 1}/$queueSize)",
-                                    icon = Icons.Rounded.SkipNext,
-                                    accentStart = Color(0xFF1E293B),
-                                    accentEnd = Color(0xFF334155),
-                                    modifier = Modifier.weight(1f),
-                                    onClick = onNext
+                                    text = "下一集 (${queueIndex + 1}/$queueSize)", icon = Icons.Rounded.SkipNext,
+                                    accentStart = Color(0xFF1E293B), accentEnd = Color(0xFF334155),
+                                    modifier = Modifier.weight(1f), onClick = onNext
                                 )
                             }
                         }
 
                         Spacer(Modifier.height(10.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LiquidGlassButton(
-                                text = "${basePlaybackSpeed}x",
-                                icon = Icons.Rounded.Speed,
-                                accentStart = Color(0xFF334155),
-                                accentEnd = Color(0xFF475569),
-                                modifier = Modifier.weight(0.85f),
-                                onClick = cyclePlaybackSpeed
-                            )
-                            LiquidGlassButton(
-                                text = "横屏",
-                                icon = Icons.Rounded.Fullscreen,
-                                accentStart = Color(0xFF1E3A5F),
-                                accentEnd = Color(0xFF2563EB),
-                                modifier = Modifier.weight(0.95f),
-                                onClick = toggleOrientation
-                            )
-                            LiquidGlassButton(
-                                text = if (isVideo) "后台听课" else "后台播放",
-                                icon = Icons.Rounded.Headphones,
-                                accentStart = LiquidPalette.FireflyTeal,
-                                accentEnd = LiquidPalette.FireflyTeal,
-                                modifier = Modifier.weight(1.25f),
-                                onClick = if (isVideo) switchToBackgroundListen else onMinimizeToBackground
-                            )
-                        }
+                        PlaybackActions(landscapeAudio = false)
                     }
                 }
             }
@@ -2125,85 +1663,59 @@ fun MediaPlayerDialog(
         // ---------------- 液态玻璃选集抽屉（横屏右侧滑出 / 竖屏底部滑出） ----------------
         if (!isInPipMode && isVideo && videoEpisodes.size > 1) {
             AnimatedVisibility(
-                visible = showEpisodeDrawer,
-                enter = fadeIn(appleTween(180)),
-                exit = fadeOut(appleTween(180)),
+                visible = showEpisodeDrawer, enter = fadeIn(appleTween(180)), exit = fadeOut(appleTween(180)),
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { showEpisodeDrawer = false }
+                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))
+                        .playerTap { showEpisodeDrawer = false }
                 )
             }
 
-            if (isLandscape) {
-                AnimatedVisibility(
-                    visible = showEpisodeDrawer,
-                    enter = slideInHorizontally(animationSpec = iosBouncySpring()) { it } + fadeIn(appleTween(180)),
-                    exit = slideOutHorizontally(animationSpec = appleTween(200)) { it } + fadeOut(appleTween(180)),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                ) {
-                    EpisodeDrawerContent(
-                        episodes = videoEpisodes,
-                        activeTitle = activeTitle,
-                        activeRemotePath = activeRemotePath,
-                        resolvedDirPath = resolvedDirPath,
-                        onSelect = switchToEpisode,
-                        onClose = { showEpisodeDrawer = false },
-                        modifier = Modifier
-                            .width(310.dp)
-                            .fillMaxHeight()
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(topStart = AppleCardRadius, bottomStart = AppleCardRadius),
-                                isLight = false,
-                                baseAlpha = 0.86f
-                            )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {}
-                    )
-                }
-            } else {
-                AnimatedVisibility(
-                    visible = showEpisodeDrawer,
-                    enter = slideInVertically(animationSpec = iosBouncySpring()) { it } + fadeIn(appleTween(180)),
-                    exit = slideOutVertically(animationSpec = appleTween(200)) { it } + fadeOut(appleTween(180)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                ) {
-                    EpisodeDrawerContent(
-                        episodes = videoEpisodes,
-                        activeTitle = activeTitle,
-                        activeRemotePath = activeRemotePath,
-                        resolvedDirPath = resolvedDirPath,
-                        onSelect = switchToEpisode,
-                        onClose = { showEpisodeDrawer = false },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 380.dp)
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(topStart = AppleCardRadius, topEnd = AppleCardRadius),
-                                isLight = false,
-                                baseAlpha = 0.90f
-                            )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {}
-                    )
-                }
+            val enterSlide = if (isLandscape) slideInHorizontally(iosBouncySpring()) { it }
+                else slideInVertically(iosBouncySpring()) { it }
+            val exitSlide = if (isLandscape) slideOutHorizontally(appleTween(200)) { it }
+                else slideOutVertically(appleTween(200)) { it }
+            AnimatedVisibility(
+                visible = showEpisodeDrawer, enter = enterSlide + fadeIn(appleTween(180)),
+                exit = exitSlide + fadeOut(appleTween(180)),
+                modifier = if (isLandscape) Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                    else Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            ) {
+                val panel = if (isLandscape) Modifier.width(310.dp).fillMaxHeight()
+                    else Modifier.fillMaxWidth().heightIn(max = 380.dp)
+                val shape = if (isLandscape) RoundedCornerShape(topStart = AppleCardRadius, bottomStart = AppleCardRadius)
+                    else RoundedCornerShape(topStart = AppleCardRadius, topEnd = AppleCardRadius)
+                EpisodeDrawerContent(
+                    videoEpisodes, activeTitle, activeRemotePath, resolvedDirPath, switchToEpisode,
+                    onClose = { showEpisodeDrawer = false },
+                    modifier = panel.liquidGlassSurface(
+                        shape, isLight = false, baseAlpha = if (isLandscape) 0.86f else 0.90f
+                    ).playerTap()
+                )
             }
         }
     }
+}
+
+private fun dragSeekTarget(start: Long, duration: Long, fraction: Float): Long {
+    val delta = (fraction * duration.coerceIn(15_000L, 120_000L)).toLong()
+    return (start + delta).coerceIn(0L, duration)
+}
+
+@Composable
+private fun AudioCover(size: Dp) {
+    Image(
+        painterResource(R.drawable.ic_launcher_foreground_img), "cover", contentScale = ContentScale.Crop,
+        modifier = Modifier.size(size).clip(CircleShape)
+            .border(2.dp, LiquidPalette.FireflyTeal.copy(alpha = 0.8f), CircleShape)
+    )
+}
+
+@Composable
+private fun PlaybackError(message: String) {
+    Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(16.dp), LiquidPalette.DangerCoral)
+    Text(message, color = LiquidPalette.DangerCoral, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -2213,29 +1725,14 @@ private fun GlassMeterHud(
     progress: Float
 ) {
     Column(
-        modifier = Modifier
-            .widthIn(min = 176.dp, max = 220.dp)
-            .liquidGlassSurface(
-                shape = RoundedCornerShape(AppleCardRadius),
-                isLight = false,
-                baseAlpha = 0.76f
-            )
+        modifier = Modifier.widthIn(min = 176.dp, max = 220.dp)
+            .liquidGlassSurface(shape = RoundedCornerShape(AppleCardRadius), isLight = false, baseAlpha = 0.76f)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(26.dp)
-        )
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(26.dp))
+        Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         LiquidProgressBar(progress = progress.coerceIn(0f, 1f))
     }
 }
@@ -2261,9 +1758,7 @@ private fun GlassPillControlButton(
     Row(
         modifier = modifier
             .liquidGlassSurface(
-                shape = CircleShape,
-                isLight = false,
-                baseAlpha = if (highlighted) 0.74f else 0.54f,
+                shape = CircleShape, isLight = false, baseAlpha = if (highlighted) 0.74f else 0.54f,
                 tintColor = tintColor
             )
             .iosPressScale(pressedScale = 0.96f, onClick = onClick)
@@ -2272,19 +1767,12 @@ private fun GlassPillControlButton(
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
     ) {
         Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (highlighted) LiquidPalette.FireflyTeal else fgColor,
+            icon, label, tint = if (highlighted) LiquidPalette.FireflyTeal else fgColor,
             modifier = Modifier.size(15.dp)
         )
         Text(
-            text = label,
-            color = fgColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            label, color = fgColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            softWrap = false, overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -2303,22 +1791,14 @@ private fun LiquidVideoSeekBar(
     val latestDur by rememberUpdatedState(durationMs)
     val latestOnPreview by rememberUpdatedState(onSeekPreview)
     val latestOnCommit by rememberUpdatedState(onSeekCommit)
-    val progressRatio = if (isDragging) {
-        dragRatio
-    } else if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
+    val progressRatio = if (isDragging) dragRatio else playbackFraction(positionMs, durationMs)
 
     val density = LocalDensity.current
     val thumbSizeDp = if (isDragging) 16.dp else 12.dp
     val thumbPx = with(density) { thumbSizeDp.toPx() }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(36.dp)
+        modifier = Modifier.fillMaxWidth().height(36.dp)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -2347,28 +1827,15 @@ private fun LiquidVideoSeekBar(
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (isDragging) 6.dp else 4.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.28f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progressRatio)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(LiquidPalette.FireflyTeal)
-            )
-        }
+        PlayerSeekTrack(
+            progressRatio, if (isDragging) 6.dp else 4.dp,
+            Color.White.copy(alpha = 0.28f), LiquidPalette.FireflyTeal
+        )
         val thumbOffsetX = ((widthPx - thumbPx) * progressRatio).roundToInt().coerceAtLeast(0)
         Box(
             modifier = Modifier
                 .offset { IntOffset(thumbOffsetX, 0) }
-                .size(thumbSizeDp)
-                .clip(CircleShape)
-                .background(Color.White)
+                .size(thumbSizeDp).clip(CircleShape).background(Color.White)
         )
     }
 }
@@ -2383,63 +1850,47 @@ private fun EpisodeDrawerContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeIdx = episodes.indexOfFirst { ep ->
-        val epPath = if (resolvedDirPath.isNotBlank()) joinRemotePath(resolvedDirPath, ep.name) else ep.name
-        ep.name == activeTitle || epPath == activeRemotePath
-    }.coerceAtLeast(0)
+    fun isActive(ep: NasFileItem): Boolean {
+        val path = if (resolvedDirPath.isNotBlank()) joinRemotePath(resolvedDirPath, ep.name) else ep.name
+        return ep.name == activeTitle || path == activeRemotePath
+    }
+    val activeIdx = episodes.indexOfFirst(::isActive).coerceAtLeast(0)
 
     Column(
-        modifier = modifier
-            .statusBarsPadding()
+        modifier = modifier.statusBarsPadding()
             .navigationBarsPadding()
             .padding(16.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
-                    imageVector = Icons.Rounded.VideoLibrary,
-                    contentDescription = null,
-                    tint = LiquidPalette.FireflyTeal,
+                    Icons.Rounded.VideoLibrary, null, tint = LiquidPalette.FireflyTeal,
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "选集 (${activeIdx + 1}/${episodes.size})",
-                    color = Color.White,
-                    fontSize = 17.sp,
+                    "选集 (${activeIdx + 1}/${episodes.size})", color = Color.White, fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
             IconButton(onClick = onClose) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "关闭选集",
-                    tint = Color.White.copy(alpha = 0.85f)
-                )
+                Icon(Icons.Rounded.Close, "关闭选集", tint = Color.White.copy(alpha = 0.85f))
             }
         }
 
         Spacer(Modifier.height(8.dp))
 
         LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 12.dp),
+            modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(episodes, key = { _, item -> item.name }) { idx, ep ->
-                val epPath = if (resolvedDirPath.isNotBlank()) joinRemotePath(resolvedDirPath, ep.name) else ep.name
-                val isCurrent = ep.name == activeTitle || epPath == activeRemotePath
+                val isCurrent = isActive(ep)
                 val rowShape = RoundedCornerShape(AppleButtonRadius)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(rowShape)
+                    modifier = Modifier.fillMaxWidth().clip(rowShape)
                         .background(
                             if (isCurrent) LiquidPalette.FireflyTeal.copy(alpha = 0.22f)
                             else Color.White.copy(alpha = 0.06f)
@@ -2455,9 +1906,7 @@ private fun EpisodeDrawerContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
+                        modifier = Modifier.size(28.dp).clip(CircleShape)
                             .background(
                                 if (isCurrent) LiquidPalette.FireflyTeal
                                 else Color.White.copy(alpha = 0.10f)
@@ -2465,29 +1914,19 @@ private fun EpisodeDrawerContent(
                         contentAlignment = Alignment.Center
                     ) {
                         if (isCurrent) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = "播放中",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Rounded.GraphicEq, "播放中", tint = Color.White, modifier = Modifier.size(16.dp))
                         } else {
                             Text(
-                                text = String.format(Locale.US, "%02d", idx + 1),
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                String.format(Locale.US, "%02d", idx + 1), color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = ep.name,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 2,
+                            ep.name, color = Color.White, fontSize = 14.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         val sizeText = formatFileSizeCompact(ep.size)

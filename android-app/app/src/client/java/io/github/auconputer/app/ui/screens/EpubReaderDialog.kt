@@ -1,11 +1,11 @@
 package io.github.auconputer.app.ui.screens
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import io.github.auconputer.app.ui.components.SharedWebViewPool
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -801,12 +801,6 @@ fun EpubReaderDialog(
             if (latestBook != null && !store.isPathProtected(latestFullPath)) {
                 store.saveEpubProgress(latestFullPath, latestChapterIndex, latestScrollRatio)
             }
-            webViewRef?.apply {
-                stopLoading()
-                removeAllViews()
-                destroy()
-            }
-            webViewRef = null
             latestBook?.closeQuietly()
         }
     }
@@ -988,24 +982,21 @@ fun EpubReaderDialog(
 
                     else -> AndroidView(
                         modifier = Modifier.fillMaxSize(),
+                        onReset = null,
+                        onRelease = { view ->
+                            if (webViewRef === view) webViewRef = null
+                            SharedWebViewPool.release(view)
+                        },
                         factory = { ctx ->
-                            WebView(ctx).apply {
+                            SharedWebViewPool.create(ctx).apply {
                                 webViewRef = this
                                 setBackgroundColor(latestTheme.canvasColor)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                                 settings.apply {
                                     javaScriptEnabled = false
                                     domStorageEnabled = false
-                                    allowFileAccess = false
-                                    allowContentAccess = false
-                                    @Suppress("DEPRECATION")
-                                    allowFileAccessFromFileURLs = false
-                                    @Suppress("DEPRECATION")
-                                    allowUniversalAccessFromFileURLs = false
                                     @Suppress("DEPRECATION")
                                     saveFormData = false
                                     databaseEnabled = false
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                     cacheMode = WebSettings.LOAD_NO_CACHE
                                     textZoom = latestTextZoom
                                     setSupportZoom(true)

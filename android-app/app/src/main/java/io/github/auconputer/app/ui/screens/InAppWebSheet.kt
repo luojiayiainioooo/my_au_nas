@@ -12,8 +12,8 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
+import io.github.auconputer.app.ui.components.SharedWebViewPool
 import android.webkit.WebViewClient
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -263,12 +263,6 @@ fun InAppWebSheet(
             pendingHttpAuth = null
             authUser = ""
             authPass = ""
-            webViewRef?.apply {
-                stopLoading()
-                removeAllViews()
-                destroy()
-            }
-            webViewRef = null
         }
     }
 
@@ -545,24 +539,21 @@ fun InAppWebSheet(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
+                    onReset = null,
+                    onRelease = { view ->
+                        if (webViewRef === view) webViewRef = null
+                        SharedWebViewPool.release(view)
+                    },
                     factory = { ctx ->
-                        WebView(ctx).apply {
+                        SharedWebViewPool.create(ctx).apply {
                             webViewRef = this
                             CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                @Suppress("DEPRECATION")
-                                allowFileAccessFromFileURLs = false
-                                @Suppress("DEPRECATION")
-                                allowUniversalAccessFromFileURLs = false
                                 @Suppress("DEPRECATION")
                                 saveFormData = false
                                 databaseEnabled = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                                 setSupportZoom(true)

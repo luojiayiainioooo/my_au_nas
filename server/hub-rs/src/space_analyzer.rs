@@ -3,8 +3,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 const MAX_SCANNED_FILES: usize = 50_000;
@@ -43,7 +44,37 @@ pub struct SpaceAnalysisReport {
 }
 
 pub fn analyze_nas_space() -> Result<SpaceAnalysisReport, String> {
-    analyze_space_in(Path::new(crate::nas_ops::NAS_ROOT), true)
+    struct CachedReport {
+        root: PathBuf,
+        modified: SystemTime,
+        privacy: Weak<HashMap<String, String>>,
+        created: Instant,
+        report: SpaceAnalysisReport,
+    }
+    static CACHE: Mutex<Option<CachedReport>> = Mutex::new(None);
+    let root = Path::new(crate::nas_ops::NAS_ROOT);
+    // 同时打开时只扫描一次。隐私配置替换后，即使根目录时间未变也要重扫。
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let (Ok(path), Ok(modified)) = (root.canonicalize(), fs::metadata(root).and_then(|m| m.modified())) else {
+        return analyze_space_in(root, true);
+    };
+    let privacy = Arc::downgrade(&crate::nas_ops::load_private_map());
+    if let Some(entry) = cache.as_ref() {
+        if entry.root == path && entry.modified == modified && entry.privacy.ptr_eq(&privacy)
+            && entry.created.elapsed() < Duration::from_secs(30)
+        {
+            return Ok(entry.report.clone());
+        }
+    }
+    let report = analyze_space_in(root, true)?;
+    *cache = Some(CachedReport {
+        root: path,
+        modified,
+        privacy,
+        created: Instant::now(),
+        report: report.clone(),
+    });
+    Ok(report)
 }
 
 fn to_rel_slash(root: &Path, path: &Path) -> String {

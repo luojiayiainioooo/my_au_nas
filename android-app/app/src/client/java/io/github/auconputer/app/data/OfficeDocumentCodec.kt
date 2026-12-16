@@ -30,7 +30,8 @@ object OfficeDocumentCodec {
     private const val MAX_OFFICE_TOTAL_MEM_BYTES = 64L * 1024L * 1024L
     private data class ZE(val name: String, val method: Int, val comp: Long, val uncomp: Long, val off: Long)
 
-    private fun client(ctx: Context): OkHttpClient = SharedHttpPool.newClient(connectSec = 10, readSec = 60, writeSec = 30)
+    private fun client(ctx: Context): OkHttpClient =
+        SharedHttpPool.newClient(connectSec = 8, readSec = 30, writeSec = 30, forceHttp1 = true)
 
     private fun dirOf(ctx: Context): File {
         val d = File(ctx.cacheDir, "doc_cache").apply { mkdirs() }
@@ -114,6 +115,7 @@ object OfficeDocumentCodec {
         if (out.exists()) out.delete()
         RandomAccessFile(out, "rw").use { it.setLength(total) }
         val done = AtomicLong(0L)
+        val lastUiReportMs = AtomicLong(0L)
         val per = (total / 4).coerceAtLeast(1L)
         (0 until 4).map { i ->
             async(Dispatchers.IO) {
@@ -132,7 +134,12 @@ object OfficeDocumentCodec {
                             val toRead = minOf(buf.size.toLong(), expectedLen - written).toInt()
                             val n = inp.read(buf, 0, toRead); if (n <= 0) break
                             raf.seek(pos); raf.write(buf, 0, n); pos += n; written += n
-                            onProgress((done.addAndGet(n.toLong()).toDouble() / total).toFloat().coerceIn(0f, 1f))
+                            val acc = done.addAndGet(n.toLong())
+                            val now = System.currentTimeMillis()
+                            val prev = lastUiReportMs.get()
+                            if (now - prev >= 120L && lastUiReportMs.compareAndSet(prev, now)) {
+                                onProgress((acc.toDouble() / total).toFloat().coerceIn(0f, 1f))
+                            }
                         }
                     }
                 }

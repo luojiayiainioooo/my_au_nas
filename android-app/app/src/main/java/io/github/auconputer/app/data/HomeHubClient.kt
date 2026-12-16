@@ -296,7 +296,10 @@ class HomeHubClient {
             if (resp.code == 401) error("控制令牌 (Hub Token) 校验失败，请在设置中核对")
             if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429），请在 OPPO 服务端重启 Hub 立即解封，或稍后再试")
             val text = resp.body?.string() ?: "{}"
-            val j = JSONObject(text.ifBlank { "{}" })
+            if (resp.code == 404 && text.isBlank() && path.startsWith("/api/")) {
+                error("公网鉴权或 HMAC 签名校验失败（HTTP 404），请核对设置中的 Hub Token 与 HMAC 密钥")
+            }
+            val j = runCatching { JSONObject(text.ifBlank { "{}" }) }.getOrElse { JSONObject() }
             if (!resp.isSuccessful || (checkOk && !j.optBoolean("ok", false))) {
                 error(j.optString("error").ifBlank { if (!resp.isSuccessful) "HTTP ${resp.code}" else defaultErr })
             }

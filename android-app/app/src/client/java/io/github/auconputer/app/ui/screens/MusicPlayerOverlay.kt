@@ -6,27 +6,14 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import android.widget.Toast
-import androidx.activity.BackEventCompat
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -35,64 +22,18 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.verticalDrag
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -117,6 +58,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,19 +73,9 @@ import io.github.auconputer.app.data.SharedHttpPool
 import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.StudyWorkspaceStore
 import io.github.auconputer.app.service.MediaPlaybackService
+import io.github.auconputer.app.service.MediaPlaybackService.Companion.formatTime as playbackTime
 import io.github.auconputer.app.service.MediaPlaybackUiState
-import io.github.auconputer.app.ui.glass.AppleButtonRadius
-import io.github.auconputer.app.ui.glass.AppleCardRadius
-import io.github.auconputer.app.ui.glass.IosHairlineDivider
-import io.github.auconputer.app.ui.glass.LiquidGlassCard
-import io.github.auconputer.app.ui.glass.LiquidPalette
-import io.github.auconputer.app.ui.glass.appleSpring
-import io.github.auconputer.app.ui.glass.appleTween
-import io.github.auconputer.app.ui.glass.iosBouncySpring
-import io.github.auconputer.app.ui.glass.iosPressScale
-import io.github.auconputer.app.ui.glass.liquidGlassSurface
-import io.github.auconputer.app.ui.glass.predictiveBackGraphicsLayer
-import kotlinx.coroutines.CancellationException
+import io.github.auconputer.app.ui.glass.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -156,8 +88,79 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import kotlin.math.roundToInt
 
-private val MiniPlayerRadius = 24.dp
 private const val MAX_LRC_BYTES = 2 * 1024 * 1024
+private val MiniPlayerRadius = 24.dp
+private val tabularNumbers = TextStyle(fontFeatureSettings = "tnum")
+
+@Composable
+private fun TimeLabel(value: String) {
+    Text(value, color = LiquidPalette.TextSecondary, fontSize = 12.sp, style = tabularNumbers)
+}
+
+@Composable
+private fun rememberTrackTitle(title: String) = remember(title) {
+    MediaPlaybackService.stripExtension(title).ifBlank { "未知曲目" }
+}
+
+private fun MediaPlaybackUiState.sleepLabel(afterTrack: String): String? = when {
+    sleepAfterCurrentTrack -> afterTrack
+    sleepTimerRemainingMs > 0L -> "定时 ${playbackTime(sleepTimerRemainingMs)}"
+    else -> null
+}
+
+@Composable
+private fun TrackThumbnail(
+    bitmap: ImageBitmap?, title: String, fromVideo: Boolean, isLight: Boolean, size: Dp, radius: Dp
+) {
+    val shape = RoundedCornerShape(radius)
+    Box(
+        Modifier.size(size).clip(shape).background(if (isLight) Color(0xFFE9ECF2) else Color(0xFF232732))
+            .border(0.5.dp, LiquidPalette.CardBorder, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(bitmap, title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            val icon = if (fromVideo) Icons.Rounded.Headphones else Icons.Rounded.MusicNote
+            Icon(icon, null, Modifier.size(20.dp), LiquidPalette.FireflyTeal)
+        }
+    }
+}
+
+@Composable
+private fun RoundControl(size: Dp, onClick: () -> Unit, scale: Float = 0.90f, content: @Composable () -> Unit) {
+    Box(Modifier.size(size).clip(CircleShape).iosPressScale(scale, onClick = onClick), Alignment.Center) {
+        content()
+    }
+}
+
+@Composable
+private fun ConsoleChip(
+    isLight: Boolean, gap: Dp, onClick: () -> Unit, highlighted: Boolean = false, content: @Composable () -> Unit
+) {
+    Row(
+        Modifier.clip(CircleShape).liquidGlassSurface(
+            CircleShape, isLight, baseAlpha = if (isLight) 0.46f else 0.30f,
+            tintColor = if (highlighted) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else Color.Transparent,
+            borderWidth = 0.6.dp, glassIntensity = 1.0f
+        ).iosPressScale(0.95f, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)
+    ) { content() }
+}
+
+@Composable
+private fun SheetHeader(title: String, onDismiss: () -> Unit, subtitle: String? = null) {
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Column {
+            Text(title, color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            if (subtitle != null) TimeLabel(subtitle)
+        }
+        RoundControl(32.dp, onDismiss, scale = 0.92f) {
+            Icon(Icons.Rounded.Close, "关闭", Modifier.size(18.dp), LiquidPalette.TextSecondary)
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+}
 
 data class LrcLine(
     val timeMs: Long,
@@ -282,12 +285,16 @@ private object LrcCacheStore {
         val parentDir = normPath.substringBeforeLast('/', "").ifBlank { "/" }
         val lrcFullPath = if (parentDir == "/") "/$expectedLrcName" else "${parentDir.trimEnd('/')}/$expectedLrcName"
 
+        fun parseLocal(file: File): List<LrcLine> {
+            val parsed = runCatching { LrcParser.parse(file.readBytes()) }.getOrDefault(emptyList())
+            cache.put(cacheKey, parsed)
+            return parsed
+        }
+
         // 1. 优先读取离线缓存目录中的同名 .lrc 文件
         val cachedLocal = StudyWorkspaceStore.get(context).resolveCachedFile(lrcFullPath)
         if (cachedLocal != null && cachedLocal.isFile && cachedLocal.length() in 1L..MAX_LRC_BYTES.toLong()) {
-            val parsed = runCatching { LrcParser.parse(cachedLocal.readBytes()) }.getOrDefault(emptyList())
-            cache.put(cacheKey, parsed)
-            return@withContext parsed
+            return@withContext parseLocal(cachedLocal)
         }
 
         // 2. 若当前是本地文件 URI，尝试检查同级本地 .lrc
@@ -298,11 +305,7 @@ private object LrcCacheStore {
                 val sibling = parentLocal?.listFiles()?.firstOrNull {
                     it.isFile && it.name.equals(expectedLrcName, ignoreCase = true) && it.length() <= MAX_LRC_BYTES
                 }
-                if (sibling != null) {
-                    val parsed = runCatching { LrcParser.parse(sibling.readBytes()) }.getOrDefault(emptyList())
-                    cache.put(cacheKey, parsed)
-                    return@withContext parsed
-                }
+                if (sibling != null) return@withContext parseLocal(sibling)
             }
         }
 
@@ -315,9 +318,7 @@ private object LrcCacheStore {
                 ""
             }
         }
-        if (host.isBlank() || resolvedCfg == null) {
-            return@withContext emptyList()
-        }
+        if (host.isBlank() || resolvedCfg == null) return@withContext emptyList()
 
         var lrcItem = dirFiles.firstOrNull {
             !it.isDir && it.name.equals(expectedLrcName, ignoreCase = true)
@@ -459,9 +460,7 @@ fun LiquidGlassMiniPlayerBar(
         val dragAlpha = (1f - (swipeOffsetX.value / dismissThresholdPx.coerceAtLeast(1f)) * 0.65f)
             .coerceIn(0.25f, 1f)
 
-        val displayTitle = remember(state.title) {
-            MediaPlaybackService.stripExtension(state.title).ifBlank { "未知曲目" }
-        }
+        val displayTitle = rememberTrackTitle(state.title)
         val subtitleText = remember(
             state.artist,
             state.isFromVideoAudio,
@@ -469,41 +468,28 @@ fun LiquidGlassMiniPlayerBar(
             state.sleepTimerRemainingMs,
             state.sleepAfterCurrentTrack
         ) {
-            val parts = mutableListOf<String>()
-            when {
-                state.artist.isNotBlank() -> parts += state.artist
-                state.isFromVideoAudio -> parts += "后台听课"
-                else -> parts += if (state.isPlaying) "正在播放" else "已暂停"
+            val status = when {
+                state.artist.isNotBlank() -> state.artist
+                state.isFromVideoAudio -> "后台听课"
+                state.isPlaying -> "正在播放"
+                else -> "已暂停"
             }
-            when {
-                state.sleepAfterCurrentTrack -> parts += "播完本曲定时"
-                state.sleepTimerRemainingMs > 0L -> parts += "定时 ${MediaPlaybackService.formatTime(state.sleepTimerRemainingMs)}"
-            }
-            parts.joinToString(" · ")
+            state.sleepLabel("播完本曲定时")?.let { "$status · $it" } ?: status
         }
 
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
+            modifier = Modifier.fillMaxWidth().height(56.dp)
                 .onSizeChanged { barWidthPx = it.width.toFloat() }
                 .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
                 .graphicsLayer { alpha = dragAlpha }
                 .shadow(
-                    elevation = if (isLight) 10.dp else 14.dp,
-                    shape = barShape,
+                    elevation = if (isLight) 10.dp else 14.dp, shape = barShape,
                     ambientColor = Color.Black.copy(alpha = if (isLight) 0.12f else 0.26f),
-                    spotColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.32f),
-                    clip = false
+                    spotColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.32f), clip = false
                 )
                 .liquidGlassSurface(
-                    shape = barShape,
-                    isLight = isLight,
-                    baseAlpha = if (isLight) 0.56f else 0.44f,
-                    borderWidth = 0.8.dp,
-                    rimAlphaScale = 1.0f,
-                    lightX = 0.28f,
-                    glassIntensity = 1.35f
+                    shape = barShape, isLight = isLight, baseAlpha = if (isLight) 0.56f else 0.44f,
+                    borderWidth = 0.8.dp, rimAlphaScale = 1.0f, lightX = 0.28f, glassIntensity = 1.35f
                 )
                 .pointerInput(latestState.remotePath) {
                     awaitEachGesture {
@@ -536,9 +522,7 @@ fun LiquidGlassMiniPlayerBar(
                                     latestOnStop?.invoke() ?: MediaPlaybackService.stopPlayback(context)
                                 }
                             } else {
-                                scope.launch {
-                                    swipeOffsetX.animateTo(0f, animationSpec = iosBouncySpring())
-                                }
+                                scope.launch { swipeOffsetX.animateTo(0f, animationSpec = iosBouncySpring()) }
                             }
                         }
                     }
@@ -546,95 +530,33 @@ fun LiquidGlassMiniPlayerBar(
                 .clickable { latestOnExpand() }
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 // 左侧 40dp 同心圆角专辑封面 (24 - 8 = 16dp)
-                val artShape = RoundedCornerShape(16.dp)
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(artShape)
-                        .background(
-                            if (isLight) Color(0xFFE9ECF2) else Color(0xFF232732)
-                        )
-                        .border(0.5.dp, LiquidPalette.CardBorder, artShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (artworkBmp != null) {
-                        Image(
-                            bitmap = artworkBmp,
-                            contentDescription = displayTitle,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (state.isFromVideoAudio) Icons.Rounded.Headphones else Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = LiquidPalette.FireflyTeal,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
+                TrackThumbnail(artworkBmp, displayTitle, state.isFromVideoAudio, isLight, 40.dp, 16.dp)
 
                 Spacer(Modifier.width(10.dp))
 
                 // 中间单行跑马灯歌名 + 副标题
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
-                ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                     Text(
-                        text = displayTitle,
-                        color = LiquidPalette.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        displayTitle, color = LiquidPalette.TextPrimary, fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
                         modifier = Modifier.basicMarquee()
                     )
                     Text(
-                        text = subtitleText,
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontFeatureSettings = "tnum")
+                        subtitleText, color = LiquidPalette.TextSecondary, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = tabularNumbers
                     )
                 }
 
                 Spacer(Modifier.width(6.dp))
 
                 // 右侧播放/暂停 & 下一首按钮
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .iosPressScale(pressedScale = 0.90f, onClick = onTogglePlayPause),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (state.isPlaying) "暂停" else "播放",
-                        tint = LiquidPalette.TextPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
+                RoundControl(38.dp, onTogglePlayPause) {
+                    PlayPauseIcon(state.isPlaying, LiquidPalette.TextPrimary, Modifier.size(24.dp))
                 }
-
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .iosPressScale(pressedScale = 0.90f, onClick = onNext),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "下一首",
-                        tint = LiquidPalette.TextPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
+                RoundControl(36.dp, onNext) {
+                    Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(22.dp), LiquidPalette.TextPrimary)
                 }
             }
         }
@@ -694,10 +616,7 @@ fun MusicPlayerOverlay(
         } else {
             isLrcLoading = true
             val loaded = LrcCacheStore.loadLyricsForTrack(
-                context = context,
-                state = state,
-                dirFiles = dirFiles,
-                config = effectiveConfig,
+                context = context, state = state, dirFiles = dirFiles, config = effectiveConfig,
                 activeHost = activeHost
             )
             lrcLines = loaded
@@ -709,30 +628,11 @@ fun MusicPlayerOverlay(
         LrcParser.findActiveLineIndex(lrcLines, state.positionMs)
     }
 
-    // 原生 Predictive Back 联动
-    val backProgress = remember { Animatable(0f) }
-    var backEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    PredictiveBackHandler(enabled = !showSleepDialog && !showPlaylistDrawer) { progressFlow ->
-        try {
-            progressFlow.collect { event ->
-                backEdge = event.swipeEdge
-                backProgress.snapTo(event.progress.coerceIn(0f, 1f))
-            }
-            onDismiss()
-        } catch (_: CancellationException) {
-            scope.launch {
-                backProgress.animateTo(0f, animationSpec = iosBouncySpring())
-            }
-        }
-    }
-
     // 顶部与封面区域下拉收起手势
     val dragOffsetY = remember { Animatable(0f) }
     val pullDismissPx = with(density) { 120.dp.toPx() }
 
-    val displayTitle = remember(state.title) {
-        MediaPlaybackService.stripExtension(state.title).ifBlank { "未知曲目" }
-    }
+    val displayTitle = rememberTrackTitle(state.title)
     val displayArtistAlbum = remember(state.artist, state.album, state.isFromVideoAudio) {
         buildString {
             if (state.artist.isNotBlank()) {
@@ -764,17 +664,9 @@ fun MusicPlayerOverlay(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {}
-            .predictiveBackGraphicsLayer(
-                progress = backProgress.value,
-                swipeEdge = backEdge,
-                maxCornerDp = 28f
-            )
+        modifier = modifier.fillMaxSize()
+            // 原生 Predictive Back 联动
+            .playerBackGesture(!showSleepDialog && !showPlaylistDrawer, 28f, onDismiss)
             .graphicsLayer {
                 val dy = dragOffsetY.value.coerceAtLeast(0f)
                 if (dy > 0.5f) {
@@ -795,17 +687,14 @@ fun MusicPlayerOverlay(
 
         // 2. 主内容层
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
+            modifier = Modifier.fillMaxSize().statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 顶部操控栏（支持下拉收起）
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
+                modifier = Modifier.fillMaxWidth()
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -842,37 +731,17 @@ fun MusicPlayerOverlay(
                     }
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .liquidGlassSurface(
-                                shape = CircleShape,
-                                isLight = isLight,
-                                baseAlpha = if (isLight) 0.50f else 0.34f,
-                                glassIntensity = 1.2f
-                            )
-                            .iosPressScale(pressedScale = 0.92f, onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "收起播放器",
-                            tint = LiquidPalette.TextPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
+                    HeaderControl(isLight, onDismiss) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, "收起播放器", Modifier.size(24.dp), LiquidPalette.TextPrimary)
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(LiquidPalette.TextSecondary.copy(alpha = 0.35f))
+                            modifier = Modifier.width(36.dp).height(4.dp)
+                                .clip(CircleShape).background(LiquidPalette.TextSecondary.copy(alpha = 0.35f))
                         )
                         Spacer(Modifier.height(6.dp))
                         val headerTag = buildString {
@@ -882,32 +751,15 @@ fun MusicPlayerOverlay(
                             }
                         }
                         Text(
-                            text = headerTag,
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            style = TextStyle(fontFeatureSettings = "tnum")
+                            headerTag, color = LiquidPalette.TextSecondary, fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium, style = tabularNumbers
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .liquidGlassSurface(
-                                shape = CircleShape,
-                                isLight = isLight,
-                                baseAlpha = if (isLight) 0.50f else 0.34f,
-                                tintColor = if (isLyricsMode) LiquidPalette.FireflyTeal.copy(alpha = 0.18f) else Color.Transparent,
-                                glassIntensity = 1.2f
-                            )
-                            .iosPressScale(pressedScale = 0.92f) {
-                                isLyricsMode = !isLyricsMode
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
+                    HeaderControl(isLight, { isLyricsMode = !isLyricsMode }, highlighted = isLyricsMode) {
                         Icon(
-                            imageVector = if (isLyricsMode) Icons.Rounded.Album else Icons.Rounded.Lyrics,
-                            contentDescription = if (isLyricsMode) "切换到封面" else "切换到歌词",
+                            if (isLyricsMode) Icons.Rounded.Album else Icons.Rounded.Lyrics,
+                            if (isLyricsMode) "切换到封面" else "切换到歌词",
                             tint = if (isLyricsMode) LiquidPalette.FireflyTeal else LiquidPalette.TextPrimary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -924,34 +776,21 @@ fun MusicPlayerOverlay(
                     (fadeIn(appleTween(240)) + scaleIn(initialScale = 0.96f, animationSpec = iosBouncySpring())) togetherWith
                         (fadeOut(appleTween(180)) + scaleOut(targetScale = 0.96f, animationSpec = appleTween(180)))
                 },
-                modifier = Modifier
-                    .weight(1f)
+                modifier = Modifier.weight(1f)
                     .fillMaxWidth(),
                 label = "playerModeSwitch"
             ) { showLyrics ->
                 if (!showLyrics) {
                     CoverModeContent(
-                        state = state,
-                        artworkBmp = artworkBmp,
-                        displayTitle = displayTitle,
-                        displayArtistAlbum = displayArtistAlbum,
-                        lrcLines = lrcLines,
-                        activeLineIdx = activeLineIdx,
-                        isLrcLoading = isLrcLoading,
-                        isLight = isLight,
-                        onOpenLyrics = { isLyricsMode = true }
+                        state = state, artworkBmp = artworkBmp, displayTitle = displayTitle,
+                        displayArtistAlbum = displayArtistAlbum, lrcLines = lrcLines, activeLineIdx = activeLineIdx,
+                        isLrcLoading = isLrcLoading, isLight = isLight, onOpenLyrics = { isLyricsMode = true }
                     )
                 } else {
                     LyricsModeContent(
-                        artworkBmp = artworkBmp,
-                        displayTitle = displayTitle,
-                        displayArtistAlbum = displayArtistAlbum,
-                        lrcLines = lrcLines,
-                        activeLineIdx = activeLineIdx,
-                        isLrcLoading = isLrcLoading,
-                        isFromVideoAudio = state.isFromVideoAudio,
-                        isLight = isLight,
-                        onSeekTo = onSeekTo,
+                        artworkBmp = artworkBmp, displayTitle = displayTitle, displayArtistAlbum = displayArtistAlbum,
+                        lrcLines = lrcLines, activeLineIdx = activeLineIdx, isLrcLoading = isLrcLoading,
+                        isFromVideoAudio = state.isFromVideoAudio, isLight = isLight, onSeekTo = onSeekTo,
                         onBackToCover = { isLyricsMode = false }
                     )
                 }
@@ -961,15 +800,9 @@ fun MusicPlayerOverlay(
 
             // 底部全功能操控台
             PlayerControlConsole(
-                state = state,
-                isLight = isLight,
-                onSeekTo = onSeekTo,
-                onTogglePlayPause = invokeToggle,
-                onPrevious = invokePrev,
-                onNext = invokeNext,
-                onCyclePlayMode = onCyclePlayMode,
-                onOpenPlaylist = { showPlaylistDrawer = true },
-                onOpenSleepTimer = { showSleepDialog = true },
+                state = state, isLight = isLight, onSeekTo = onSeekTo, onTogglePlayPause = invokeToggle,
+                onPrevious = invokePrev, onNext = invokeNext, onCyclePlayMode = onCyclePlayMode,
+                onOpenPlaylist = { showPlaylistDrawer = true }, onOpenSleepTimer = { showSleepDialog = true },
                 onStopPlayback = invokeStop
             )
         }
@@ -999,6 +832,20 @@ fun MusicPlayerOverlay(
 }
 
 @Composable
+private fun HeaderControl(
+    isLight: Boolean, onClick: () -> Unit, highlighted: Boolean = false, content: @Composable () -> Unit
+) {
+    Box(
+        Modifier.size(40.dp).liquidGlassSurface(
+            CircleShape, isLight, baseAlpha = if (isLight) 0.50f else 0.34f,
+            tintColor = if (highlighted) LiquidPalette.FireflyTeal.copy(alpha = 0.18f) else Color.Transparent,
+            glassIntensity = 1.2f
+        ).iosPressScale(0.92f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { content() }
+}
+
+@Composable
 private fun ImmersivePlayerBackdrop(
     artworkBitmap: ImageBitmap?,
     isLight: Boolean
@@ -1006,11 +853,8 @@ private fun ImmersivePlayerBackdrop(
     Box(modifier = Modifier.fillMaxSize()) {
         if (artworkBitmap != null) {
             Image(
-                bitmap = artworkBitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
+                bitmap = artworkBitmap, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
                     .graphicsLayer {
                         scaleX = 1.28f
                         scaleY = 1.28f
@@ -1018,8 +862,7 @@ private fun ImmersivePlayerBackdrop(
                     .blur(64.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
             )
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = Modifier.fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             if (isLight) {
@@ -1041,8 +884,7 @@ private fun ImmersivePlayerBackdrop(
         } else {
             // 无封面：克制的苹果黑胶深空柔光（零霓虹、零漂浮光球）
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = Modifier.fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             if (isLight) {
@@ -1094,46 +936,36 @@ private fun CoverModeContent(
     val artShape = RoundedCornerShape(AppleCardRadius)
 
     Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceEvenly
     ) {
         // 大圆角专辑封面卡片
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 310.dp)
+            modifier = Modifier.fillMaxWidth().widthIn(max = 310.dp)
                 .aspectRatio(1f)
                 .graphicsLayer {
                     scaleX = coverScale
                     scaleY = coverScale
                 }
                 .shadow(
-                    elevation = if (state.isPlaying) 24.dp else 10.dp,
-                    shape = artShape,
+                    elevation = if (state.isPlaying) 24.dp else 10.dp, shape = artShape,
                     ambientColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.45f),
-                    spotColor = Color.Black.copy(alpha = if (isLight) 0.22f else 0.55f),
-                    clip = false
+                    spotColor = Color.Black.copy(alpha = if (isLight) 0.22f else 0.55f), clip = false
                 )
                 .clip(artShape)
-                .background(
-                    if (isLight) Color(0xFFE7ECF4) else Color(0xFF141822)
-                )
+                .background(if (isLight) Color(0xFFE7ECF4) else Color(0xFF141822))
                 .border(0.75.dp, LiquidPalette.CardBorder, artShape),
             contentAlignment = Alignment.Center
         ) {
             if (artworkBmp != null) {
                 Image(
-                    bitmap = artworkBmp,
-                    contentDescription = displayTitle,
-                    contentScale = ContentScale.Crop,
+                    bitmap = artworkBmp, contentDescription = displayTitle, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
                 // 克制的苹果黑胶唱片盘面矢量底
                 AppleVinylPlaceholder(
-                    isLight = isLight,
-                    isFromVideoAudio = state.isFromVideoAudio,
+                    isLight = isLight, isFromVideoAudio = state.isFromVideoAudio,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1145,9 +977,7 @@ private fun CoverModeContent(
         val trackPath = state.fullPath.ifBlank { state.remotePath }
         val canCopyTitle = trackPath.isNotBlank() && !studyStore.isPathProtected(trackPath)
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .let { mod ->
                     if (canCopyTitle) {
                         mod.clickable {
@@ -1165,54 +995,37 @@ private fun CoverModeContent(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = displayTitle,
-                    color = LiquidPalette.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
+                    text = displayTitle, color = LiquidPalette.TextPrimary, fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f, fill = false)
                         .basicMarquee()
                 )
                 if (canCopyTitle) {
                     Spacer(Modifier.width(6.dp))
                     Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "复制歌名",
-                        tint = LiquidPalette.TextSecondary,
+                        Icons.Rounded.ContentCopy, "复制歌名", tint = LiquidPalette.TextSecondary,
                         modifier = Modifier.size(14.dp)
                     )
                 }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = displayArtistAlbum,
-                color = LiquidPalette.TextSecondary,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                displayArtistAlbum, color = LiquidPalette.TextSecondary, fontSize = 14.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
         }
 
         // 下方 2 行实时歌词预览（点击展开全屏滚动歌词）
         val previewShape = RoundedCornerShape(20.dp)
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(previewShape)
+            modifier = Modifier.fillMaxWidth().clip(previewShape)
                 .liquidGlassSurface(
-                    shape = previewShape,
-                    isLight = isLight,
-                    baseAlpha = if (isLight) 0.44f else 0.26f,
-                    borderWidth = 0.6.dp,
-                    glassIntensity = 1.0f
+                    shape = previewShape, isLight = isLight, baseAlpha = if (isLight) 0.44f else 0.26f,
+                    borderWidth = 0.6.dp, glassIntensity = 1.0f
                 )
                 .iosPressScale(pressedScale = 0.98f, onClick = onOpenLyrics)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1222,49 +1035,31 @@ private fun CoverModeContent(
             when {
                 isLrcLoading -> {
                     Text(
-                        text = "正在匹配同目录歌词...",
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 14.sp,
-                        maxLines = 1,
+                        "正在匹配同目录歌词...", color = LiquidPalette.TextSecondary, fontSize = 14.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 lrcLines.isEmpty() -> {
                     Text(
-                        text = "同目录暂无 .lrc 歌词",
-                        color = LiquidPalette.TextSecondary,
-                        fontSize = 14.sp,
-                        maxLines = 1,
+                        "同目录暂无 .lrc 歌词", color = LiquidPalette.TextSecondary, fontSize = 14.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "点击进入歌词视图",
-                        color = LiquidPalette.TextMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1
-                    )
+                    Text("点击进入歌词视图", color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1)
                 }
                 else -> {
                     val curIdx = if (activeLineIdx >= 0) activeLineIdx else 0
                     val line1 = lrcLines.getOrNull(curIdx)?.text.orEmpty()
                     val line2 = lrcLines.getOrNull(curIdx + 1)?.text.orEmpty()
                     Text(
-                        text = line1,
+                        line1,
                         color = if (activeLineIdx >= 0) LiquidPalette.TextPrimary else LiquidPalette.TextSecondary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
                     )
                     if (line2.isNotBlank()) {
                         Text(
-                            text = line2,
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
+                            line2, color = LiquidPalette.TextSecondary, fontSize = 14.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -1288,26 +1083,19 @@ private fun AppleVinylPlaceholder(
             drawCircle(color = discBg, radius = r, center = c)
             listOf(0.95f, 0.78f, 0.62f, 0.46f).forEach { factor ->
                 drawCircle(
-                    color = ringColor,
-                    radius = r * factor,
-                    center = c,
+                    color = ringColor, radius = r * factor, center = c,
                     style = Stroke(width = 1.2.dp.toPx())
                 )
             }
         }
         Box(
-            modifier = Modifier
-                .size(68.dp)
-                .clip(CircleShape)
-                .background(
-                    if (isLight) Color.White.copy(alpha = 0.75f) else Color(0xFF202634)
-                )
+            modifier = Modifier.size(68.dp).clip(CircleShape)
+                .background(if (isLight) Color.White.copy(alpha = 0.75f) else Color(0xFF202634))
                 .border(0.75.dp, LiquidPalette.CardBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (isFromVideoAudio) Icons.Rounded.Headphones else Icons.Rounded.MusicNote,
-                contentDescription = null,
+                if (isFromVideoAudio) Icons.Rounded.Headphones else Icons.Rounded.MusicNote, null,
                 tint = LiquidPalette.FireflyTeal,
                 modifier = Modifier.size(32.dp)
             )
@@ -1333,104 +1121,52 @@ private fun LyricsModeContent(
     var viewportHeightPx by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            lastUserScrollMs = System.currentTimeMillis()
-        }
+        if (listState.isScrollInProgress) lastUserScrollMs = System.currentTimeMillis()
     }
 
     LaunchedEffect(activeLineIdx, lrcLines.size) {
         if (activeLineIdx in lrcLines.indices && !listState.isScrollInProgress) {
             val sinceUserScroll = System.currentTimeMillis() - lastUserScrollMs
-            if (sinceUserScroll > 2_400L) {
-                val centerOffset = if (viewportHeightPx > 0) -(viewportHeightPx / 3) else -180
-                runCatching {
-                    listState.animateScrollToItem(index = activeLineIdx, scrollOffset = centerOffset)
-                }
-            } else {
+            if (sinceUserScroll <= 2_400L) {
                 delay(2_400L - sinceUserScroll)
-                if (!listState.isScrollInProgress) {
-                    val centerOffset = if (viewportHeightPx > 0) -(viewportHeightPx / 3) else -180
-                    runCatching {
-                        listState.animateScrollToItem(index = activeLineIdx, scrollOffset = centerOffset)
-                    }
-                }
+                if (listState.isScrollInProgress) return@LaunchedEffect
             }
+            val centerOffset = if (viewportHeightPx > 0) -(viewportHeightPx / 3) else -180
+            runCatching { listState.animateScrollToItem(activeLineIdx, centerOffset) }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // 顶部精简曲目条（点击返回封面模式）
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(20.dp),
-                    isLight = isLight,
-                    baseAlpha = if (isLight) 0.48f else 0.30f,
-                    borderWidth = 0.6.dp,
-                    glassIntensity = 1.0f
+                    shape = RoundedCornerShape(20.dp), isLight = isLight, baseAlpha = if (isLight) 0.48f else 0.30f,
+                    borderWidth = 0.6.dp, glassIntensity = 1.0f
                 )
                 .iosPressScale(pressedScale = 0.98f, onClick = onBackToCover)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val miniShape = RoundedCornerShape(12.dp)
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(miniShape)
-                    .background(if (isLight) Color(0xFFE9ECF2) else Color(0xFF232732))
-                    .border(0.5.dp, LiquidPalette.CardBorder, miniShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (artworkBmp != null) {
-                    Image(
-                        bitmap = artworkBmp,
-                        contentDescription = displayTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (isFromVideoAudio) Icons.Rounded.Headphones else Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = LiquidPalette.FireflyTeal,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+            TrackThumbnail(artworkBmp, displayTitle, isFromVideoAudio, isLight, 42.dp, 12.dp)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = displayTitle,
-                    color = LiquidPalette.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    displayTitle, color = LiquidPalette.TextPrimary, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = displayArtistAlbum,
-                    color = LiquidPalette.TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
+                    displayArtistAlbum, color = LiquidPalette.TextSecondary, fontSize = 12.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = "封面",
-                color = LiquidPalette.FireflyTeal,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+            Text("封面", color = LiquidPalette.FireflyTeal, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
 
         Spacer(Modifier.height(10.dp))
 
         Box(
-            modifier = Modifier
-                .weight(1f)
+            modifier = Modifier.weight(1f)
                 .fillMaxWidth()
                 .onSizeChanged { viewportHeightPx = it.height },
             contentAlignment = Alignment.Center
@@ -1442,15 +1178,10 @@ private fun LyricsModeContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(
-                            color = LiquidPalette.FireflyTeal,
-                            strokeWidth = 2.5.dp,
+                            color = LiquidPalette.FireflyTeal, strokeWidth = 2.5.dp,
                             modifier = Modifier.size(28.dp)
                         )
-                        Text(
-                            text = "正在加载同目录 .lrc 歌词...",
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 14.sp
-                        )
+                        Text("正在加载同目录 .lrc 歌词...", color = LiquidPalette.TextSecondary, fontSize = 14.sp)
                     }
                 }
                 lrcLines.isEmpty() -> {
@@ -1460,30 +1191,22 @@ private fun LyricsModeContent(
                         modifier = Modifier.padding(horizontal = 20.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = null,
-                            tint = LiquidPalette.TextMuted,
+                            Icons.Rounded.Lyrics, null, tint = LiquidPalette.TextMuted,
                             modifier = Modifier.size(40.dp)
                         )
                         Text(
-                            text = "同目录暂无 .lrc 歌词",
-                            color = LiquidPalette.TextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
+                            "同目录暂无 .lrc 歌词", color = LiquidPalette.TextPrimary, fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "将同名 .lrc 歌词文件放到当前曲目同目录即可自动匹配滚动",
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 12.sp,
+                            "将同名 .lrc 歌词文件放到当前曲目同目录即可自动匹配滚动", color = LiquidPalette.TextSecondary, fontSize = 12.sp,
                             textAlign = TextAlign.Center
                         )
                     }
                 }
                 else -> {
                     LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(vertical = 100.dp),
+                        state = listState, contentPadding = PaddingValues(vertical = 100.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -1503,9 +1226,7 @@ private fun LyricsModeContent(
                                 Color.Transparent
                             }
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                     .background(activeBg)
                                     .clickable {
                                         lastUserScrollMs = 0L
@@ -1551,12 +1272,7 @@ private fun PlayerControlConsole(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
-    val playbackFraction = if (durationMs > 0L) {
-        (state.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val displayFraction = if (isDraggingSeek) dragFraction else playbackFraction
+    val displayFraction = if (isDraggingSeek) dragFraction else playbackFraction(state.positionMs, durationMs)
     val displayedPosMs = if (isDraggingSeek && durationMs > 0L) {
         (dragFraction * durationMs).toLong().coerceIn(0L, durationMs)
     } else {
@@ -1569,16 +1285,11 @@ private fun PlayerControlConsole(
         label = "seekTrackHeight"
     )
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 可拖拽进度条 + 等宽时间戳
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
+                modifier = Modifier.fillMaxWidth().height(28.dp)
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                     .pointerInput(durationMs) {
                         detectTapGestures { offset ->
@@ -1614,46 +1325,18 @@ private fun PlayerControlConsole(
             ) {
                 val trackBg = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.18f)
                 val fillCol = if (isDraggingSeek) LiquidPalette.FireflyTeal else LiquidPalette.TextPrimary
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(trackHeight)
-                        .clip(CircleShape)
-                        .background(trackBg)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(displayFraction.coerceIn(0f, 1f))
-                            .height(trackHeight)
-                            .clip(CircleShape)
-                            .background(fillCol)
-                    )
-                }
+                PlayerSeekTrack(displayFraction.coerceIn(0f, 1f), trackHeight, trackBg, fillCol)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = MediaPlaybackService.formatTime(displayedPosMs),
-                    color = LiquidPalette.TextSecondary,
-                    fontSize = 12.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = if (durationMs > 0L) MediaPlaybackService.formatTime(durationMs) else "--:--",
-                    color = LiquidPalette.TextSecondary,
-                    fontSize = 12.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum")
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TimeLabel(playbackTime(displayedPosMs))
+                TimeLabel(if (durationMs > 0L) playbackTime(durationMs) else "--:--")
             }
         }
 
         // 主播控区：播放模式 / 上一曲 / 液态玻璃播放暂停 / 下一曲 / 歌单抽屉
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             val modeIcon = when {
@@ -1663,137 +1346,55 @@ private fun PlayerControlConsole(
             }
             val modeHighlighted = state.shuffleEnabled || state.repeatMode == Player.REPEAT_MODE_ONE
 
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .iosPressScale(pressedScale = 0.90f, onClick = onCyclePlayMode),
-                contentAlignment = Alignment.Center
-            ) {
+            RoundControl(44.dp, onCyclePlayMode) {
                 Icon(
-                    imageVector = modeIcon,
-                    contentDescription = playModeLabel(state),
-                    tint = if (modeHighlighted) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
-                    modifier = Modifier.size(22.dp)
+                    modeIcon, playModeLabel(state), Modifier.size(22.dp),
+                    if (modeHighlighted) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary
                 )
             }
-
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .iosPressScale(pressedScale = 0.90f, onClick = onPrevious),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "上一首",
-                    tint = LiquidPalette.TextPrimary,
-                    modifier = Modifier.size(34.dp)
-                )
+            RoundControl(52.dp, onPrevious) {
+                Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(34.dp), LiquidPalette.TextPrimary)
             }
 
             // 中央大圆液态玻璃播放/暂停键
             Box(
-                modifier = Modifier
-                    .size(72.dp)
+                modifier = Modifier.size(72.dp)
                     .shadow(
-                        elevation = if (isLight) 10.dp else 16.dp,
-                        shape = CircleShape,
-                        ambientColor = Color.Black.copy(alpha = 0.25f),
-                        spotColor = Color.Black.copy(alpha = 0.35f),
+                        elevation = if (isLight) 10.dp else 16.dp, shape = CircleShape,
+                        ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.35f),
                         clip = false
                     )
                     .liquidGlassSurface(
-                        shape = CircleShape,
-                        isLight = isLight,
-                        baseAlpha = if (isLight) 0.72f else 0.48f,
-                        borderWidth = 0.9.dp,
-                        glassIntensity = 1.6f
+                        shape = CircleShape, isLight = isLight, baseAlpha = if (isLight) 0.72f else 0.48f,
+                        borderWidth = 0.9.dp, glassIntensity = 1.6f
                     )
                     .iosPressScale(pressedScale = 0.93f, onClick = onTogglePlayPause),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) "暂停" else "播放",
-                    tint = LiquidPalette.TextPrimary,
-                    modifier = Modifier.size(36.dp)
-                )
+                PlayPauseIcon(state.isPlaying, LiquidPalette.TextPrimary, Modifier.size(36.dp))
             }
 
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .iosPressScale(pressedScale = 0.90f, onClick = onNext),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "下一首",
-                    tint = LiquidPalette.TextPrimary,
-                    modifier = Modifier.size(34.dp)
-                )
+            RoundControl(52.dp, onNext) {
+                Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(34.dp), LiquidPalette.TextPrimary)
             }
-
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .iosPressScale(pressedScale = 0.90f, onClick = onOpenPlaylist),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QueueMusic,
-                    contentDescription = "播放列表",
-                    tint = LiquidPalette.TextPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
+            RoundControl(44.dp, onOpenPlaylist) {
+                Icon(Icons.Rounded.QueueMusic, "播放列表", Modifier.size(22.dp), LiquidPalette.TextPrimary)
             }
         }
 
         // 次级工具行：睡眠定时 + 播放模式/来源提示 + 停止
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            val sleepActive = state.sleepAfterCurrentTrack || state.sleepTimerRemainingMs > 0L
-            val sleepLabel = when {
-                state.sleepAfterCurrentTrack -> "播完本曲"
-                state.sleepTimerRemainingMs > 0L -> "定时 ${MediaPlaybackService.formatTime(state.sleepTimerRemainingMs)}"
-                else -> "定时关闭"
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .liquidGlassSurface(
-                        shape = CircleShape,
-                        isLight = isLight,
-                        baseAlpha = if (isLight) 0.46f else 0.30f,
-                        tintColor = if (sleepActive) LiquidPalette.FireflyTeal.copy(alpha = 0.16f) else Color.Transparent,
-                        borderWidth = 0.6.dp,
-                        glassIntensity = 1.0f
-                    )
-                    .iosPressScale(pressedScale = 0.95f, onClick = onOpenSleepTimer)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bedtime,
-                    contentDescription = null,
-                    tint = if (sleepActive) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
-                    modifier = Modifier.size(15.dp)
-                )
+            val sleepLabel = state.sleepLabel("播完本曲")
+            val sleepActive = sleepLabel != null
+            val sleepColor = if (sleepActive) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary
+            ConsoleChip(isLight, 5.dp, onOpenSleepTimer, highlighted = sleepActive) {
+                Icon(Icons.Rounded.Bedtime, null, Modifier.size(15.dp), sleepColor)
                 Text(
-                    text = sleepLabel,
-                    color = if (sleepActive) LiquidPalette.FireflyTeal else LiquidPalette.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = if (sleepActive) FontWeight.SemiBold else FontWeight.Medium,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    sleepLabel ?: "定时关闭", color = sleepColor, fontSize = 12.sp,
+                    fontWeight = if (sleepActive) FontWeight.SemiBold else FontWeight.Medium, style = tabularNumbers
                 )
             }
 
@@ -1802,43 +1403,15 @@ private fun PlayerControlConsole(
                     append(playModeLabel(state))
                     if (state.isFromVideoAudio) append(" · 后台听课")
                 },
-                color = LiquidPalette.TextMuted,
-                fontSize = 12.sp,
-                maxLines = 1,
+                color = LiquidPalette.TextMuted, fontSize = 12.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onCyclePlayMode)
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onCyclePlayMode)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             )
 
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .liquidGlassSurface(
-                        shape = CircleShape,
-                        isLight = isLight,
-                        baseAlpha = if (isLight) 0.46f else 0.30f,
-                        borderWidth = 0.6.dp,
-                        glassIntensity = 1.0f
-                    )
-                    .iosPressScale(pressedScale = 0.95f, onClick = onStopPlayback)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Stop,
-                    contentDescription = "停止播放",
-                    tint = LiquidPalette.DangerCoral,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "停止",
-                    color = LiquidPalette.DangerCoral,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
+            ConsoleChip(isLight, 4.dp, onStopPlayback) {
+                Icon(Icons.Rounded.Stop, "停止播放", Modifier.size(15.dp), LiquidPalette.DangerCoral)
+                Text("停止", color = LiquidPalette.DangerCoral, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -1866,45 +1439,13 @@ private fun SleepTimerDialog(
         )
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         LiquidGlassCard(
-            cornerRadius = AppleCardRadius,
-            contentPadding = 18.dp,
+            cornerRadius = AppleCardRadius, contentPadding = 18.dp,
             baseAlpha = if (LiquidPalette.IsLightTheme) 0.90f else 0.86f,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "睡眠定时",
-                    color = LiquidPalette.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .iosPressScale(0.92f, onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭",
-                        tint = LiquidPalette.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
+            SheetHeader("睡眠定时", onDismiss)
             options.forEachIndexed { idx, opt ->
                 val isSelected = when {
                     opt.afterCurrent -> state.sleepAfterCurrentTrack
@@ -1912,25 +1453,19 @@ private fun SleepTimerDialog(
                     else -> false
                 }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AppleButtonRadius))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(AppleButtonRadius))
                         .clickable { onSelect(opt.minutes, opt.afterCurrent) }
                         .padding(horizontal = 10.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = opt.label,
-                        color = if (isSelected) LiquidPalette.FireflyTeal else LiquidPalette.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        opt.label, color = if (isSelected) LiquidPalette.FireflyTeal else LiquidPalette.TextPrimary,
+                        fontSize = 14.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                     )
                     if (isSelected) {
                         Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = LiquidPalette.FireflyTeal,
+                            Icons.Rounded.Check, null, tint = LiquidPalette.FireflyTeal,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1956,81 +1491,26 @@ private fun PlaylistDrawerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onDismiss)
+            modifier = Modifier.fillMaxSize().clickable(onClick = onDismiss)
                 .padding(horizontal = 16.dp, vertical = 24.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
             LiquidGlassCard(
-                cornerRadius = AppleCardRadius,
-                contentPadding = 16.dp,
+                cornerRadius = AppleCardRadius, contentPadding = 16.dp,
                 baseAlpha = if (LiquidPalette.IsLightTheme) 0.90f else 0.86f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp)
                     .clickable(enabled = false) {}
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "当前歌单",
-                            color = LiquidPalette.TextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "共 ${state.playlist.size} 首 · ${playModeLabel(state)}",
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 12.sp,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .iosPressScale(0.92f, onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = LiquidPalette.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
+                SheetHeader("当前歌单", onDismiss, "共 ${state.playlist.size} 首 · ${playModeLabel(state)}")
 
                 if (state.playlist.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "播放列表为空",
-                            color = LiquidPalette.TextSecondary,
-                            fontSize = 14.sp
-                        )
+                    Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                        Text("播放列表为空", color = LiquidPalette.TextSecondary, fontSize = 14.sp)
                     }
                 } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
                         itemsIndexed(
                             items = state.playlist,
                             key = { idx, item -> "${idx}_${item.remotePath}" }
@@ -2038,9 +1518,7 @@ private fun PlaylistDrawerDialog(
                             val isCurrent = idx == state.currentIndex
                             val cleanName = MediaPlaybackService.stripExtension(track.title)
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                     .background(
                                         if (isCurrent) LiquidPalette.FireflyTeal.copy(alpha = 0.12f)
                                         else Color.Transparent
@@ -2049,42 +1527,31 @@ private fun PlaylistDrawerDialog(
                                     .padding(horizontal = 10.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier.width(26.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
+                                Box(modifier = Modifier.width(26.dp), contentAlignment = Alignment.CenterStart) {
                                     if (isCurrent) {
                                         Icon(
-                                            imageVector = Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
-                                            tint = LiquidPalette.FireflyTeal,
+                                            Icons.Rounded.GraphicEq, null, tint = LiquidPalette.FireflyTeal,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     } else {
                                         Text(
-                                            text = "${idx + 1}",
-                                            color = LiquidPalette.TextMuted,
-                                            fontSize = 12.sp,
-                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                            "${idx + 1}", color = LiquidPalette.TextMuted, fontSize = 12.sp,
+                                            style = tabularNumbers
                                         )
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = cleanName,
+                                        cleanName,
                                         color = if (isCurrent) LiquidPalette.FireflyTeal else LiquidPalette.TextPrimary,
                                         fontSize = 14.sp,
                                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
                                     if (track.artist.isNotBlank()) {
                                         Text(
-                                            text = track.artist,
-                                            color = LiquidPalette.TextSecondary,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            track.artist, color = LiquidPalette.TextSecondary, fontSize = 12.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }

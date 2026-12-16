@@ -188,7 +188,7 @@ fun DashboardScreen(
         }.onFailure {
             val msg = it.message ?: "连接终端超时"
             errorMsg = msg
-            if (msg.contains("401") || msg.contains("429") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
+            if (msg.contains("401") || msg.contains("404") || msg.contains("429") || msg.contains("HMAC") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
                 authBlocked = true
             }
         }
@@ -695,7 +695,16 @@ fun DashboardScreen(
                 )
             }
 
-            val feedbackText = bleNotice.ifBlank { ble?.lastResult.orEmpty() }
+            val rawFeedback = bleNotice.ifBlank { ble?.lastResult.orEmpty() }
+            val feedbackText = remember(rawFeedback) {
+                rawFeedback
+                    .replace("⚡", "")
+                    .replace("极速直控", "已响应")
+                    .replace(Regex("·\\s*热连接[^）)]*"), "")
+                    .replace(Regex("·\\s*已建立热连接"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
             AnimatedVisibility(
                 visible = feedbackText.isNotBlank() && ble?.running == true,
                 enter = expandVertically(appleTween()) + fadeIn(appleTween()),
@@ -703,8 +712,10 @@ fun DashboardScreen(
             ) {
                 Text(
                     text = feedbackText,
-                    color = LiquidPalette.FireflyTeal,
+                    color = LiquidPalette.TextSecondary,
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }

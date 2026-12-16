@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -51,6 +54,30 @@ fun HubPet3DStage(
     var pageReady by remember { mutableStateOf(false) }
     var renderCrashed by remember { mutableStateOf(false) }
     if (renderCrashed) return
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, webViewRef, pageReady) {
+        val view = webViewRef
+        fun syncPlayback(resumed: Boolean) {
+            if (view == null || view !== webViewRef) return
+            if (resumed) view.onResume()
+            if (pageReady) {
+                view.evaluateJavascript("window.setPetPaused && window.setPetPaused(${!resumed});", null)
+            }
+            if (!resumed) view.onPause()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> syncPlayback(false)
+                Lifecycle.Event.ON_RESUME -> syncPlayback(true)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        // 页面可能在退到后台之后才加载完成，此时不会再收到暂停事件。
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) syncPlayback(false)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {

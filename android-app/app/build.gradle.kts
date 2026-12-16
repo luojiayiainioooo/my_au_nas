@@ -8,6 +8,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
+        ndk { abiFilters += listOf("arm64-v8a") }
         applicationId = "io.github.auconputer.app"
         minSdk = 31
         targetSdk = 37
@@ -66,6 +67,12 @@ android {
                 logger.warn("WARN: 未配置 RELEASE_STORE_FILE 正式签名，当前回退至 debug 签名（仅供本地开发/平滑覆盖）")
                 signingConfigs.getByName("debug")
             }
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += "org/bouncycastle/pqc/**"
         }
     }
 

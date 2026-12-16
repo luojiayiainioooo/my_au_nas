@@ -91,11 +91,19 @@ object LiquidPalette {
         SkyCyan = Color(preset.secondary)
         FireflyGold = Color(preset.tertiary)
         TextPrimary = textPri
-        TextSecondary = textSec
-        TextMuted = if (config.customTextSecondaryHex.isNotBlank()) {
-            textSec.copy(alpha = 0.72f)
+        TextSecondary = if (config.customTextSecondaryHex.isNotBlank()) {
+            textSec
+        } else if (preset.isLight) {
+            textSec
         } else {
+            Color(0xEBFFFFFF)
+        }
+        TextMuted = if (config.customTextSecondaryHex.isNotBlank()) {
+            textSec.copy(alpha = 0.88f)
+        } else if (preset.isLight) {
             Color(preset.textMuted)
+        } else {
+            Color(0xCCFFFFFF)
         }
 
         GlassFillTop = scaleAlpha(preset.glassFillTop)
@@ -108,50 +116,54 @@ object LiquidPalette {
         GlassOpacityScale = glassScale
 
         if (preset.isLight) {
-            CardSurface = Color(0xF2FFFFFF)
-            PlinthSurface = Color(0xF2FFFFFF)
-            PlinthTopHighlight = Color.White.copy(alpha = 0.92f)
-            InkGlassFill = Color(0xF0111114)
-            InkGlassBorder = Color.White.copy(alpha = 0.24f)
-            SecondarySurface = Color(0xFFEEF0F4)
-            CardBorder = Color.Black.copy(alpha = 0.06f)
-            GroupedSurface = Color(0xF2FFFFFF)
-            Separator = Color.Black.copy(alpha = 0.06f)
+            val cardAlpha = (0.42f * glassScale).coerceIn(0.18f, 0.78f)
+            val secAlpha = (0.32f * glassScale).coerceIn(0.14f, 0.68f)
+            CardSurface = Color.White.copy(alpha = cardAlpha)
+            PlinthSurface = Color.White.copy(alpha = cardAlpha)
+            PlinthTopHighlight = Color.White.copy(alpha = 0.85f)
+            InkGlassFill = Color(0xCC111114)
+            InkGlassBorder = Color.White.copy(alpha = 0.34f)
+            SecondarySurface = Color.White.copy(alpha = secAlpha)
+            CardBorder = Color.White.copy(alpha = 0.50f)
+            GroupedSurface = Color.White.copy(alpha = cardAlpha)
+            Separator = Color.Black.copy(alpha = 0.08f)
             SystemGreen = EmeraldPositive
             SystemOrange = Color(0xFFD97706)
             SystemRed = Color(0xFFFF3B30)
-            GlassSurface = Color.White.copy(alpha = (0.62f * glassScale).coerceIn(0.36f, 0.90f))
-            GlassSheenTop = Color.White.copy(alpha = 0.36f)
+            GlassSurface = Color.White.copy(alpha = (0.46f * glassScale).coerceIn(0.22f, 0.82f))
+            GlassSheenTop = Color.White.copy(alpha = 0.32f)
             GlassSheenMid = Color.White.copy(alpha = 0.08f)
             GlassSheenBottom = Color.Transparent
             GlassRimColors = listOf(
                 Color.White.copy(alpha = 0.85f),
-                Color.Black.copy(alpha = 0.08f)
+                Color.White.copy(alpha = 0.25f)
             )
-            DialogSurface = Color(0xF2FFFFFF)
+            DialogSurface = Color.White.copy(alpha = (0.78f * glassScale).coerceIn(0.58f, 0.92f))
         } else {
-            CardSurface = Color(0xF014161A)
-            PlinthSurface = Color(0xF014161A)
-            PlinthTopHighlight = Color.White.copy(alpha = 0.14f)
-            InkGlassFill = Color(0xEB1E2128)
-            InkGlassBorder = Color.White.copy(alpha = 0.20f)
-            SecondarySurface = Color(0xFF1D2026)
-            CardBorder = Color.White.copy(alpha = 0.08f)
-            GroupedSurface = Color(0xF014161A)
-            Separator = Color.White.copy(alpha = 0.08f)
-            SystemGreen = EmeraldPositive
-            SystemOrange = Color(0xFFFF9F0A)
-            SystemRed = Color(0xFFFF453A)
-            GlassSurface = Color(0xFF12141A).copy(alpha = (0.52f * glassScale).coerceIn(0.28f, 0.84f))
-            GlassSheenTop = Color.White.copy(alpha = 0.10f)
-            GlassSheenMid = Color.White.copy(alpha = 0.02f)
+            val cardAlpha = (0.36f * glassScale).coerceIn(0.14f, 0.74f)
+            val secAlpha = (0.30f * glassScale).coerceIn(0.12f, 0.68f)
+            CardSurface = Color(0xFF141822).copy(alpha = cardAlpha)
+            PlinthSurface = Color(0xFF141822).copy(alpha = cardAlpha)
+            PlinthTopHighlight = Color.White.copy(alpha = 0.32f)
+            InkGlassFill = Color(0xB8181C26)
+            InkGlassBorder = Color.White.copy(alpha = 0.26f)
+            SecondarySurface = Color(0xFF1E2432).copy(alpha = secAlpha)
+            CardBorder = Color.White.copy(alpha = 0.16f)
+            GroupedSurface = Color(0xFF141822).copy(alpha = cardAlpha)
+            Separator = Color.White.copy(alpha = 0.14f)
+            SystemGreen = Color(0xFF4ADE80)
+            SystemOrange = Color(0xFFFFB020)
+            SystemRed = Color(0xFFFF5C54)
+            GlassSurface = Color(0xFF121620).copy(alpha = (0.40f * glassScale).coerceIn(0.18f, 0.78f))
+            GlassSheenTop = Color.White.copy(alpha = 0.14f)
+            GlassSheenMid = Color.White.copy(alpha = 0.04f)
             GlassSheenBottom = Color.Transparent
             GlassRimColors = listOf(
-                Color.White.copy(alpha = 0.32f),
-                Color.White.copy(alpha = 0.08f),
-                Color.White.copy(alpha = 0.18f)
+                Color.White.copy(alpha = 0.36f),
+                Color.White.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.22f)
             )
-            DialogSurface = Color(0xEB14161A)
+            DialogSurface = Color(0xFF141822).copy(alpha = (0.76f * glassScale).coerceIn(0.54f, 0.92f))
         }
     }
 }

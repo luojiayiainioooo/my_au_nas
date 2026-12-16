@@ -56,32 +56,25 @@ fn private_map_lock() -> &'static Mutex<()> {
     PRIVATE_MAP_LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// Fail-Closed 读取隐私目录配置：文件不存在返回空 Map；若存在但读取/解析失败返回根目录哨兵强制拦截。
-fn load_private_map() -> HashMap<String, String> {
-    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let p = private_folders_file();
-    if !p.exists() {
-        return HashMap::new();
-    }
-    match fs::read_to_string(&p) {
-        Ok(raw) => match serde_json::from_str::<HashMap<String, String>>(&raw) {
-            Ok(map) => map,
-            Err(_) => {
-                let mut fail_closed = HashMap::new();
-                fail_closed.insert("/".to_string(), "__CORRUPTED_FAIL_CLOSED__".to_string());
-                fail_closed
-            }
-        },
-        Err(_) => {
-            let mut fail_closed = HashMap::new();
-            fail_closed.insert("/".to_string(), "__CORRUPTED_FAIL_CLOSED__".to_string());
-            fail_closed
-        }
+type PrivateMap = HashMap<String, String>;
+static PRIVATE_CACHE: crate::FileCache<PrivateMap> = OnceLock::new();
+
+/// Fail-Closed：只有文件不存在时允许空配置，其他读取或解析错误均拦截根目录。
+pub(crate) fn load_private_map() -> Arc<PrivateMap> {
+    static EMPTY: OnceLock<Arc<PrivateMap>> = OnceLock::new();
+    match crate::cached_file(&PRIVATE_CACHE, &private_folders_file(), |raw| {
+        serde_json::from_str(raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }) {
+        Ok(map) => map,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => EMPTY.get_or_init(Arc::default).clone(),
+        Err(_) => Arc::new(HashMap::from([
+            ("/".to_string(), "__CORRUPTED_FAIL_CLOSED__".to_string()),
+        ])),
     }
 }
 
-fn save_private_map(map: &HashMap<String, String>) -> Result<(), String> {
-    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
+// 调用方持有写入互斥锁，覆盖读取、修改和原子替换全过程。
+fn save_private_map(map: &PrivateMap) -> Result<(), String> {
     let p = private_folders_file();
     if let Some(par) = p.parent() {
         let _ = fs::create_dir_all(par);
@@ -93,7 +86,9 @@ fn save_private_map(map: &HashMap<String, String>) -> Result<(), String> {
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         let _ = f.sync_all();
     }
-    fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    crate::invalidate_file(&PRIVATE_CACHE);
+    Ok(())
 }
 
 fn csprng_hex(num_bytes: usize) -> String {
@@ -325,8 +320,9 @@ pub fn set_private_folder(rel_path: &str, password: &str) -> Result<Value, Strin
     let norm = normalize_nas_rel(rel_path)?;
     let salt = csprng_hex(16);
     let digest = hash_private_password_v2(&salt, password);
+    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut map = load_private_map();
-    map.insert(norm.clone(), format!("v2:{salt}:{digest}"));
+    Arc::make_mut(&mut map).insert(norm.clone(), format!("v2:{salt}:{digest}"));
     save_private_map(&map)?;
     Ok(json!({
         "ok": true,
@@ -335,6 +331,11 @@ pub fn set_private_folder(rel_path: &str, password: &str) -> Result<Value, Strin
 }
 
 pub fn verify_private_folder(rel_path: &str, password: &str) -> Result<Value, String> {
+    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
+    verify_private_folder_locked(rel_path, password)
+}
+
+fn verify_private_folder_locked(rel_path: &str, password: &str) -> Result<Value, String> {
     if password.is_empty() {
         return Err("请输入隐私密码".to_string());
     }
@@ -379,7 +380,7 @@ pub fn verify_private_folder(rel_path: &str, password: &str) -> Result<Value, St
         if need_upgrade {
             let new_salt = csprng_hex(16);
             let new_digest = hash_private_password_v2(&new_salt, password);
-            map.insert(norm.clone(), format!("v2:{new_salt}:{new_digest}"));
+            Arc::make_mut(&mut map).insert(norm.clone(), format!("v2:{new_salt}:{new_digest}"));
             let _ = save_private_map(&map);
         }
         let vault_token = issue_vault_session(&norm);
@@ -403,10 +404,11 @@ pub fn verify_private_folder(rel_path: &str, password: &str) -> Result<Value, St
 }
 
 pub fn remove_private_folder(rel_path: &str, password: &str) -> Result<Value, String> {
-    verify_private_folder(rel_path, password)?;
+    let _g = private_map_lock().lock().unwrap_or_else(|e| e.into_inner());
+    verify_private_folder_locked(rel_path, password)?;
     let norm = normalize_nas_rel(rel_path)?;
     let mut map = load_private_map();
-    map.remove(&norm);
+    Arc::make_mut(&mut map).remove(&norm);
     save_private_map(&map)?;
     Ok(json!({
         "ok": true,
@@ -793,6 +795,35 @@ fn copy_large_buf<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Resu
     Ok(total)
 }
 
+fn extract_tar(reader: impl Read, out_root: &Path) -> Result<u64, String> {
+    let mut ar = Archive::new(reader);
+    let mut count = 0;
+    for entry in ar.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let etype = entry.header().entry_type();
+        if etype.is_symlink() || etype.is_hard_link() {
+            continue;
+        }
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        if path.is_absolute()
+            || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            continue;
+        }
+        let dest = out_root.join(&path);
+        if !dest.starts_with(out_root) {
+            continue;
+        }
+        if let Some(par) = dest.parent() {
+            let _ = fs::create_dir_all(par);
+        }
+        if entry.unpack(&dest).is_ok() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Result<Value, String> {
     let src = resolve_nas_path(rel_path)?;
     if !src.is_file() {
@@ -905,57 +936,10 @@ pub fn extract_archive(rel_path: &str, target_dir: &str, password: &str) -> Resu
         end_archive_progress();
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         let f = File::open(&src).map_err(|e| e.to_string())?;
-        let dec = GzDecoder::new(f);
-        let mut ar = Archive::new(dec);
-        for entry in ar.entries().map_err(|e| e.to_string())? {
-            let mut entry = entry.map_err(|e| e.to_string())?;
-            let etype = entry.header().entry_type();
-            if etype.is_symlink() || etype.is_hard_link() {
-                continue;
-            }
-            let path = entry.path().map_err(|e| e.to_string())?.into_owned();
-            if path.is_absolute()
-                || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-            {
-                continue;
-            }
-            let dest = out_root.join(&path);
-            if !dest.starts_with(&out_root) {
-                continue;
-            }
-            if let Some(par) = dest.parent() {
-                let _ = fs::create_dir_all(par);
-            }
-            if entry.unpack(&dest).is_ok() {
-                count += 1;
-            }
-        }
+        count = extract_tar(GzDecoder::new(f), &out_root)?;
     } else if lower.ends_with(".tar") {
         let f = File::open(&src).map_err(|e| e.to_string())?;
-        let mut ar = Archive::new(f);
-        for entry in ar.entries().map_err(|e| e.to_string())? {
-            let mut entry = entry.map_err(|e| e.to_string())?;
-            let etype = entry.header().entry_type();
-            if etype.is_symlink() || etype.is_hard_link() {
-                continue;
-            }
-            let path = entry.path().map_err(|e| e.to_string())?.into_owned();
-            if path.is_absolute()
-                || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-            {
-                continue;
-            }
-            let dest = out_root.join(&path);
-            if !dest.starts_with(&out_root) {
-                continue;
-            }
-            if let Some(par) = dest.parent() {
-                let _ = fs::create_dir_all(par);
-            }
-            if entry.unpack(&dest).is_ok() {
-                count += 1;
-            }
-        }
+        count = extract_tar(f, &out_root)?;
     } else {
         return Err("当前在线解压支持 .zip / .vault.zip / .tar / .tar.gz / .tgz 格式".to_string());
     }
@@ -1611,6 +1595,234 @@ pub fn spawn_warmup_dir_thumbs(rel_dir: String, sem: Arc<Semaphore>) {
             let _ = get_or_create_thumb(&rel, 360, sem.clone()).await;
         }
     });
+}
+
+fn pdf_meta_cache() -> &'static Mutex<HashMap<String, (u32, f32, f32)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (u32, f32, f32)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 快速获取 PDF 页数与页面尺寸（毫秒级，用于 200MB+ 大 PDF 云端按页秒开）
+pub async fn get_pdf_meta(rel_path: &str) -> Result<Value, String> {
+    let src = resolve_nas_path(rel_path)?;
+    let meta = fs::metadata(&src).map_err(|_| "文件不存在".to_string())?;
+    if !meta.is_file() {
+        return Err("不是文件".to_string());
+    }
+    if !src.to_string_lossy().to_lowercase().ends_with(".pdf") {
+        return Err("不是 PDF 文件".to_string());
+    }
+    let size = meta.len();
+    let key = format!("{}|{}|{}", src.display(), size, meta.mtime());
+    if let Ok(guard) = pdf_meta_cache().lock() {
+        if let Some(&(pages, width, height)) = guard.get(&key) {
+            return Ok(json!({
+                "ok": true,
+                "pages": pages,
+                "width": width,
+                "height": height,
+                "size": size
+            }));
+        }
+    }
+
+    let src_clone = src.clone();
+    let (pages, width, height) = tokio::task::spawn_blocking(move || -> Result<(u32, f32, f32), String> {
+        let out = Command::new("pdfinfo")
+            .arg(&src_clone)
+            .output()
+            .map_err(|e| format!("pdfinfo 调用失败: {e}"))?;
+        if !out.status.success() {
+            return Err("无法解析 PDF 元数据".to_string());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut pages: u32 = 0;
+        let mut width: f32 = 595.0;
+        let mut height: f32 = 842.0;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Pages:") {
+                pages = rest.trim().parse::<u32>().unwrap_or(0);
+            } else if let Some(rest) = line.strip_prefix("Page size:") {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                if parts.len() >= 3 && parts[1] == "x" {
+                    if let (Ok(w), Ok(h)) = (parts[0].parse::<f32>(), parts[2].parse::<f32>()) {
+                        if w > 10.0 && h > 10.0 {
+                            width = w;
+                            height = h;
+                        }
+                    }
+                }
+            }
+        }
+        if pages == 0 {
+            return Err("PDF 页数为 0 或已加密".to_string());
+        }
+        Ok((pages, width, height))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(mut guard) = pdf_meta_cache().lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(key, (pages, width, height));
+    }
+    Ok(json!({
+        "ok": true,
+        "pages": pages,
+        "width": width,
+        "height": height,
+        "size": size
+    }))
+}
+
+/// 按页实时渲染 PDF 为高清 JPEG（带内存+磁盘 LRU 缓存与并发闸门，支持 200MB+ 大 PDF 1 秒内秒开）
+pub async fn get_or_render_pdf_page(
+    rel_path: &str,
+    page_index: u32,
+    max_w: u32,
+    sem: Arc<Semaphore>,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let res = get_or_render_pdf_page_inner(rel_path, page_index, max_w, sem.clone()).await?;
+    // 顺手在后台异步预热接下来最多 3 页到内存/磁盘缓存，严格截断在总页数内避免尾页越界调用 pdftoppm
+    if max_w <= 1280 && page_index < 19996 {
+        let next_rel = rel_path.to_string();
+        let next_sem = sem;
+        tokio::spawn(async move {
+            let total_pages = get_pdf_meta(&next_rel)
+                .await
+                .ok()
+                .and_then(|v| v.get("pages").and_then(|p| p.as_u64()))
+                .map(|p| p as u32)
+                .unwrap_or(0);
+            if total_pages == 0 {
+                return;
+            }
+            for offset in 1..=3 {
+                let target_page = page_index + offset;
+                if target_page >= total_pages {
+                    break;
+                }
+                if get_or_render_pdf_page_inner(&next_rel, target_page, max_w, next_sem.clone()).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(res)
+}
+
+async fn get_or_render_pdf_page_inner(
+    rel_path: &str,
+    page_index: u32,
+    max_w: u32,
+    sem: Arc<Semaphore>,
+) -> Result<(Vec<u8>, &'static str), String> {
+    if page_index >= 20000 {
+        return Err("页码超出范围".to_string());
+    }
+    let (target_w, jpeg_q) = match max_w {
+        0..=920 => (900u32, "quality=60"),
+        921..=1150 => (1080u32, "quality=68"),
+        1151..=1400 => (1280u32, "quality=74"),
+        _ => (1600u32, "quality=80"),
+    };
+    let src = resolve_nas_path(rel_path)?;
+    let meta = fs::metadata(&src).map_err(|_| "文件不存在".to_string())?;
+    if !meta.is_file() {
+        return Err("不是文件".to_string());
+    }
+    if !src.to_string_lossy().to_lowercase().ends_with(".pdf") {
+        return Err("不是 PDF 文件".to_string());
+    }
+
+    let page_num = page_index + 1;
+    let cache_dir = thumb_cache_dir();
+    let _ = fs::create_dir_all(&cache_dir);
+    let mut hasher = Sha1::new();
+    hasher.update(
+        format!(
+            "pdfpage|{}|{}|{}|{}|{}",
+            src.display(),
+            meta.len(),
+            meta.mtime(),
+            page_num,
+            target_w
+        )
+        .as_bytes(),
+    );
+    let key = format!("{:x}", hasher.finalize());
+
+    if let Some(bytes) = thumb_mem_get(&key) {
+        return Ok((bytes, "image/jpeg"));
+    }
+    let cache_path = cache_dir.join(format!("{key}.jpg"));
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if !bytes.is_empty() {
+            thumb_mem_put(key.clone(), bytes.clone());
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+
+    let _permit = sem.acquire().await.map_err(|e| e.to_string())?;
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if !bytes.is_empty() {
+            thumb_mem_put(key.clone(), bytes.clone());
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+
+    let src_clone = src.clone();
+    let cache_clone = cache_path.clone();
+    let cache_dir_clone = cache_dir.clone();
+    let rendered = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+        let seq = THUMB_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_prefix = cache_dir_clone.join(format!("tmp_pdf_{}_{}", std::process::id(), seq));
+        let tmp_jpg = cache_dir_clone.join(format!("tmp_pdf_{}_{}.jpg", std::process::id(), seq));
+        let p_str = page_num.to_string();
+        let w_str = target_w.to_string();
+        let status = Command::new("pdftoppm")
+            .args([
+                "-jpeg",
+                "-jpegopt",
+                jpeg_q,
+                "-f",
+                &p_str,
+                "-l",
+                &p_str,
+                "-scale-to-x",
+                &w_str,
+                "-scale-to-y",
+                "-1",
+                "-singlefile",
+            ])
+            .arg(&src_clone)
+            .arg(&tmp_prefix)
+            .status()
+            .ok()?;
+        if !status.success() {
+            let _ = fs::remove_file(&tmp_jpg);
+            return None;
+        }
+        let bytes = fs::read(&tmp_jpg).ok()?;
+        if bytes.is_empty() {
+            let _ = fs::remove_file(&tmp_jpg);
+            return None;
+        }
+        let _ = fs::rename(&tmp_jpg, &cache_clone);
+        maybe_prune_thumb_cache(&cache_dir_clone);
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(bytes) = rendered {
+        thumb_mem_put(key, bytes.clone());
+        return Ok((bytes, "image/jpeg"));
+    }
+    Err("PDF 页面渲染失败".to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

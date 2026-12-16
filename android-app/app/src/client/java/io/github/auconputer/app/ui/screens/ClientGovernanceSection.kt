@@ -79,7 +79,7 @@ fun ClientGovernanceSection() {
             lastErr = err
             // 鉴权失败或已触发 429 封禁直接返回，不盲目切换线路继续轰炸
             val msg = err?.message.orEmpty()
-            if (msg.contains("401") || msg.contains("429") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
+            if (msg.contains("401") || msg.contains("404") || msg.contains("429") || msg.contains("HMAC") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
                 return res
             }
             if (idx == 0) {

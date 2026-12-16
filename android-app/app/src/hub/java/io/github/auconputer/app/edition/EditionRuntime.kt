@@ -16,6 +16,29 @@ import io.github.auconputer.app.ui.screens.HubSettingsScreen
 object EditionRuntime {
     const val isHub: Boolean = true
 
+    // Hub 不启动客户端传输、备份或目录选择界面。
+    fun triggerAutoPhotoBackupIfEnabled(context: Context) = Unit
+
+    fun loadTransfers(context: Context) = Unit
+
+    fun syncTransferAccount(context: Context, scopeKey: String) = Unit
+
+    fun startUploadCachedFiles(context: Context, targetDir: String, files: List<Pair<String, String>>) = Unit
+
+    @Composable
+    fun RenderClientSettingsScreen(config: ServerConfig, onSave: suspend (ServerConfig) -> Unit) = Unit
+
+    @Composable
+    fun RenderUploadDirectoryPicker(
+        title: String,
+        subtitle: String,
+        confirmText: String,
+        initialPath: String,
+        config: ServerConfig,
+        onConfirm: (String) -> Unit,
+        onDismiss: () -> Unit
+    ) = Unit
+
     fun getBleController(context: Context): BleController? = BleBridgeClient.getInstance(context)
 
     fun getTailscaleController(): TailscaleController? = null

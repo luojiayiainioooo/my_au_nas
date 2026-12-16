@@ -11,6 +11,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import io.github.auconputer.app.ui.components.SharedWebViewPool
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -2161,35 +2162,25 @@ private fun MarkdownKatexWebView(
         onDispose {
             holder.pageReady = false
             holder.lastRenderedKey = null
-            holder.webView?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                clearHistory()
-                removeAllViews()
-                destroy()
-            }
-            holder.webView = null
         }
     }
 
     AndroidView(
         modifier = modifier,
+        onReset = null,
+        onRelease = { view ->
+            if (holder.webView === view) holder.webView = null
+            SharedWebViewPool.release(view)
+        },
         factory = { ctx ->
-            WebView(ctx).apply {
+            SharedWebViewPool.create(ctx).apply {
                 holder.webView = this
                 setBackgroundColor(if (latestIsDark) 0xFF181A1F.toInt() else 0xFFFFFFFF.toInt())
                 isVerticalScrollBarEnabled = true
                 isHorizontalScrollBarEnabled = false
                 settings.apply {
                     javaScriptEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
                     domStorageEnabled = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     cacheMode = WebSettings.LOAD_NO_CACHE
                     setSupportZoom(true)
                     builtInZoomControls = true

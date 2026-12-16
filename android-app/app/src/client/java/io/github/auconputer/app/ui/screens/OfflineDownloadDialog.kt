@@ -91,7 +91,7 @@ fun OfflineDownloadDialog(
             .onFailure {
                 val msg = it.message ?: "获取任务列表失败"
                 errorMsg = msg
-                if (msg.contains("401") || msg.contains("429") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
+                if (msg.contains("401") || msg.contains("404") || msg.contains("429") || msg.contains("HMAC") || msg.contains("防爆破") || msg.contains("令牌") || msg.contains("Token")) {
                     shouldContinue = false
                 }
             }

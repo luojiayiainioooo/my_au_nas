@@ -1,11 +1,16 @@
 package io.github.auconputer.app.data
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class RouteType { LAN, DIRECT_IPV6, TAILSCALE, NONE }
 
@@ -33,6 +38,24 @@ object SmartEndpointResolver {
     private var cachedEndpoint: ResolvedEndpoint? = null
     @Volatile
     private var cachedAtMs: Long = 0L
+
+    private val watcherRegistered = AtomicBoolean(false)
+
+    /**
+     * 全局监听 Wi-Fi ↔ 5G 默认网络切换，立即清空端点缓存，避免切回局域网后仍死抱公网 DDNS 导致卡死。
+     */
+    fun registerNetworkWatcher(context: Context) {
+        if (!watcherRegistered.compareAndSet(false, true)) return
+        runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { invalidate() }
+                override fun onLost(network: Network) { invalidate() }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { invalidate() }
+            })
+        }
+    }
 
     fun invalidate() {
         cachedEndpoint = null

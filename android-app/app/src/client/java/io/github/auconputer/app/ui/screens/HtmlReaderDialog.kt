@@ -1,12 +1,12 @@
 package io.github.auconputer.app.ui.screens
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import io.github.auconputer.app.ui.components.SharedWebViewPool
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -47,7 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -339,17 +338,6 @@ fun HtmlReaderDialog(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                removeAllViews()
-                destroy()
-            }
-            webViewRef = null
-        }
-    }
-
     Surface(modifier = Modifier.fillMaxSize(), color = theme.barBg) {
         Column(
             modifier = Modifier
@@ -531,24 +519,21 @@ fun HtmlReaderDialog(
 
                     else -> AndroidView(
                         modifier = Modifier.fillMaxSize(),
+                        onReset = null,
+                        onRelease = { view ->
+                            if (webViewRef === view) webViewRef = null
+                            SharedWebViewPool.release(view)
+                        },
                         factory = { ctx ->
-                            WebView(ctx).apply {
+                            SharedWebViewPool.create(ctx).apply {
                                 webViewRef = this
                                 setBackgroundColor(theme.canvasColor)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                                 settings.apply {
                                     javaScriptEnabled = false
                                     domStorageEnabled = false
-                                    allowFileAccess = false
-                                    allowContentAccess = false
-                                    @Suppress("DEPRECATION")
-                                    allowFileAccessFromFileURLs = false
-                                    @Suppress("DEPRECATION")
-                                    allowUniversalAccessFromFileURLs = false
                                     @Suppress("DEPRECATION")
                                     saveFormData = false
                                     databaseEnabled = false
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                     cacheMode = WebSettings.LOAD_NO_CACHE
                                     textZoom = latestTextZoom
                                     setSupportZoom(true)

@@ -688,7 +688,7 @@ class BleLedBridge(private val context: Context) : BleController {
                 if (sent > 0) {
                     lastActivityMs = System.currentTimeMillis()
                     val cost = (lastActivityMs - t0).coerceAtLeast(1L)
-                    return true to "⚡极速直控 ${dev.name?.trim() ?: dev.address}（${cost}ms · 热连接 $sent/${packets.size} 帧）"
+                    return true to "已连接 · ${cost}ms"
                 }
                 closeActiveGattLocked()
             }
@@ -701,7 +701,7 @@ class BleLedBridge(private val context: Context) : BleController {
             lastActivityMs = System.currentTimeMillis()
             val cost = (lastActivityMs - t0).coerceAtLeast(1L)
             return if (sent > 0) {
-                true to "已直控 ${dev.name?.trim() ?: dev.address}（${cost}ms · 已建立热连接）"
+                true to "已连接 · ${cost}ms"
             } else {
                 closeActiveGattLocked()
                 false to "GATT 写入被系统拒绝"

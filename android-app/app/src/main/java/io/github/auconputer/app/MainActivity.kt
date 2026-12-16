@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,15 +72,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import io.github.auconputer.app.data.HomeHubClient
-import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.ServerConfigStore
 import io.github.auconputer.app.data.SmartEndpointResolver
 import io.github.auconputer.app.data.ThemeAppearanceConfig
 import io.github.auconputer.app.data.ThemeAppearanceStore
 import io.github.auconputer.app.edition.EditionRuntime
-import io.github.auconputer.app.service.PhotoBackupService
-import io.github.auconputer.app.service.TransferService
 import io.github.auconputer.app.ui.PiPController
 import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AuroraMeshBackground
@@ -93,8 +92,6 @@ import io.github.auconputer.app.ui.glass.iosBouncySpring
 import io.github.auconputer.app.ui.glass.lerpFloat
 import io.github.auconputer.app.ui.glass.predictiveBackGraphicsLayer
 import io.github.auconputer.app.ui.screens.DashboardScreen
-import io.github.auconputer.app.ui.screens.NasDirectoryPickerDialog
-import io.github.auconputer.app.ui.screens.SettingsScreen
 import io.github.auconputer.app.ui.screens.ThemeStudioDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -171,14 +168,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        SmartEndpointResolver.registerNetworkWatcher(applicationContext)
         requestRuntimePermissions()
         if (!BuildConfig.IS_HUB_EDITION) {
             lifecycleScope.launch(Dispatchers.IO) {
-                TransferService.ensureLoaded(applicationContext)
+                EditionRuntime.loadTransfers(applicationContext)
             }
             handleIncomingShareIntent(intent)
             handleAiEventIntent(intent)
-            triggerAutoPhotoBackupIfEnabled()
+            EditionRuntime.triggerAutoPhotoBackupIfEnabled(applicationContext)
         }
         handleRequestedTabIntent(intent)
 
@@ -265,7 +263,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // 客户端配置加载或账号/主机变更时，联动同步逻辑账号 scope 至 TransferService 持久化队列
+                // 客户端配置加载或账号/主机变更时，联动同步逻辑账号 scope 至 传输持久化队列
                 LaunchedEffect(
                     configLoaded?.lanHost,
                     configLoaded?.directHost,
@@ -277,7 +275,7 @@ class MainActivity : ComponentActivity() {
                     if (!BuildConfig.IS_HUB_EDITION) {
                         val scopeKey = computeAccountScopeKey(loadedCfg)
                         withContext(Dispatchers.IO) {
-                            TransferService.syncActiveAccount(applicationContext, scopeKey)
+                            EditionRuntime.syncTransferAccount(applicationContext, scopeKey)
                         }
                     }
                 }
@@ -385,9 +383,9 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 HorizontalPager(
                                     state = pagerState,
-                            // 网盘内横滑仅交给内容，主页面通过底栏点按切换。
-                            userScrollEnabled = BuildConfig.IS_HUB_EDITION || pagerState.settledPage != 1,
-                                    beyondViewportPageCount = 1,
+                                    // 网盘内横滑仅交给内容，主页面通过底栏点按切换。
+                                    userScrollEnabled = BuildConfig.IS_HUB_EDITION || pagerState.settledPage != 1,
+                                    beyondViewportPageCount = if (BuildConfig.IS_HUB_EDITION) 1 else 0,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .onSizeChanged { pagerWidthPx = it.width.toFloat() }
@@ -432,13 +430,21 @@ class MainActivity : ComponentActivity() {
                                                         scope.launch { configStore.save(config.copy(pcName = newName)) }
                                                     }
                                                 )
-                                                1 -> EditionRuntime.RenderClientFilesScreen(
-                                                    config = config,
-                                                    onBackToHome = { navigateToTab(0) },
-                                                    isActiveTab = pagerState.currentPage == 1,
-                                                    onInternalBackActiveChange = { filesConsumesBack = it }
-                                                )
-                                                2 -> SettingsScreen(
+                                                1 -> {
+                                                    // 仅在有目录层级、搜索或多选等内部返回状态时保留离屏网盘页。
+                                                    val container = LocalPinnableContainer.current
+                                                    DisposableEffect(container, filesConsumesBack) {
+                                                        val handle = if (filesConsumesBack) container?.pin() else null
+                                                        onDispose { handle?.release() }
+                                                    }
+                                                    EditionRuntime.RenderClientFilesScreen(
+                                                        config = config,
+                                                        onBackToHome = { navigateToTab(0) },
+                                                        isActiveTab = pagerState.currentPage == 1,
+                                                        onInternalBackActiveChange = { filesConsumesBack = it }
+                                                    )
+                                                }
+                                                2 -> EditionRuntime.RenderClientSettingsScreen(
                                                     config = config,
                                                     onSave = { updated -> scope.launch { configStore.save(updated) } }
                                                 )
@@ -489,7 +495,7 @@ class MainActivity : ComponentActivity() {
                         key(share.id) {
                             val previewNames = share.cachedFiles.joinToString("、") { it.second }
                             val queueHint = if (pendingShareQueue.size > 1) "（队列剩余 ${pendingShareQueue.size - 1} 批）" else ""
-                            NasDirectoryPickerDialog(
+                            EditionRuntime.RenderUploadDirectoryPicker(
                                 title = "上传到 ${config.terminalName}",
                                 subtitle = "共 ${share.cachedFiles.size} 个文件$queueHint：$previewNames",
                                 confirmText = "立即上传",
@@ -500,7 +506,7 @@ class MainActivity : ComponentActivity() {
                                         list.filterNot { it.id == share.id }
                                     }
                                     if (prev.any { it.id == share.id }) {
-                                        TransferService.startUploadCachedFiles(applicationContext, targetDir, share.cachedFiles)
+                                        EditionRuntime.startUploadCachedFiles(applicationContext, targetDir, share.cachedFiles)
                                         navigateToTab(1)
                                         Toast.makeText(
                                             applicationContext,
@@ -728,20 +734,6 @@ class MainActivity : ComponentActivity() {
         }
         if (needed.isNotEmpty()) {
             permLauncher.launch(needed.toTypedArray())
-        }
-    }
-
-    private fun triggerAutoPhotoBackupIfEnabled() {
-        val extras = NasExtrasStore(applicationContext)
-        if (!extras.photoAutoBackupEnabled) return
-        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
-        if (hasPerm) {
-            PhotoBackupService.startBackup(applicationContext, forceRun = false)
         }
     }
 

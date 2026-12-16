@@ -65,10 +65,8 @@ data class CacheEntryMeta(
 )
 
 enum class CacheFreshness {
-    FRESH,
-    STALE,
-    UNVERIFIED,
-    MISSING
+    FRESH, STALE,
+    UNVERIFIED, MISSING
 }
 
 data class CacheInspectResult(
@@ -100,15 +98,11 @@ object StudyCacheLogic {
         ) {
             return true
         }
-        if (lower.endsWith(".vault.zip") || lower.endsWith(".auvault")) {
-            return true
-        }
+        if (lower.endsWith(".vault.zip") || lower.endsWith(".auvault")) return true
         for (rawPrefix in privatePrefixes) {
             if (rawPrefix.isBlank()) continue
             val p = normalizeNasPath(rawPrefix).lowercase(Locale.ROOT)
-            if (p == "/" || lower == p || lower.startsWith("$p/")) {
-                return true
-            }
+            if (p == "/" || lower == p || lower.startsWith("$p/")) return true
         }
         return false
     }
@@ -162,19 +156,11 @@ object StudyCacheLogic {
         val hasRemoteSize = remoteSize != null && remoteSize >= 0L
         val cleanRemoteMod = remoteModified?.trim().orEmpty()
         val hasRemoteMod = cleanRemoteMod.isNotEmpty()
-        if (!hasRemoteSize && !hasRemoteMod) {
-            return CacheFreshness.UNVERIFIED
-        }
-        if (meta == null) {
-            return CacheFreshness.UNVERIFIED
-        }
-        if (meta.remoteSize >= 0L && hasRemoteSize && meta.remoteSize != remoteSize) {
-            return CacheFreshness.STALE
-        }
+        if (!hasRemoteSize && !hasRemoteMod) return CacheFreshness.UNVERIFIED
+        if (meta == null) return CacheFreshness.UNVERIFIED
+        if (meta.remoteSize >= 0L && hasRemoteSize && meta.remoteSize != remoteSize) return CacheFreshness.STALE
         val cleanMetaMod = meta.remoteModified.trim()
-        if (cleanMetaMod.isNotEmpty() && hasRemoteMod && cleanMetaMod != cleanRemoteMod) {
-            return CacheFreshness.STALE
-        }
+        if (cleanMetaMod.isNotEmpty() && hasRemoteMod && cleanMetaMod != cleanRemoteMod) return CacheFreshness.STALE
         if (meta.remoteSize >= 0L && cleanMetaMod.isNotEmpty() &&
             hasRemoteSize && hasRemoteMod &&
             meta.remoteSize == remoteSize && cleanMetaMod == cleanRemoteMod
@@ -193,49 +179,23 @@ object StudyCacheLogic {
                 out.flush()
                 runCatching { out.fd.sync() }
             }
-            var moved = false
-            if (!target.exists() && tmp.renameTo(target)) {
-                moved = true
-            }
-            if (!moved) {
-                moved = runCatching {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE
-                    )
-                    true
-                }.getOrElse { false }
-            }
-            if (!moved) {
-                moved = runCatching {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING
-                    )
-                    true
-                }.getOrElse { false }
-            }
-            if (!moved) {
-                if (tmp.renameTo(target)) {
-                    moved = true
-                } else {
-                    if (target.exists()) target.delete()
-                    moved = tmp.renameTo(target)
-                    if (!moved) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
-                        moved = true
-                    }
-                }
-            }
-            check(moved && target.exists()) { "原子替换缓存文件失败" }
+            replaceCacheFile(tmp, target)
+            check(target.exists()) { "原子替换缓存文件失败" }
         } finally {
-            if (tmp.exists()) {
-                runCatching { tmp.delete() }
-            }
+            if (tmp.exists()) runCatching { tmp.delete() }
+        }
+    }
+
+    private fun replaceCacheFile(tmp: File, target: File) {
+        if (!target.exists() && tmp.renameTo(target)) return
+        val replace = StandardCopyOption.REPLACE_EXISTING
+        if (runCatching { Files.move(tmp.toPath(), target.toPath(), replace, StandardCopyOption.ATOMIC_MOVE) }.isSuccess) return
+        if (runCatching { Files.move(tmp.toPath(), target.toPath(), replace) }.isSuccess) return
+        if (tmp.renameTo(target)) return
+        if (target.exists()) target.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
         }
     }
 }
@@ -266,6 +226,9 @@ class StudyWorkspaceStore private constructor(context: Context) {
         private const val KEY_KNOWN_SCOPES = "known_scope_keys_set"
         private const val KEY_DIR_PREFS = "dir_view_prefs_json"
         private const val KEY_EDIT_DRAFTS = "edit_drafts_json"
+        private val pathRecordKeys = listOf(
+            KEY_PDF_PAGES, KEY_PDF_BOOKMARKS, KEY_EPUB_PROGRESS, KEY_MEDIA_PROGRESS, KEY_DIR_PREFS, KEY_EDIT_DRAFTS
+        )
 
         const val SCOPE_LEGACY = StudyCacheLogic.SCOPE_LEGACY
         const val MAX_RECENTS = 50
@@ -283,10 +246,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
             nasPort: Int,
             nasUsername: String
         ): String = StudyCacheLogic.computeAccountScopeKey(
-            lanHost = lanHost,
-            directHost = directHost,
-            tailscaleHost = tailscaleHost,
-            nasPort = nasPort,
+            lanHost = lanHost, directHost = directHost, tailscaleHost = tailscaleHost, nasPort = nasPort,
             nasUsername = nasUsername
         )
 
@@ -344,9 +304,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
     val cacheStats: StateFlow<CacheStats> = _cacheStats.asStateFlow()
 
     var recentRecordingEnabled: Boolean
-        get() = synchronized(stateLock) {
-            prefs.getBoolean(KEY_RECENT_RECORDING_ENABLED, true)
-        }
+        get() = synchronized(stateLock) { prefs.getBoolean(KEY_RECENT_RECORDING_ENABLED, true) }
         set(value) {
             synchronized(stateLock) {
                 prefs.edit().putBoolean(KEY_RECENT_RECORDING_ENABLED, value).apply()
@@ -359,12 +317,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
         val targetScope = StudyCacheLogic.normalizeScopeKey(scopeKey)
         val rawPinned: List<PinnedItem>
         synchronized(stateLock) {
-            if (targetScope != SCOPE_LEGACY) {
-                registerKnownScopeLocked(targetScope)
-            }
-            if (targetScope == activeScopeKey) {
-                return
-            }
+            if (targetScope != SCOPE_LEGACY) registerKnownScopeLocked(targetScope)
+            if (targetScope == activeScopeKey) return
             activeScopeKey = targetScope
             _activeScope.value = targetScope
             cacheMetaMap = loadCacheMetaLocked(targetScope)
@@ -377,9 +331,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
         }
         val resolvedPinned = resolvePinnedEntities(rawPinned)
         synchronized(stateLock) {
-            if (activeScopeKey == targetScope) {
-                _pinnedItems.value = resolvedPinned
-            }
+            if (activeScopeKey == targetScope) _pinnedItems.value = resolvedPinned
         }
         refreshCacheStats()
     }
@@ -391,8 +343,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
     }
 
     fun updatePrivatePathsAndPurge(prefixes: Set<String>) {
-        val normalizedSet = prefixes.asSequence()
-            .filter { it.isNotBlank() }
+        val normalizedSet = prefixes.asSequence().filter { it.isNotBlank() }
             .map { normalizeNasPath(it) }
             .toSet()
         privatePrefixes = normalizedSet
@@ -407,60 +358,34 @@ class StudyWorkspaceStore private constructor(context: Context) {
         synchronized(stateLock) {
             scopeSnapshot = activeScopeKey
             val allScopes = readKnownScopesLocked() + SCOPE_LEGACY + scopeSnapshot
-            val jsonKeysAll = listOf(
-                KEY_PDF_PAGES,
-                KEY_PDF_BOOKMARKS,
-                KEY_EPUB_PROGRESS,
-                KEY_MEDIA_PROGRESS,
-                KEY_DIR_PREFS,
-                KEY_EDIT_DRAFTS
-            )
             for (sc in allScopes) {
-                val scRecents = if (sc == scopeSnapshot) _recents.value else loadRecentsLocked(sc)
-                val keptRecents = scRecents.filterNot { item ->
-                    val hit = isPathProtected(item.fullPath, normalizedSet)
-                    if (hit) {
-                        pathsToPurgeFiles.add(item.fullPath)
-                        localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(item.fullPath, sc))
-                    }
-                    hit
+                fun purge(path: String): Boolean {
+                    if (!isPathProtected(path, normalizedSet)) return false
+                    pathsToPurgeFiles.add(path)
+                    localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(path, sc))
+                    return true
                 }
+
+                val scRecents = if (sc == scopeSnapshot) _recents.value else loadRecentsLocked(sc)
+                val keptRecents = scRecents.filterNot { purge(it.fullPath) }
                 if (keptRecents.size != scRecents.size) {
                     saveRecentsLocked(keptRecents, sc)
                     if (sc == scopeSnapshot) _recents.value = keptRecents
                 }
 
                 val scFavs = if (sc == scopeSnapshot) _favorites.value else loadFavoritesLocked(sc)
-                val keptFavs = scFavs.filterNot { item ->
-                    val hit = isPathProtected(item.fullPath, normalizedSet)
-                    if (hit) {
-                        pathsToPurgeFiles.add(item.fullPath)
-                        localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(item.fullPath, sc))
-                    }
-                    hit
-                }
+                val keptFavs = scFavs.filterNot { purge(it.fullPath) }
                 if (keptFavs.size != scFavs.size) {
                     saveFavoritesLocked(keptFavs, sc)
                     if (sc == scopeSnapshot) _favorites.value = keptFavs
                 }
 
                 val scPinnedSet = readPinnedPathSetLocked(sc)
-                val keptPinnedSet = scPinnedSet.filterNot { path ->
-                    val hit = isPathProtected(path, normalizedSet)
-                    if (hit) {
-                        pathsToPurgeFiles.add(path)
-                        localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(path, sc))
-                    }
-                    hit
-                }.toSet()
+                val keptPinnedSet = scPinnedSet.filterNot(::purge).toSet()
                 val scPinnedItems = if (sc == scopeSnapshot) _pinnedItems.value else loadRawPinnedItemsLocked(sc)
                 val keptPinnedItems = scPinnedItems.filterNot { item ->
-                    val hit = isPathProtected(item.fullPath, normalizedSet)
-                    if (hit) {
-                        pathsToPurgeFiles.add(item.fullPath)
-                        localNamesToPurge.add(item.localFileName)
-                        localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(item.fullPath, sc))
-                    }
+                    val hit = purge(item.fullPath)
+                    if (hit) localNamesToPurge.add(item.localFileName)
                     hit
                 }
                 if (keptPinnedSet.size != scPinnedSet.size || keptPinnedItems.size != scPinnedItems.size) {
@@ -470,33 +395,19 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 }
 
                 val scMeta = if (sc == scopeSnapshot) cacheMetaMap else loadCacheMetaLocked(sc)
-                val metaRemoved = scMeta.keys.filter { isPathProtected(it, normalizedSet) }
+                val metaRemoved = scMeta.keys.filter(::purge)
                 if (metaRemoved.isNotEmpty()) {
-                    metaRemoved.forEach {
-                        pathsToPurgeFiles.add(it)
-                        localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(it, sc))
-                        scMeta.remove(it)
-                    }
+                    metaRemoved.forEach { scMeta.remove(it) }
                     saveCacheMetaLocked(scMeta, sc)
                     cacheMutated = true
                 }
 
-                for (jk in jsonKeysAll) {
-                    val key = scopedKey(jk, sc)
-                    val obj = readJsonObject(key)
-                    val purgedForScope = HashSet<String>()
-                    if (removeProtectedKeys(obj, normalizedSet, purgedForScope)) {
-                        prefs.edit().putString(key, obj.toString()).apply()
-                        purgedForScope.forEach { p ->
-                            pathsToPurgeFiles.add(p)
-                            localNamesToPurge.add(StudyCacheLogic.cacheFileNameFor(p, sc))
-                        }
-                        if (sc == scopeSnapshot && jk == KEY_PDF_BOOKMARKS) {
-                            val entriesMap = parseAllPdfBookmarkEntries(obj)
-                            _pdfBookmarkEntries.value = entriesMap
-                            _pdfBookmarks.value = toLegacyBookmarkPageMap(entriesMap)
-                        }
-                    }
+                for (baseKey in pathRecordKeys) {
+                    val root = readJsonObject(scopedKey(baseKey, sc))
+                    val removed = root.keys().asSequence().filter(::purge).toList()
+                    if (removed.isEmpty()) continue
+                    removed.forEach { root.remove(it) }
+                    saveRecordsLocked(baseKey, sc, root)
                 }
             }
         }
@@ -514,30 +425,33 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 }
             }
         }
-        if (cacheMutated) {
-            refreshCacheStats()
+        if (cacheMutated) refreshCacheStats()
+    }
+
+    private fun saveRecordsLocked(baseKey: String, scope: String, root: JSONObject) {
+        prefs.edit().putString(scopedKey(baseKey, scope), root.toString()).apply()
+        if (baseKey == KEY_PDF_BOOKMARKS && scope == activeScopeKey) {
+            val entries = parseAllPdfBookmarkEntries(root)
+            _pdfBookmarkEntries.value = entries
+            _pdfBookmarks.value = toLegacyBookmarkPageMap(entries)
         }
     }
 
-    private fun removeProtectedKeys(
-        obj: JSONObject,
-        prefixes: Set<String>,
-        purgedPathsOut: MutableSet<String>
-    ): Boolean {
-        val toRemove = ArrayList<String>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            if (isPathProtected(k, prefixes)) {
-                toRemove.add(k)
-            }
+    private inline fun <T> editRecords(baseKey: String, update: (JSONObject) -> T): T =
+        synchronized(stateLock) {
+            val scope = activeScopeKey
+            val root = readJsonObject(scopedKey(baseKey, scope))
+            val result = update(root)
+            saveRecordsLocked(baseKey, scope, root)
+            result
         }
-        if (toRemove.isEmpty()) return false
-        toRemove.forEach { k ->
-            purgedPathsOut.add(k)
-            obj.remove(k)
+
+    private inline fun <T> readRecord(baseKey: String, path: String, fallback: T, decode: (JSONObject) -> T): T {
+        if (path.isBlank() || isPathProtected(path)) return fallback
+        return synchronized(stateLock) {
+            val item = readJsonObject(scopedKey(baseKey)).optJSONObject(path) ?: return fallback
+            decode(item)
         }
-        return true
     }
 
     // ---------------- 最近打开 ----------------
@@ -548,11 +462,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
         if (norm.isBlank() || name.isBlank() || isPathProtected(norm)) return
         synchronized(stateLock) {
             val now = System.currentTimeMillis()
-            val updated = _recents.value
-                .filterNot { it.fullPath == norm }
-                .toMutableList()
-            updated.add(0, RecentItem(norm, name, kind, size.coerceAtLeast(0L), now))
-            val trimmed = if (updated.size > MAX_RECENTS) updated.take(MAX_RECENTS) else updated
+            val recent = RecentItem(norm, name, kind, size.coerceAtLeast(0L), now)
+            val trimmed = (listOf(recent) + _recents.value.filterNot { it.fullPath == norm }).take(MAX_RECENTS)
             saveRecentsLocked(trimmed, activeScopeKey)
             _recents.value = trimmed
         }
@@ -644,29 +555,23 @@ class StudyWorkspaceStore private constructor(context: Context) {
 
     fun getDirPreference(dirPath: String): DirViewPreference? {
         val norm = normalizePath(dirPath)
-        if (norm.isBlank() || isPathProtected(norm)) return null
-        synchronized(stateLock) {
-            val root = readJsonObject(scopedKey(KEY_DIR_PREFS, activeScopeKey))
-            val obj = root.optJSONObject(norm) ?: return null
+        return readRecord<DirViewPreference?>(KEY_DIR_PREFS, norm, null) { obj ->
             val sort = obj.optString("sort", "").ifBlank { null }
             val view = obj.optString("view", "").ifBlank { null }
             val ts = obj.optLong("updatedMs", 0L)
-            return if (sort == null && view == null) null else DirViewPreference(sort, view, ts)
+            if (sort == null && view == null) null else DirViewPreference(sort, view, ts)
         }
     }
 
     fun saveDirPreference(dirPath: String, sortModeName: String? = null, viewModeName: String? = null) {
         val norm = normalizePath(dirPath)
         if (norm.isBlank() || isPathProtected(norm) || norm == "/.Trash" || norm.startsWith("/.Trash/")) return
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_DIR_PREFS, activeScopeKey)
-            val root = readJsonObject(key)
+        editRecords(KEY_DIR_PREFS) { root ->
             val cur = root.optJSONObject(norm) ?: JSONObject()
             if (sortModeName != null) cur.put("sort", sortModeName)
             if (viewModeName != null) cur.put("view", viewModeName)
             cur.put("updatedMs", System.currentTimeMillis())
             root.put(norm, cur)
-            prefs.edit().putString(key, root.toString()).apply()
         }
     }
 
@@ -681,9 +586,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
     ) {
         val norm = normalizePath(fullPath)
         if (norm.isBlank() || isPathProtected(norm)) return
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_EDIT_DRAFTS, activeScopeKey)
-            val root = readJsonObject(key)
+        editRecords(KEY_EDIT_DRAFTS) { root ->
             root.put(norm, JSONObject().apply {
                 put("fileName", fileName)
                 put("content", content)
@@ -691,24 +594,17 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 put("baseMod", baseRemoteModified)
                 put("savedAtMs", System.currentTimeMillis())
             })
-            prefs.edit().putString(key, root.toString()).apply()
         }
     }
 
     fun getEditDraft(fullPath: String): EditDraftRecord? {
         val norm = normalizePath(fullPath)
-        if (norm.isBlank() || isPathProtected(norm)) return null
-        synchronized(stateLock) {
-            val root = readJsonObject(scopedKey(KEY_EDIT_DRAFTS, activeScopeKey))
-            val obj = root.optJSONObject(norm) ?: return null
-            return EditDraftRecord(
-                scopeKey = activeScopeKey,
-                fullPath = norm,
+        return readRecord<EditDraftRecord?>(KEY_EDIT_DRAFTS, norm, null) { obj ->
+            EditDraftRecord(
+                scopeKey = activeScopeKey, fullPath = norm,
                 fileName = obj.optString("fileName", norm.substringAfterLast('/')),
-                content = obj.optString("content", ""),
-                baseRemoteSize = obj.optLong("baseSize", -1L),
-                baseRemoteModified = obj.optString("baseMod", ""),
-                savedAtMs = obj.optLong("savedAtMs", 0L)
+                content = obj.optString("content", ""), baseRemoteSize = obj.optLong("baseSize", -1L),
+                baseRemoteModified = obj.optString("baseMod", ""), savedAtMs = obj.optLong("savedAtMs", 0L)
             )
         }
     }
@@ -716,13 +612,9 @@ class StudyWorkspaceStore private constructor(context: Context) {
     fun clearEditDraft(fullPath: String) {
         val norm = normalizePath(fullPath)
         if (norm.isBlank()) return
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_EDIT_DRAFTS, activeScopeKey)
-            val root = readJsonObject(key)
-            if (root.has(norm)) {
-                root.remove(norm)
-                prefs.edit().putString(key, root.toString()).apply()
-            }
+        editRecords(KEY_EDIT_DRAFTS) { root ->
+            if (!root.has(norm)) return
+            root.remove(norm)
         }
     }
 
@@ -739,9 +631,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
             fun remapOrNull(path: String): Pair<Boolean, String?> {
                 for (m in moves) {
                     val mapped = PathMigrationEngine.remapPath(path, m)
-                    if (mapped != null) {
-                        return if (isPathProtected(mapped)) true to null else true to mapped
-                    }
+                    if (mapped != null) return if (isPathProtected(mapped)) true to null else true to mapped
                 }
                 return false to path
             }
@@ -795,8 +685,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
                         val newLocal = StudyCacheLogic.cacheFileNameFor(mapped, scope)
                         if (item.localFileName != newLocal) filesToRename.add(item.localFileName to newLocal)
                         item.copy(
-                            fullPath = mapped,
-                            name = mapped.substringAfterLast('/').ifBlank { item.name },
+                            fullPath = mapped, name = mapped.substringAfterLast('/').ifBlank { item.name },
                             localFileName = newLocal
                         )
                     }
@@ -831,32 +720,17 @@ class StudyWorkspaceStore private constructor(context: Context) {
             }
 
             // 4. JSON 键值类记录（PDF 进度/书签、EPUB、音视频、目录偏好、草稿）
-            val jsonKeys = listOf(KEY_PDF_PAGES, KEY_PDF_BOOKMARKS, KEY_EPUB_PROGRESS, KEY_MEDIA_PROGRESS, KEY_DIR_PREFS, KEY_EDIT_DRAFTS)
-            for (baseKey in jsonKeys) {
-                val sk = scopedKey(baseKey, scope)
-                val src = readJsonObject(sk)
+            for (baseKey in pathRecordKeys) {
+                val src = readJsonObject(scopedKey(baseKey, scope))
                 val dst = JSONObject()
                 var dirty = false
-                val itKeys = src.keys()
-                while (itKeys.hasNext()) {
-                    val k = itKeys.next()
+                for (k in src.keys()) {
                     val v = src.opt(k) ?: continue
                     val (changed, mapped) = remapOrNull(k)
-                    if (!changed) {
-                        dst.put(k, v)
-                    } else {
-                        dirty = true
-                        if (mapped != null) dst.put(mapped, v)
-                    }
+                    if (changed) dirty = true
+                    if (mapped != null) dst.put(mapped, v)
                 }
-                if (dirty) {
-                    prefs.edit().putString(sk, dst.toString()).apply()
-                    if (baseKey == KEY_PDF_BOOKMARKS) {
-                        val entriesMap = parseAllPdfBookmarkEntries(dst)
-                        _pdfBookmarkEntries.value = entriesMap
-                        _pdfBookmarks.value = toLegacyBookmarkPageMap(entriesMap)
-                    }
-                }
+                if (dirty) saveRecordsLocked(baseKey, scope, dst)
             }
         }
         if (filesToDelete.isNotEmpty() || filesToRename.isNotEmpty()) {
@@ -891,25 +765,18 @@ class StudyWorkspaceStore private constructor(context: Context) {
         val norm = normalizePath(fullPath)
         if (norm.isBlank() || totalPages <= 0 || isPathProtected(norm)) return
         val clamped = pageIndex.coerceIn(0, totalPages - 1)
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_PDF_PAGES, activeScopeKey)
-            val root = readJsonObject(key)
+        editRecords(KEY_PDF_PAGES) { root ->
             root.put(norm, JSONObject().apply {
                 put("page", clamped)
                 put("total", totalPages)
                 put("updatedMs", System.currentTimeMillis())
             })
-            prefs.edit().putString(key, root.toString()).apply()
         }
     }
 
     fun getPdfPage(fullPath: String): Int {
-        val norm = normalizePath(fullPath)
-        if (norm.isBlank() || isPathProtected(norm)) return 0
-        synchronized(stateLock) {
-            val root = readJsonObject(scopedKey(KEY_PDF_PAGES, activeScopeKey))
-            val item = root.optJSONObject(norm) ?: return 0
-            return item.optInt("page", 0).coerceAtLeast(0)
+        return readRecord(KEY_PDF_PAGES, normalizePath(fullPath), 0) {
+            it.optInt("page", 0).coerceAtLeast(0)
         }
     }
 
@@ -920,26 +787,14 @@ class StudyWorkspaceStore private constructor(context: Context) {
     ): Boolean {
         val norm = normalizePath(fullPath)
         if (norm.isBlank() || pageIndex < 0 || isPathProtected(norm)) return false
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_PDF_BOOKMARKS, activeScopeKey)
-            val root = readJsonObject(key)
+        return editRecords(KEY_PDF_BOOKMARKS) { root ->
             val currentEntries = parsePdfBookmarkArray(root.optJSONArray(norm))
             val (nextEntries, added) = PdfBookmarkEngine.toggleBookmark(
-                entries = currentEntries,
-                pageIndex = pageIndex,
-                versionFingerprint = versionFingerprint,
+                entries = currentEntries, pageIndex = pageIndex, versionFingerprint = versionFingerprint,
                 nowMs = System.currentTimeMillis()
             )
-            if (nextEntries.isEmpty()) {
-                root.remove(norm)
-            } else {
-                root.put(norm, encodePdfBookmarkArray(nextEntries))
-            }
-            prefs.edit().putString(key, root.toString()).apply()
-            val allEntries = parseAllPdfBookmarkEntries(root)
-            _pdfBookmarkEntries.value = allEntries
-            _pdfBookmarks.value = toLegacyBookmarkPageMap(allEntries)
-            return added
+            if (nextEntries.isEmpty()) root.remove(norm) else root.put(norm, encodePdfBookmarkArray(nextEntries))
+            added
         }
     }
 
@@ -951,22 +806,13 @@ class StudyWorkspaceStore private constructor(context: Context) {
     ) {
         val norm = normalizePath(fullPath)
         if (norm.isBlank() || pageIndex < 0 || isPathProtected(norm)) return
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_PDF_BOOKMARKS, activeScopeKey)
-            val root = readJsonObject(key)
+        editRecords(KEY_PDF_BOOKMARKS) { root ->
             val currentEntries = parsePdfBookmarkArray(root.optJSONArray(norm))
             val nextEntries = PdfBookmarkEngine.updateNote(
-                entries = currentEntries,
-                pageIndex = pageIndex,
-                newNote = note,
-                versionFingerprint = versionFingerprint,
-                nowMs = System.currentTimeMillis()
+                entries = currentEntries, pageIndex = pageIndex, newNote = note,
+                versionFingerprint = versionFingerprint, nowMs = System.currentTimeMillis()
             )
             root.put(norm, encodePdfBookmarkArray(nextEntries))
-            prefs.edit().putString(key, root.toString()).apply()
-            val allEntries = parseAllPdfBookmarkEntries(root)
-            _pdfBookmarkEntries.value = allEntries
-            _pdfBookmarks.value = toLegacyBookmarkPageMap(allEntries)
         }
     }
 
@@ -987,33 +833,25 @@ class StudyWorkspaceStore private constructor(context: Context) {
     fun saveEpubProgress(fullPath: String, chapterIndex: Int, scrollRatio: Float) {
         val norm = normalizePath(fullPath)
         if (norm.isBlank() || isPathProtected(norm)) return
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_EPUB_PROGRESS, activeScopeKey)
-            val root = readJsonObject(key)
+        editRecords(KEY_EPUB_PROGRESS) { root ->
             root.put(norm, JSONObject().apply {
                 put("chapter", chapterIndex.coerceAtLeast(0))
                 put("ratio", scrollRatio.coerceIn(0f, 1f).toDouble())
                 put("updatedMs", System.currentTimeMillis())
             })
-            prefs.edit().putString(key, root.toString()).apply()
         }
     }
 
     fun getEpubProgress(fullPath: String): Pair<Int, Float> {
-        val norm = normalizePath(fullPath)
-        if (norm.isBlank() || isPathProtected(norm)) return 0 to 0f
-        synchronized(stateLock) {
-            val obj = readJsonObject(scopedKey(KEY_EPUB_PROGRESS, activeScopeKey)).optJSONObject(norm) ?: return 0 to 0f
-            return obj.optInt("chapter", 0).coerceAtLeast(0) to obj.optDouble("ratio", 0.0).toFloat().coerceIn(0f, 1f)
+        return readRecord(KEY_EPUB_PROGRESS, normalizePath(fullPath), 0 to 0f) {
+            it.optInt("chapter", 0).coerceAtLeast(0) to it.optDouble("ratio", 0.0).toFloat().coerceIn(0f, 1f)
         }
     }
 
     fun saveMediaProgress(fullPath: String, positionMs: Long, durationMs: Long) {
         val norm = normalizePath(fullPath)
         if (norm.isBlank() || durationMs <= 0L || isPathProtected(norm)) return
-        synchronized(stateLock) {
-            val key = scopedKey(KEY_MEDIA_PROGRESS, activeScopeKey)
-            val root = readJsonObject(key)
+        editRecords(KEY_MEDIA_PROGRESS) { root ->
             if (positionMs < 3_000L || positionMs.toDouble() / durationMs.toDouble() >= 0.95) {
                 root.remove(norm)
             } else {
@@ -1023,16 +861,12 @@ class StudyWorkspaceStore private constructor(context: Context) {
                     put("updatedMs", System.currentTimeMillis())
                 })
             }
-            prefs.edit().putString(key, root.toString()).apply()
         }
     }
 
     fun getMediaProgress(fullPath: String): Long {
-        val norm = normalizePath(fullPath)
-        if (norm.isBlank() || isPathProtected(norm)) return 0L
-        synchronized(stateLock) {
-            val obj = readJsonObject(scopedKey(KEY_MEDIA_PROGRESS, activeScopeKey)).optJSONObject(norm) ?: return 0L
-            return obj.optLong("pos", 0L).coerceAtLeast(0L)
+        return readRecord(KEY_MEDIA_PROGRESS, normalizePath(fullPath), 0L) {
+            it.optLong("pos", 0L).coerceAtLeast(0L)
         }
     }
 
@@ -1076,9 +910,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
             val pinned = File(pinnedRoot, fileName)
             target = if (pinned.isFile && pinned.length() > 0L) pinned else File(cacheRoot, fileName)
             existsAndNonEmpty = target.isFile && target.length() > 0L
-            if (existsAndNonEmpty) {
-                runCatching { target.setLastModified(System.currentTimeMillis()) }
-            }
+            if (existsAndNonEmpty) runCatching { target.setLastModified(System.currentTimeMillis()) }
         }
         val freshness: CacheFreshness
         val resultMeta: CacheEntryMeta?
@@ -1089,11 +921,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 loadCacheMetaLocked(scopeSnapshot)[norm]
             }
             freshness = StudyCacheLogic.evaluateCacheFreshness(
-                fileExistsAndNonEmpty = existsAndNonEmpty,
-                isProtected = false,
-                meta = currentMeta,
-                remoteSize = remoteSize,
-                remoteModified = remoteModified
+                fileExistsAndNonEmpty = existsAndNonEmpty, isProtected = false, meta = currentMeta,
+                remoteSize = remoteSize, remoteModified = remoteModified
             )
             if (freshness == CacheFreshness.FRESH && currentMeta != null) {
                 val updated = currentMeta.copy(lastVerifiedMs = System.currentTimeMillis())
@@ -1111,9 +940,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
             }
         }
         return CacheInspectResult(
-            file = if (freshness == CacheFreshness.MISSING) null else target,
-            freshness = freshness,
-            meta = resultMeta
+            file = if (freshness == CacheFreshness.MISSING) null else target, freshness = freshness, meta = resultMeta
         )
     }
 
@@ -1127,33 +954,12 @@ class StudyWorkspaceStore private constructor(context: Context) {
     ): File {
         val norm = normalizePath(fullPath)
         require(sourceFile.isFile) { "源文件不存在" }
-        if (norm.isBlank() || isPathProtected(norm)) {
-            return sourceFile
-        }
-        val scopeSnapshot = activeScopeKey
-        val localName = StudyCacheLogic.cacheFileNameFor(norm, scopeSnapshot)
-        val targetRoot = if (pin) pinnedRoot else cacheRoot
-        val target = File(targetRoot, localName)
-        synchronized(cacheIoLock) {
-            targetRoot.mkdirs()
+        if (norm.isBlank() || isPathProtected(norm)) return sourceFile
+        return writeCache(norm, pin, name, remoteSize, remoteModified) { target, root ->
             if (sourceFile.canonicalPath != target.canonicalPath) {
-                sourceFile.inputStream().use { inp ->
-                    StudyCacheLogic.atomicWriteStream(target, targetRoot, inp)
-                }
-            }
-            runCatching { target.setLastModified(System.currentTimeMillis()) }
-            if (pin) {
-                runCatching { File(cacheRoot, localName).delete() }
+                sourceFile.inputStream().use { StudyCacheLogic.atomicWriteStream(target, root, it) }
             }
         }
-        val displayName = name?.takeIf { it.isNotBlank() } ?: norm.substringAfterLast('/').ifBlank { localName }
-        recordWrittenCacheMeta(norm, scopeSnapshot, target, pin, remoteSize, remoteModified)
-        if (pin) {
-            pinOffline(norm, displayName, target)
-        } else {
-            refreshStatsAndEnforceAsync()
-        }
-        return target
     }
 
     fun putCacheFile(
@@ -1164,16 +970,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
         remoteSize: Long = -1L,
         remoteModified: String = ""
     ): File {
-        return bytes.inputStream().use {
-            putCacheStream(
-                fullPath = fullPath,
-                input = it,
-                pin = pin,
-                name = name,
-                remoteSize = remoteSize,
-                remoteModified = remoteModified
-            )
-        }
+        return bytes.inputStream().use { putCacheStream(fullPath, it, pin, name, remoteSize, remoteModified) }
     }
 
     fun putCacheStream(
@@ -1197,25 +994,28 @@ class StudyWorkspaceStore private constructor(context: Context) {
             StudyCacheLogic.atomicWriteStream(ephemFile, ephemDir, input)
             return ephemFile
         }
+        return writeCache(norm, pin, name, remoteSize, remoteModified) { target, root ->
+            StudyCacheLogic.atomicWriteStream(target, root, input)
+        }
+    }
+
+    private fun writeCache(
+        norm: String, pin: Boolean, name: String?, remoteSize: Long, remoteModified: String,
+        write: (File, File) -> Unit
+    ): File {
         val scopeSnapshot = activeScopeKey
         val localName = StudyCacheLogic.cacheFileNameFor(norm, scopeSnapshot)
         val targetRoot = if (pin) pinnedRoot else cacheRoot
         val target = File(targetRoot, localName)
         synchronized(cacheIoLock) {
             targetRoot.mkdirs()
-            StudyCacheLogic.atomicWriteStream(target, targetRoot, input)
+            write(target, targetRoot)
             runCatching { target.setLastModified(System.currentTimeMillis()) }
-            if (pin) {
-                runCatching { File(cacheRoot, localName).delete() }
-            }
+            if (pin) runCatching { File(cacheRoot, localName).delete() }
         }
         val displayName = name?.takeIf { it.isNotBlank() } ?: norm.substringAfterLast('/').ifBlank { localName }
         recordWrittenCacheMeta(norm, scopeSnapshot, target, pin, remoteSize, remoteModified)
-        if (pin) {
-            pinOffline(norm, displayName, target)
-        } else {
-            refreshStatsAndEnforceAsync()
-        }
+        if (pin) pinOffline(norm, displayName, target) else refreshStatsAndEnforceAsync()
         return target
     }
 
@@ -1235,13 +1035,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
             val pinnedPaths = readPinnedPathSetLocked(scopeKey)
             val isPinnedNow = pin || norm in pinnedPaths
             val meta = CacheEntryMeta(
-                fullPath = norm,
-                scopeKey = scopeKey,
-                remoteSize = remoteSize,
-                remoteModified = cleanMod,
-                cachedAtMs = now,
-                lastVerifiedMs = verifiedNow,
-                pinned = isPinnedNow
+                fullPath = norm, scopeKey = scopeKey, remoteSize = remoteSize, remoteModified = cleanMod,
+                cachedAtMs = now, lastVerifiedMs = verifiedNow, pinned = isPinnedNow
             )
             if (activeScopeKey == scopeKey) {
                 cacheMetaMap[norm] = meta
@@ -1275,13 +1070,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
             if (isPinnedNow) {
                 val existing = cacheMetaMap[norm]
                 cacheMetaMap[norm] = CacheEntryMeta(
-                    fullPath = norm,
-                    scopeKey = scopeSnapshot,
-                    remoteSize = -1L,
-                    remoteModified = "",
-                    cachedAtMs = existing?.cachedAtMs ?: System.currentTimeMillis(),
-                    lastVerifiedMs = 0L,
-                    pinned = true
+                    fullPath = norm, scopeKey = scopeSnapshot, remoteSize = -1L, remoteModified = "",
+                    cachedAtMs = existing?.cachedAtMs ?: System.currentTimeMillis(), lastVerifiedMs = 0L, pinned = true
                 )
                 saveCacheMetaLocked(cacheMetaMap, scopeSnapshot)
                 return
@@ -1296,14 +1086,10 @@ class StudyWorkspaceStore private constructor(context: Context) {
         }
         synchronized(stateLock) {
             if (activeScopeKey == scopeSnapshot) {
-                if (cacheMetaMap.remove(norm) != null) {
-                    saveCacheMetaLocked(cacheMetaMap, scopeSnapshot)
-                }
+                if (cacheMetaMap.remove(norm) != null) saveCacheMetaLocked(cacheMetaMap, scopeSnapshot)
             } else {
                 val map = loadCacheMetaLocked(scopeSnapshot)
-                if (map.remove(norm) != null) {
-                    saveCacheMetaLocked(map, scopeSnapshot)
-                }
+                if (map.remove(norm) != null) saveCacheMetaLocked(map, scopeSnapshot)
             }
         }
         refreshCacheStats()
@@ -1327,13 +1113,9 @@ class StudyWorkspaceStore private constructor(context: Context) {
             val map = if (activeScopeKey == scopeSnapshot) cacheMetaMap else loadCacheMetaLocked(scopeSnapshot)
             val existing = map[norm]
             map[norm] = CacheEntryMeta(
-                fullPath = norm,
-                scopeKey = scopeSnapshot,
-                remoteSize = remoteSize,
+                fullPath = norm, scopeKey = scopeSnapshot, remoteSize = remoteSize,
                 remoteModified = remoteModified.trim(),
-                cachedAtMs = existing?.cachedAtMs ?: now,
-                lastVerifiedMs = now,
-                pinned = pinned
+                cachedAtMs = existing?.cachedAtMs ?: now, lastVerifiedMs = now, pinned = pinned
             )
             saveCacheMetaLocked(map, scopeSnapshot)
         }
@@ -1358,30 +1140,19 @@ class StudyWorkspaceStore private constructor(context: Context) {
             currentItems.add(
                 0,
                 PinnedItem(
-                    fullPath = norm,
-                    name = name.ifBlank { norm.substringAfterLast('/') },
-                    size = localFile.length(),
-                    localFileName = localFile.name,
-                    pinnedMs = now,
-                    entityExists = exists
+                    fullPath = norm, name = name.ifBlank { norm.substringAfterLast('/') }, size = localFile.length(),
+                    localFileName = localFile.name, pinnedMs = now, entityExists = exists
                 )
             )
             savePinnedStateLocked(pinnedPaths, currentItems, scopeSnapshot)
             val map = if (activeScopeKey == scopeSnapshot) cacheMetaMap else loadCacheMetaLocked(scopeSnapshot)
             val existingMeta = map[norm]
             map[norm] = existingMeta?.copy(pinned = true) ?: CacheEntryMeta(
-                fullPath = norm,
-                scopeKey = scopeSnapshot,
-                remoteSize = -1L,
-                remoteModified = "",
-                cachedAtMs = now,
-                lastVerifiedMs = 0L,
-                pinned = true
+                fullPath = norm, scopeKey = scopeSnapshot, remoteSize = -1L, remoteModified = "", cachedAtMs = now,
+                lastVerifiedMs = 0L, pinned = true
             )
             saveCacheMetaLocked(map, scopeSnapshot)
-            if (activeScopeKey == scopeSnapshot) {
-                _pinnedItems.value = currentItems
-            }
+            if (activeScopeKey == scopeSnapshot) _pinnedItems.value = currentItems
         }
         refreshCacheStats()
     }
@@ -1442,9 +1213,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
         val snapshot = synchronized(stateLock) { _pinnedItems.value }
         val resolved = resolvePinnedEntities(snapshot)
         synchronized(stateLock) {
-            if (_pinnedItems.value == snapshot && resolved != snapshot) {
-                _pinnedItems.value = resolved
-            }
+            if (_pinnedItems.value == snapshot && resolved != snapshot) _pinnedItems.value = resolved
         }
         return resolved
     }
@@ -1473,9 +1242,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 refreshCacheStats()
                 return
             }
-            val pinnedLocalNames = synchronized(stateLock) {
-                collectAllPinnedLocalFileNamesLocked()
-            }
+            val pinnedLocalNames = synchronized(stateLock) { collectAllPinnedLocalFileNamesLocked() }
             val allFiles = cacheRoot.listFiles()
                 ?.filter { it.isFile && !isTempCacheFile(it.name) }
                 ?: emptyList()
@@ -1487,9 +1254,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 for (f in evictable) {
                     if (totalBytes <= maxBytes) break
                     val len = f.length()
-                    if (f.delete()) {
-                        totalBytes -= len
-                    }
+                    if (f.delete()) totalBytes -= len
                 }
             }
         }
@@ -1506,9 +1271,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
     fun clearUnpinnedCache(): Long {
         var freed = 0L
         synchronized(cacheIoLock) {
-            val pinnedLocalNames = synchronized(stateLock) {
-                collectAllPinnedLocalFileNamesLocked()
-            }
+            val pinnedLocalNames = synchronized(stateLock) { collectAllPinnedLocalFileNamesLocked() }
             cacheRoot.listFiles()?.forEach { f ->
                 if (f.isFile && !isTempCacheFile(f.name) && f.name !in pinnedLocalNames) {
                     val len = f.length()
@@ -1552,9 +1315,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
     private fun ensureInsideCache(normPath: String, source: File, scopeKey: String = activeScopeKey): File {
         val localName = StudyCacheLogic.cacheFileNameFor(normPath, scopeKey)
         val target = File(pinnedRoot, localName)
-        if (source.canonicalPath == target.canonicalPath && target.isFile) {
-            return target
-        }
+        if (source.canonicalPath == target.canonicalPath && target.isFile) return target
         synchronized(cacheIoLock) {
             pinnedRoot.mkdirs()
             if (source.isFile) {
@@ -1564,9 +1325,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 runCatching { target.setLastModified(System.currentTimeMillis()) }
                 // 若源文件位于 cacheRoot 同名临时副本，清理避免双份占空间
                 val cacheDup = File(cacheRoot, localName)
-                if (cacheDup.isFile && cacheDup.canonicalPath != target.canonicalPath) {
-                    runCatching { cacheDup.delete() }
-                }
+                if (cacheDup.isFile && cacheDup.canonicalPath != target.canonicalPath) runCatching { cacheDup.delete() }
             }
         }
         return target
@@ -1636,11 +1395,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
                 }
             }
             return CacheStats(
-                totalBytes = total,
-                pinnedBytes = pinnedBytes,
-                lruBytes = (total - pinnedBytes).coerceAtLeast(0L),
-                pinnedCount = validPinnedCount,
-                cachedCount = cachedCount
+                totalBytes = total, pinnedBytes = pinnedBytes, lruBytes = (total - pinnedBytes).coerceAtLeast(0L),
+                pinnedCount = validPinnedCount, cachedCount = cachedCount
             )
         }
     }
@@ -1664,9 +1420,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
         val normScope = StudyCacheLogic.normalizeScopeKey(scopeKey)
         if (normScope == SCOPE_LEGACY) return
         val existing = readKnownScopesLocked()
-        if (normScope !in existing) {
-            prefs.edit().putStringSet(KEY_KNOWN_SCOPES, existing + normScope).apply()
-        }
+        if (normScope !in existing) prefs.edit().putStringSet(KEY_KNOWN_SCOPES, existing + normScope).apply()
     }
 
     private fun collectAllPinnedLocalFileNamesLocked(): Set<String> {
@@ -1698,8 +1452,7 @@ class StudyWorkspaceStore private constructor(context: Context) {
 
     private fun loadPrivatePrefixes(): Set<String> {
         val saved = prefs.getStringSet(KEY_PRIVATE_PREFIXES, null) ?: return emptySet()
-        return saved.asSequence()
-            .filter { it.isNotBlank() }
+        return saved.asSequence().filter { it.isNotBlank() }
             .map { normalizeNasPath(it) }
             .toSet()
     }
@@ -1710,21 +1463,15 @@ class StudyWorkspaceStore private constructor(context: Context) {
     }
 
     private fun loadCacheMetaLocked(scopeKey: String = activeScopeKey): MutableMap<String, CacheEntryMeta> {
-        val raw = prefs.getString(scopedKey(KEY_CACHE_META, scopeKey), "{}") ?: "{}"
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return LinkedHashMap()
+        val root = readJsonObject(scopedKey(KEY_CACHE_META, scopeKey))
         val result = LinkedHashMap<String, CacheEntryMeta>()
-        val keys = root.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
+        for (k in root.keys()) {
             val o = root.optJSONObject(k) ?: continue
             val fp = o.optString("fullPath", k).ifBlank { k }
             result[fp] = CacheEntryMeta(
-                fullPath = fp,
-                scopeKey = o.optString("scopeKey", scopeKey).ifBlank { scopeKey },
-                remoteSize = o.optLong("remoteSize", -1L),
-                remoteModified = o.optString("remoteModified", ""),
-                cachedAtMs = o.optLong("cachedAtMs", 0L),
-                lastVerifiedMs = o.optLong("lastVerifiedMs", 0L),
+                fullPath = fp, scopeKey = o.optString("scopeKey", scopeKey).ifBlank { scopeKey },
+                remoteSize = o.optLong("remoteSize", -1L), remoteModified = o.optString("remoteModified", ""),
+                cachedAtMs = o.optLong("cachedAtMs", 0L), lastVerifiedMs = o.optLong("lastVerifiedMs", 0L),
                 pinned = o.optBoolean("pinned", false)
             )
         }
@@ -1747,76 +1494,56 @@ class StudyWorkspaceStore private constructor(context: Context) {
         prefs.edit().putString(scopedKey(KEY_CACHE_META, scopeKey), root.toString()).apply()
     }
 
-    private fun loadRecentsLocked(scopeKey: String = activeScopeKey): List<RecentItem> {
-        val raw = prefs.getString(scopedKey(KEY_RECENTS, scopeKey), "[]") ?: "[]"
+    private inline fun <T> readItems(
+        key: String, scope: String, decode: (JSONObject, String, String) -> T?
+    ): List<T> {
+        val raw = prefs.getString(scopedKey(key, scope), "[]") ?: "[]"
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        val list = ArrayList<RecentItem>(arr.length())
+        val items = ArrayList<T>(arr.length())
         for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val fp = o.optString("fullPath", "")
-            val name = o.optString("name", "")
-            if (fp.isBlank() || name.isBlank()) continue
-            list.add(
-                RecentItem(
-                    fullPath = fp,
-                    name = name,
-                    kind = o.optString("kind", "OTHER"),
-                    size = o.optLong("size", 0L),
-                    lastOpenMs = o.optLong("lastOpenMs", 0L)
-                )
-            )
+            val obj = arr.optJSONObject(i) ?: continue
+            val path = obj.optString("fullPath", "")
+            if (path.isBlank()) continue
+            decode(obj, path, obj.optString("name", ""))?.let { items.add(it) }
         }
-        return list.sortedByDescending { it.lastOpenMs }.take(MAX_RECENTS)
+        return items
     }
 
-    private fun saveRecentsLocked(items: List<RecentItem>, scopeKey: String = activeScopeKey) {
+    private inline fun <T> encodeItems(items: List<T>, encode: JSONObject.(T) -> Unit): JSONArray {
         val arr = JSONArray()
-        items.take(MAX_RECENTS).forEach { item ->
-            arr.put(JSONObject().apply {
-                put("fullPath", item.fullPath)
-                put("name", item.name)
-                put("kind", item.kind)
-                put("size", item.size)
-                put("lastOpenMs", item.lastOpenMs)
-            })
+        items.forEach { item -> arr.put(JSONObject().apply { encode(item) }) }
+        return arr
+    }
+
+    private fun loadRecentsLocked(scopeKey: String = activeScopeKey): List<RecentItem> =
+        readItems(KEY_RECENTS, scopeKey) { obj, path, name ->
+            if (name.isBlank()) null else RecentItem(
+                path, name, obj.optString("kind", "OTHER"), obj.optLong("size", 0L), obj.optLong("lastOpenMs", 0L)
+            )
+        }.sortedByDescending { it.lastOpenMs }.take(MAX_RECENTS)
+
+    private fun saveRecentsLocked(items: List<RecentItem>, scopeKey: String = activeScopeKey) {
+        val arr = encodeItems(items.take(MAX_RECENTS)) { item ->
+            put("fullPath", item.fullPath).put("name", item.name).put("kind", item.kind)
+            put("size", item.size).put("lastOpenMs", item.lastOpenMs)
         }
         prefs.edit().putString(scopedKey(KEY_RECENTS, scopeKey), arr.toString()).apply()
     }
 
     private fun loadFavoritesLocked(scopeKey: String = activeScopeKey): List<FavoriteItem> {
-        val raw = prefs.getString(scopedKey(KEY_FAVORITES, scopeKey), "[]") ?: "[]"
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        val list = ArrayList<FavoriteItem>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val fp = o.optString("fullPath", "")
-            val name = o.optString("name", "")
-            if (fp.isBlank() || name.isBlank()) continue
-            list.add(
-                FavoriteItem(
-                    fullPath = fp,
-                    name = name,
-                    isDir = o.optBoolean("isDir", false),
-                    size = o.optLong("size", 0L),
-                    addedMs = o.optLong("addedMs", 0L),
-                    pinned = o.optBoolean("pinned", false)
-                )
+        val items = readItems(KEY_FAVORITES, scopeKey) { obj, path, name ->
+            if (name.isBlank()) null else FavoriteItem(
+                path, name, obj.optBoolean("isDir", false), obj.optLong("size", 0L),
+                obj.optLong("addedMs", 0L), obj.optBoolean("pinned", false)
             )
         }
-        return FavoriteOrderingAndProbeEngine.sortPinnedFirst(list) { it.pinned }
+        return FavoriteOrderingAndProbeEngine.sortPinnedFirst(items) { it.pinned }
     }
 
     private fun saveFavoritesLocked(items: List<FavoriteItem>, scopeKey: String = activeScopeKey) {
-        val arr = JSONArray()
-        items.forEach { item ->
-            arr.put(JSONObject().apply {
-                put("fullPath", item.fullPath)
-                put("name", item.name)
-                put("isDir", item.isDir)
-                put("size", item.size)
-                put("addedMs", item.addedMs)
-                put("pinned", item.pinned)
-            })
+        val arr = encodeItems(items) { item ->
+            put("fullPath", item.fullPath).put("name", item.name).put("isDir", item.isDir)
+            put("size", item.size).put("addedMs", item.addedMs).put("pinned", item.pinned)
         }
         prefs.edit().putString(scopedKey(KEY_FAVORITES, scopeKey), arr.toString()).apply()
     }
@@ -1825,49 +1552,26 @@ class StudyWorkspaceStore private constructor(context: Context) {
         return prefs.getStringSet(scopedKey(KEY_PINNED_PATHS, scopeKey), emptySet())?.toSet() ?: emptySet()
     }
 
-    private fun loadRawPinnedItemsLocked(scopeKey: String = activeScopeKey): List<PinnedItem> {
-        val raw = prefs.getString(scopedKey(KEY_PINNED_ITEMS, scopeKey), "[]") ?: "[]"
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        val list = ArrayList<PinnedItem>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val fp = o.optString("fullPath", "")
-            val name = o.optString("name", "")
-            val localFileName = o.optString("localFileName", "")
-            if (fp.isBlank() || localFileName.isBlank()) continue
-            list.add(
-                PinnedItem(
-                    fullPath = fp,
-                    name = name.ifBlank { fp.substringAfterLast('/') },
-                    size = o.optLong("size", 0L),
-                    localFileName = localFileName,
-                    pinnedMs = o.optLong("pinnedMs", 0L),
-                    entityExists = true
-                )
+    private fun loadRawPinnedItemsLocked(scopeKey: String = activeScopeKey): List<PinnedItem> =
+        readItems(KEY_PINNED_ITEMS, scopeKey) { obj, path, name ->
+            val local = obj.optString("localFileName", "")
+            if (local.isBlank()) null else PinnedItem(
+                path, name.ifBlank { path.substringAfterLast('/') }, obj.optLong("size", 0L),
+                local, obj.optLong("pinnedMs", 0L), entityExists = true
             )
-        }
-        return list.sortedByDescending { it.pinnedMs }
-    }
+        }.sortedByDescending { it.pinnedMs }
 
     private fun savePinnedStateLocked(
         paths: Set<String>,
         items: List<PinnedItem>,
         scopeKey: String = activeScopeKey
     ) {
-        val arr = JSONArray()
-        items.forEach { item ->
-            arr.put(JSONObject().apply {
-                put("fullPath", item.fullPath)
-                put("name", item.name)
-                put("size", item.size)
-                put("localFileName", item.localFileName)
-                put("pinnedMs", item.pinnedMs)
-            })
+        val arr = encodeItems(items) { item ->
+            put("fullPath", item.fullPath).put("name", item.name).put("size", item.size)
+            put("localFileName", item.localFileName).put("pinnedMs", item.pinnedMs)
         }
-        prefs.edit()
-            .putStringSet(scopedKey(KEY_PINNED_PATHS, scopeKey), paths.toSet())
-            .putString(scopedKey(KEY_PINNED_ITEMS, scopeKey), arr.toString())
-            .apply()
+        prefs.edit().putStringSet(scopedKey(KEY_PINNED_PATHS, scopeKey), paths.toSet())
+            .putString(scopedKey(KEY_PINNED_ITEMS, scopeKey), arr.toString()).apply()
     }
 
     private fun loadAllPdfBookmarkEntriesLocked(scopeKey: String = activeScopeKey): Map<String, List<PdfBookmarkEntry>> {
@@ -1885,10 +1589,8 @@ class StudyWorkspaceStore private constructor(context: Context) {
                     val page = raw.optInt("page", -1)
                     if (page >= 0) {
                         entries[page] = PdfBookmarkEntry(
-                            pageIndex = page,
-                            note = PdfBookmarkEngine.normalizeNote(raw.optString("note", "")),
-                            savedVersionFingerprint = raw.optString("ver", ""),
-                            updatedAtMs = raw.optLong("ts", 0L)
+                            pageIndex = page, note = PdfBookmarkEngine.normalizeNote(raw.optString("note", "")),
+                            savedVersionFingerprint = raw.optString("ver", ""), updatedAtMs = raw.optLong("ts", 0L)
                         )
                     }
                 }
@@ -1906,24 +1608,17 @@ class StudyWorkspaceStore private constructor(context: Context) {
         return entries.values.sortedBy { it.pageIndex }
     }
 
-    private fun encodePdfBookmarkArray(entries: List<PdfBookmarkEntry>): JSONArray {
-        val arr = JSONArray()
-        entries.sortedBy { it.pageIndex }.forEach { e ->
-            arr.put(JSONObject().apply {
-                put("page", e.pageIndex)
-                if (e.note.isNotBlank()) put("note", e.note)
-                if (e.savedVersionFingerprint.isNotBlank()) put("ver", e.savedVersionFingerprint)
-                if (e.updatedAtMs > 0L) put("ts", e.updatedAtMs)
-            })
+    private fun encodePdfBookmarkArray(entries: List<PdfBookmarkEntry>): JSONArray =
+        encodeItems(entries.sortedBy { it.pageIndex }) { e ->
+            put("page", e.pageIndex)
+            if (e.note.isNotBlank()) put("note", e.note)
+            if (e.savedVersionFingerprint.isNotBlank()) put("ver", e.savedVersionFingerprint)
+            if (e.updatedAtMs > 0L) put("ts", e.updatedAtMs)
         }
-        return arr
-    }
 
     private fun parseAllPdfBookmarkEntries(root: JSONObject): Map<String, List<PdfBookmarkEntry>> {
         val result = LinkedHashMap<String, List<PdfBookmarkEntry>>()
-        val keys = root.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
+        for (k in root.keys()) {
             val list = parsePdfBookmarkArray(root.optJSONArray(k))
             if (list.isNotEmpty()) result[k] = list
         }

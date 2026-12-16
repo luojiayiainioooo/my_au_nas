@@ -388,7 +388,7 @@ class TransferService : Service() {
     private val isQueueRunning = AtomicBoolean(false)
     private val lastCreatedAtMs = AtomicLong(0L)
     private val openList = OpenListClient()
-    private val http = SharedHttpPool.newClient(connectSec = 12, readSec = 180, writeSec = 600)
+    private val http = SharedHttpPool.newClient(connectSec = 12, readSec = 180, writeSec = 600, forceHttp1 = true)
     private var lastSummaryMessage: String = "传输队列已完成"
 
     override fun onBind(intent: Intent?): IBinder? = null

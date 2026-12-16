@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
@@ -102,8 +102,33 @@ fn save_config_in(meta_dir: &Path, dirs: Vec<String>) -> Result<FtsConfig, Strin
     }
     clean.sort();
     let cfg = FtsConfig { dirs: clean };
+    static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+    let _guard = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     atomic_write_json(&meta_dir.join("fts_config.json"), &cfg)?;
     Ok(cfg)
+}
+
+// 查询快照只保留小写文本。增量重建和删除仍读取原文，避免把小写内容写回磁盘。
+static SEARCH_INDEX: crate::FileCache<FtsIndexStore> = OnceLock::new();
+
+fn search_index(meta_dir: &Path) -> Arc<FtsIndexStore> {
+    let _guard = fts_lock().lock().unwrap_or_else(|e| e.into_inner());
+    crate::cached_file(&SEARCH_INDEX, &meta_dir.join("fts_index.json"), |raw| {
+        let mut index: FtsIndexStore = serde_json::from_str(raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        for doc in index.docs.values_mut() {
+            for page in &mut doc.pages {
+                page.text = page.text.to_lowercase();
+            }
+        }
+        Ok(index)
+    }).unwrap_or_default()
+}
+
+fn save_index_in(meta_dir: &Path, index: &FtsIndexStore) -> Result<(), String> {
+    atomic_write_json(&meta_dir.join("fts_index.json"), index)?;
+    crate::invalidate_file(&SEARCH_INDEX);
+    Ok(())
 }
 
 fn load_index_in(meta_dir: &Path) -> FtsIndexStore {
@@ -455,7 +480,7 @@ pub fn rebuild_index_in(
         let doc_count = updated.docs.len();
         {
             let _g = fts_lock().lock().unwrap_or_else(|e| e.into_inner());
-            atomic_write_json(&meta_dir.join("fts_index.json"), &updated)?;
+            save_index_in(meta_dir, &updated)?;
         }
         let index_bytes = fs::metadata(meta_dir.join("fts_index.json"))
             .map(|m| m.len())
@@ -515,10 +540,7 @@ pub fn search_in(
         .and_then(normalize_logical_rel_path)
         .filter(|d| d != "/");
 
-    let index = {
-        let _g = fts_lock().lock().unwrap_or_else(|e| e.into_inner());
-        load_index_in(meta_dir)
-    };
+    let index = search_index(meta_dir);
 
     let max_hits = limit.clamp(1, 100);
     let mut hits = Vec::new();
@@ -533,11 +555,11 @@ pub fn search_in(
             }
         }
         for page in &doc.pages {
-            let lower = page.text.to_lowercase();
+            let lower = page.text.as_str();
             if terms.iter().all(|t| lower.contains(t)) {
                 let first_pos = lower.find(&terms[0]).unwrap_or(0);
                 // M9: 在 lower 上切片防 Unicode 变长小写字节偏移错位 Panic
-                let (snippet, line_num) = build_snippet(&lower, first_pos);
+                let (snippet, line_num) = build_snippet(lower, first_pos);
                 hits.push(json!({
                     "rel_path": doc.rel_path,
                     "name": doc.name,
@@ -565,10 +587,7 @@ pub fn search_in(
 
 pub fn get_status_in(meta_dir: &Path) -> Value {
     let cfg = load_config_in(meta_dir);
-    let idx = {
-        let _g = fts_lock().lock().unwrap_or_else(|e| e.into_inner());
-        load_index_in(meta_dir)
-    };
+    let idx = search_index(meta_dir);
     let index_bytes = fs::metadata(meta_dir.join("fts_index.json"))
         .map(|m| m.len())
         .unwrap_or(0);
@@ -631,7 +650,7 @@ pub fn remove_path_in(meta_dir: &Path, raw_path: &str) -> Result<Value, String> 
     let removed = before.saturating_sub(idx.docs.len());
     if removed > 0 {
         idx.updated_at_ms = now_epoch_ms();
-        let _ = atomic_write_json(&meta_dir.join("fts_index.json"), &idx);
+        let _ = save_index_in(meta_dir, &idx);
     }
     Ok(json!({
         "ok": true,

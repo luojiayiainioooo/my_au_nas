@@ -1,6 +1,8 @@
 package io.github.auconputer.app.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.widget.Toast
@@ -81,8 +83,13 @@ import io.github.auconputer.app.data.PdfJumpParseResult
 import io.github.auconputer.app.data.PdfBookmarkEngine
 import io.github.auconputer.app.data.PdfBookmarkEntry
 import io.github.auconputer.app.data.PdfBookmarkStatus
+import io.github.auconputer.app.data.SharedHttpPool
 import io.github.auconputer.app.data.StudyWorkspaceStore
 import io.github.auconputer.app.data.validatePdfPageJumpInput
+import okhttp3.Request
+import org.json.JSONObject
+import java.net.URI
+import java.net.URLEncoder
 import io.github.auconputer.app.ui.glass.AppleCardRadius
 import io.github.auconputer.app.ui.glass.AppleDockRadius
 import io.github.auconputer.app.ui.glass.AppleInputRadius
@@ -93,14 +100,31 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import java.io.File
 import kotlin.math.roundToInt
 
 private val PdfDispatcher = Dispatchers.IO.limitedParallelism(1)
+private val CloudPdfHttpClient by lazy {
+    SharedHttpPool.newClient(connectSec = 8, readSec = 20, writeSec = 20, forceHttp1 = true)
+}
 private val PaperBg = Color(0xFFF3F4F6)
 private val WarmPaperBg = Color(0xFFECE2CE)
 private val NightBg = Color(0xFF121418)
@@ -141,12 +165,137 @@ private val NightInvertColorFilter: ColorFilter = ColorFilter.colorMatrix(
     )
 )
 
+private data class CloudPdfSource(
+    val hubBaseUrl: String,
+    val nasRelPath: String,
+    val pageCount: Int,
+    val aspectRatio: Float,
+    val diskCacheDir: File?,
+    val docCacheKey: String
+)
+
+private fun cloudPdfDiskCacheDir(context: android.content.Context): File {
+    val dir = File(context.cacheDir, "pdf_cloud_pages").apply { mkdirs() }
+    val files = dir.listFiles() ?: return dir
+    var total = files.sumOf { it.length() }
+    if (total > 80L * 1024L * 1024L) {
+        files.sortedBy { it.lastModified() }.forEach { f ->
+            if (total > 60L * 1024L * 1024L) {
+                val len = f.length()
+                if (f.delete()) total -= len
+            }
+        }
+    }
+    return dir
+}
+
+private fun deriveHubBaseUrl(fileUrl: String): String? {
+    val idx = fileUrl.indexOf("/nas/")
+    if (idx > 0) return fileUrl.substring(0, idx)
+    return runCatching {
+        val u = URI(fileUrl)
+        val scheme = u.scheme ?: return null
+        val host = u.host ?: return null
+        val port = if (u.port == 5244 || u.port <= 0) 5245 else u.port
+        val hostPart = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+        "$scheme://$hostPart:$port"
+    }.getOrNull()
+}
+
+private fun fetchCloudPdfMeta(
+    hubBaseUrl: String,
+    nasRelPath: String,
+    diskCacheDir: File?
+): CloudPdfSource? {
+    val cleanRel = nasRelPath.trimStart('/')
+    if (cleanRel.isBlank()) return null
+    val enc = URLEncoder.encode(cleanRel, "UTF-8").replace("+", "%20")
+    val url = "${hubBaseUrl.trimEnd('/')}/api/nas/pdf/meta?path=$enc"
+    return runCatching {
+        CloudPdfHttpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val body = resp.body?.string().orEmpty()
+            val j = JSONObject(body)
+            if (!j.optBoolean("ok", false)) return null
+            val pages = j.optInt("pages", 0)
+            if (pages <= 0) return null
+            val size = j.optLong("size", 0L)
+            val w = j.optDouble("width", 595.0).toFloat()
+            val h = j.optDouble("height", 842.0).toFloat()
+            val ratio = if (w > 10f && h > 10f) (w / h).coerceIn(0.25f, 4f) else 0.707f
+            val docKey = "${cleanRel}|$size|$pages".hashCode().toUInt().toString(16)
+            CloudPdfSource(hubBaseUrl.trimEnd('/'), cleanRel, pages, ratio, diskCacheDir, docKey)
+        }
+    }.getOrNull()
+}
+
+private suspend fun fetchCloudPdfPage(cloud: CloudPdfSource, index: Int, highRes: Boolean): Bitmap? {
+    if (index !in 0 until cloud.pageCount) return null
+    val w = if (highRes) 1600 else 900
+    val diskFile = cloud.diskCacheDir?.let { File(it, "${cloud.docCacheKey}_${index}_$w.jpg") }
+    if (diskFile != null && diskFile.isFile && diskFile.length() > 0L) {
+        val localBmp = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                BitmapFactory.decodeFile(diskFile.absolutePath, opts)
+            }.getOrNull()
+        }
+        if (localBmp != null) return localBmp
+    }
+    val enc = URLEncoder.encode(cloud.nasRelPath, "UTF-8").replace("+", "%20")
+    val url = "${cloud.hubBaseUrl}/api/nas/pdf/page?path=$enc&page=$index&w=$w"
+    val call = CloudPdfHttpClient.newCall(Request.Builder().url(url).get().build())
+    val bytes = suspendCancellableCoroutine<ByteArray?> { cont ->
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resume(null)
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val data = runCatching {
+                    response.use { r ->
+                        if (!r.isSuccessful) null else r.body?.bytes()?.takeIf { it.isNotEmpty() }
+                    }
+                }.getOrNull()
+                if (cont.isActive) cont.resume(data)
+            }
+        })
+    } ?: return null
+    if (diskFile != null) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(diskFile)) {
+                    tmp.copyTo(diskFile, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+    return withContext(Dispatchers.Default) {
+        runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }.getOrNull()
+    }
+}
+
 private class PdfHolder {
+    // 仅读写于主线程。渲染器关闭或重载时同步失效，避免旧页覆盖新文档。
+    val pages = object : LruCache<String, Bitmap>(80 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
     var pfd by mutableStateOf<ParcelFileDescriptor?>(null)
     var renderer by mutableStateOf<PdfRenderer?>(null)
+    var cloudStream by mutableStateOf<CloudPdfSource?>(null)
     @Volatile var closed = false
     fun close() {
         closed = true
+        pages.evictAll()
+        cloudStream = null
         val r = renderer
         val p = pfd
         renderer = null
@@ -176,9 +325,10 @@ private class ZoomState {
 }
 
 private data class LoadedPdfSource(
-    val file: File,
+    val file: File? = null,
     val offlineUnverified: Boolean = false,
-    val fallbackNote: String? = null
+    val fallbackNote: String? = null,
+    val cloudSource: CloudPdfSource? = null
 )
 
 internal data class PdfVisiblePageSpan(
@@ -321,6 +471,7 @@ fun PdfPreviewDialog(
     val effectiveDualPageState = remember { mutableStateOf(false) }
 
     var progress by remember { mutableFloatStateOf(-1f) }
+    var loadingHint by remember(fullPath, fileUrl) { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var pageCount by remember(fullPath, fileUrl) { mutableIntStateOf(0) }
     var restoredInitialPage by remember(fullPath, fileUrl) { mutableStateOf(false) }
@@ -493,6 +644,46 @@ fun PdfPreviewDialog(
                     return@withContext LoadedPdfSource(localFile)
                 }
 
+                // 2.5) 超大远程 PDF（≥4MB）优先走服务端按页流式秒开：进场前最多 4.5s 4 路并发预加载连续 6 页，进场即丝滑
+                if (isRemoteHttp && fullPath.isNotBlank() && (remoteSize >= 4L * 1024L * 1024L || remoteSize < 0L)) {
+                    val hubBase = deriveHubBaseUrl(fileUrl)
+                    if (!hubBase.isNullOrBlank()) {
+                        val diskDir = if (isProtectedPath) null else cloudPdfDiskCacheDir(context)
+                        val cloudMeta = fetchCloudPdfMeta(hubBase, fullPath, diskDir)
+                        if (cloudMeta != null) {
+                            val startPage = (initialPageOverride ?: store.getPdfPage(fullPath))
+                                .coerceIn(0, (cloudMeta.pageCount - 1).coerceAtLeast(0))
+                            val preloadPages = (startPage until minOf(startPage + 6, cloudMeta.pageCount)).toList()
+                            val totalPre = preloadPages.size.coerceAtLeast(1)
+                            val donePre = AtomicInteger(0)
+                            loadingHint = "正在预加载阅读缓冲 0/$totalPre 页…"
+                            withTimeoutOrNull(4500L) {
+                                coroutineScope {
+                                    val sem = Semaphore(4)
+                                    preloadPages.map { p ->
+                                        async {
+                                            sem.withPermit {
+                                                val bmp = fetchCloudPdfPage(cloudMeta, p, false)
+                                                if (bmp != null && !holder.closed && bmp.allocationByteCount <= holder.pages.maxSize()) {
+                                                    withContext(Dispatchers.Main) {
+                                                        holder.pages.put("$p:false", bmp)
+                                                    }
+                                                }
+                                                val cur = donePre.incrementAndGet()
+                                                progress = (cur.toFloat() / totalPre.toFloat()).coerceIn(0f, 1f)
+                                                loadingHint = "正在预加载阅读缓冲 $cur/$totalPre 页…"
+                                            }
+                                        }
+                                    }.awaitAll()
+                                }
+                            }
+                            loadingHint = null
+                            progress = 1f
+                            return@withContext LoadedPdfSource(cloudSource = cloudMeta)
+                        }
+                    }
+                }
+
                 // 3) 在线 http/https：需要核验、版本过期或主动刷新时拉取远端最新版并原子替换缓存
                 val existingFallback = inspect?.file?.takeIf { it.exists() && it.length() > 0L }
                 // 清理 doc_cache 中可能滞留的同 URL 旧副本，确保本次确实从远端拉取新版
@@ -556,8 +747,15 @@ fun PdfPreviewDialog(
 
             isOfflineUnverified = loaded.offlineUnverified
             staleFallbackNote = loaded.fallbackNote
+            if (loaded.cloudSource != null) {
+                if (!holder.closed) {
+                    holder.cloudStream = loaded.cloudSource
+                    pageCount = loaded.cloudSource.pageCount
+                }
+                return@LaunchedEffect
+            }
             val file = loaded.file
-            if (!file.exists() || file.length() <= 0L) {
+            if (file == null || !file.exists() || file.length() <= 0L) {
                 error("PDF 文件为空或下载失败")
             }
             openedPfd = withContext(Dispatchers.IO) {
@@ -594,8 +792,8 @@ fun PdfPreviewDialog(
     }
 
     // 恢复上次阅读页码 & C3a 首次打开回调
-    LaunchedEffect(holder.renderer, pageCount, fullPath, fileUrl) {
-        if (holder.renderer != null && pageCount > 0) {
+    LaunchedEffect(holder.renderer, holder.cloudStream, pageCount, fullPath, fileUrl) {
+        if ((holder.renderer != null || holder.cloudStream != null) && pageCount > 0) {
             if (!recordedLoadForKey) {
                 recordedLoadForKey = true
                 latestOnDocumentLoaded?.invoke()
@@ -674,6 +872,7 @@ fun PdfPreviewDialog(
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 val renderer = holder.renderer
+                val cloudStream = holder.cloudStream
                 Box(Modifier.fillMaxSize()) {
                     when {
                         error != null -> Box(
@@ -682,7 +881,7 @@ fun PdfPreviewDialog(
                         ) {
                             Text(error.orEmpty(), color = ink, fontSize = 14.sp)
                         }
-                        renderer == null -> Column(
+                        renderer == null && cloudStream == null -> Column(
                             Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
@@ -695,7 +894,7 @@ fun PdfPreviewDialog(
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                if (progress in 0f..1f) "正在准备 ${(progress * 100).toInt()}%" else "准备中…",
+                                loadingHint ?: if (progress in 0f..1f) "正在准备 ${(progress * 100).toInt()}%" else "准备中…",
                                 color = ink.copy(alpha = 0.8f),
                                 fontSize = 14.sp,
                             )
@@ -703,6 +902,7 @@ fun PdfPreviewDialog(
                         else -> PdfCanvas(
                             holder = holder,
                             renderer = renderer,
+                            cloudStream = cloudStream,
                             pageCount = pageCount,
                             listState = listState,
                             zoom = zoom,
@@ -1573,7 +1773,8 @@ private fun BarIcon(icon: ImageVector, label: String, tint: Color, onClick: () -
 @Composable
 private fun PdfCanvas(
     holder: PdfHolder,
-    renderer: PdfRenderer,
+    renderer: PdfRenderer?,
+    cloudStream: CloudPdfSource?,
     pageCount: Int,
     listState: LazyListState,
     zoom: ZoomState,
@@ -1585,6 +1786,40 @@ private fun PdfCanvas(
     modifier: Modifier,
 ) {
     val rowCount = listRowCount(pageCount, dualPageMode)
+    // 云端秒开模式：跟随当前视口自动预取接下来 4 页 + 上 1 页，向下滑动 0ms 直接贴图
+    if (cloudStream != null && renderer == null) {
+        val anchorPage by remember(listState, dualPageMode) {
+            derivedStateOf {
+                val base = listState.firstVisibleItemIndex * if (dualPageMode) 2 else 1
+                base.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            }
+        }
+        LaunchedEffect(cloudStream, anchorPage) {
+            delay(60L)
+            val targets = listOf(
+                anchorPage + 1, anchorPage + 2, anchorPage + 3, anchorPage + 4,
+                anchorPage + 5, anchorPage + 6, anchorPage + 7, anchorPage + 8,
+                anchorPage - 1
+            ).filter { it in 0 until cloudStream.pageCount && holder.pages.get("$it:false") == null }
+            if (targets.isEmpty()) return@LaunchedEffect
+            val sem = Semaphore(3)
+            coroutineScope {
+                targets.map { p ->
+                    async {
+                        sem.withPermit {
+                            if (holder.pages.get("$p:false") != null) return@withPermit
+                            val bmp = fetchCloudPdfPage(cloudStream, p, false)
+                            if (bmp != null && !holder.closed && holder.cloudStream === cloudStream && bmp.allocationByteCount <= holder.pages.maxSize()) {
+                                withContext(Dispatchers.Main) {
+                                    holder.pages.put("$p:false", bmp)
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
     Box(
         modifier
             .pointerInput(zoom) {
@@ -1633,6 +1868,7 @@ private fun PdfCanvas(
                         PdfPageImage(
                             holder = holder,
                             renderer = renderer,
+                            cloudStream = cloudStream,
                             index = leftPage,
                             highRes = zoom.scale > 1.35f,
                             dark = dark,
@@ -1643,6 +1879,7 @@ private fun PdfCanvas(
                             PdfPageImage(
                                 holder = holder,
                                 renderer = renderer,
+                                cloudStream = cloudStream,
                                 index = rightPage,
                                 highRes = zoom.scale > 1.35f,
                                 dark = dark,
@@ -1661,6 +1898,7 @@ private fun PdfCanvas(
                         PdfPageImage(
                             holder = holder,
                             renderer = renderer,
+                            cloudStream = cloudStream,
                             index = rowIndex,
                             highRes = zoom.scale > 1.35f,
                             dark = dark,
@@ -1681,26 +1919,52 @@ private fun PdfCanvas(
 @Composable
 private fun PdfPageImage(
     holder: PdfHolder,
-    renderer: PdfRenderer,
+    renderer: PdfRenderer?,
+    cloudStream: CloudPdfSource?,
     index: Int,
     highRes: Boolean,
     dark: Boolean,
     colorFilter: ColorFilter?,
     modifier: Modifier,
 ) {
-    var bitmap by remember(renderer, index, highRes) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(renderer, index, highRes) { mutableStateOf(false) }
-    LaunchedEffect(renderer, index, highRes) {
-        failed = false
-        val rendered = withContext(PdfDispatcher) { renderPage(holder, renderer, index, highRes) }
-        if (rendered == null && !holder.closed) {
-            failed = true
-        }
-        bitmap = rendered
+    val key = "$index:$highRes"
+    var bitmap by remember(holder, renderer, cloudStream, key) {
+        mutableStateOf(
+            if ((renderer != null && holder.renderer === renderer) || (cloudStream != null && holder.cloudStream === cloudStream)) {
+                holder.pages.get(key)
+            } else {
+                null
+            }
+        )
     }
+    var failed by remember(holder, renderer, cloudStream, key) { mutableStateOf(false) }
+    var retryNonce by remember(holder, renderer, cloudStream, key) { mutableIntStateOf(0) }
+    LaunchedEffect(holder, renderer, cloudStream, key, retryNonce) {
+        if (bitmap != null) return@LaunchedEffect
+        failed = false
+        val rendered = when {
+            renderer != null -> withContext(PdfDispatcher) { renderPage(holder, renderer, index, highRes) }
+            cloudStream != null -> fetchCloudPdfPage(cloudStream, index, highRes)
+            else -> null
+        }
+        val stillActive = !holder.closed && (
+            (renderer != null && holder.renderer === renderer) ||
+            (cloudStream != null && holder.cloudStream === cloudStream)
+        )
+        if (!stillActive) return@LaunchedEffect
+        if (rendered == null) {
+            failed = true
+        } else {
+            if (rendered.allocationByteCount <= holder.pages.maxSize()) {
+                holder.pages.put(key, rendered)
+            }
+            bitmap = rendered
+        }
+    }
+    // 缓存和可见页可能同时引用位图，离屏或淘汰时不能主动回收。
     val bmp = bitmap
-    DisposableEffect(bmp) { onDispose { bmp?.recycle() } }
-    val ratio = if (bmp != null && bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.1f, 10f) else 0.707f
+    val defaultRatio = cloudStream?.aspectRatio ?: 0.707f
+    val ratio = if (bmp != null && bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.1f, 10f) else defaultRatio
     Box(
         modifier.aspectRatio(ratio).background(
             if (bmp == null) (if (dark) Color(0xFF262B33) else PagePlaceholder) else Color.White
@@ -1717,9 +1981,16 @@ private fun PdfPageImage(
             )
         } else if (failed) {
             Text(
-                "第 ${index + 1} 页渲染失败",
+                "第 ${index + 1} 页加载失败，点此重试",
                 color = if (dark) DarkInk else PaperInk,
                 fontSize = 12.sp,
+                modifier = Modifier.clickable { retryNonce++ }.padding(12.dp)
+            )
+        } else {
+            CircularProgressIndicator(
+                color = LiquidPalette.FireflyTeal,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(26.dp)
             )
         }
     }
@@ -1739,14 +2010,20 @@ private fun renderPage(holder: PdfHolder, renderer: PdfRenderer, index: Int, hig
             val scale = minOf(maxW / pw.toFloat(), maxH / ph.toFloat())
             val targetW = (pw * scale).toInt().coerceAtLeast(1)
             val targetH = (ph * scale).toInt().coerceAtLeast(1)
-            var bmp: Bitmap? = null
+            val rendered = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
             try {
-                bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(android.graphics.Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bmp
+                rendered.eraseColor(android.graphics.Color.WHITE)
+                page.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                // PdfRenderer 要求 ARGB_8888 目标。白底页面渲染完再压缩，内存不足时沿用原图。
+                val compact = try {
+                    rendered.copy(Bitmap.Config.RGB_565, false)
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+                if (compact != null) rendered.recycle()
+                compact ?: rendered
             } catch (t: Throwable) {
-                runCatching { bmp?.recycle() }
+                rendered.recycle()
                 throw t
             }
         } finally {
