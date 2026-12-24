@@ -735,6 +735,8 @@ private fun AccountFilesScreen(
         }
     }
 
+    var dirLoadSeq by remember { mutableIntStateOf(0) }
+
     suspend fun loadDir(path: String = currentPath, forceRefresh: Boolean = false) {
         if (!config.isConfigured) {
             errorMsg = "请先在「设置」页填写服务器 IP 与网盘密码"
@@ -746,7 +748,9 @@ private fun AccountFilesScreen(
             privateEnterTarget = lockedRoot to path
             return
         }
+        val mySeq = ++dirLoadSeq
         val ep = SmartEndpointResolver.resolve(config, forceRefresh = forceRefresh)
+        if (mySeq != dirLoadSeq) return
         activeHost = ep.host
         activeRouteType = ep.routeType
         if (ep.host.isBlank()) {
@@ -771,6 +775,7 @@ private fun AccountFilesScreen(
                     syncedPrivateThisLoad = true
                 }
         }
+        if (mySeq != dirLoadSeq) return
         val postSyncLockedRoot = findLockedPrivateRoot(path)
         if (postSyncLockedRoot != null) {
             loading = false
@@ -807,15 +812,17 @@ private fun AccountFilesScreen(
         if (path == TRASH_DIR) client.mkdir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, TRASH_DIR)
         client.listDir(ep.host, config.nasPort, config.nasUsername, config.nasPassword, path, forceRefresh)
             .onSuccess { list ->
+                if (mySeq != dirLoadSeq) return@onSuccess
                 if (cachedList == null || cachedList != list || currentPath != path) {
                     applyDirListing(ep.host, ep.routeType, path, list)
                 }
             }
             .onFailure {
+                if (mySeq != dirLoadSeq) return@onFailure
                 SmartEndpointResolver.invalidate()
                 if (cachedList == null) errorMsg = it.message ?: "读取目录失败"
             }
-        loading = false
+        if (mySeq == dirLoadSeq) loading = false
     }
 
     // 拦截网盘内部的系统可预测返回手势：优先退出多选/搜索/回收站/返回上级目录；根目录交由主容器可预测返回首页

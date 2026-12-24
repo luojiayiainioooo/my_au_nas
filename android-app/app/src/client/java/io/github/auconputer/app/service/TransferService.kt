@@ -921,6 +921,7 @@ class TransferService : Service() {
             val body = object : RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
                 override fun contentLength(): Long = if (totalBytes >= 0L) totalBytes else -1L
+                override fun isOneShot(): Boolean = true
                 override fun writeTo(sink: BufferedSink) {
                     val stream = if (cacheFile != null) {
                         cacheFile.inputStream()
@@ -958,7 +959,14 @@ class TransferService : Service() {
             registerActiveCall(call)
             try {
                 call.execute().use { resp ->
-                    val j = JSONObject(resp.body?.string() ?: "{}")
+                    when (resp.code) {
+                        401, 403 -> error("鉴权失败 (HTTP ${resp.code})，请检查 Token 或重新登录")
+                        404 -> error("安全网关拒绝或签名校验失败 (HTTP 404)")
+                        429 -> error("当前设备已触发服务端防爆破保护 (HTTP 429)")
+                    }
+                    val raw = resp.body?.string().orEmpty()
+                    val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                    if (!resp.isSuccessful && j.optInt("code") == 0) error("上传失败 (HTTP ${resp.code})")
                     if (j.optInt("code") != 200) error(j.optString("message", "上传失败"))
                 }
             } finally {

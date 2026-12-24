@@ -342,6 +342,7 @@ class OpenListClient {
             val streamBody = object : RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
                 override fun contentLength(): Long = if (totalBytes > 0) totalBytes else -1L
+                override fun isOneShot(): Boolean = true
                 override fun writeTo(sink: BufferedSink) {
                     val input: InputStream = context.contentResolver.openInputStream(uri) ?: error("无法读取本地文件")
                     input.use { stream ->

@@ -27,13 +27,14 @@ log() {
     fi
 }
 
-# 防止重复启动多个守护实例
+# 防止重复启动多个守护实例（校验通过即抢占 PID，消除开机等待期并发双实例竞态）
 if [ -f "$PID_FILE" ]; then
     old_pid=$(cat "$PID_FILE" 2>/dev/null)
     if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
         exit 0
     fi
 fi
+echo $$ > "$PID_FILE"
 
 # 等待系统开机完成
 while [ "$(getprop sys.boot_completed)" != "1" ]; do

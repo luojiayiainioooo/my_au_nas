@@ -38,6 +38,7 @@ object SharedHttpPool {
     @Volatile private var pinnedHost: String = ""
     @Volatile private var pinnedSha256: String = ""
     @Volatile private var enterpriseTlsPort: Int = 29443
+    @Volatile private var enterpriseLanHubPort: Int = 5245
     @Volatile private var enterpriseUseHttps: Boolean = true
     @Volatile private var enterpriseToken: String = ""
     @Volatile private var enterpriseHmacSecret: String = ""
@@ -86,11 +87,13 @@ object SharedHttpPool {
         hmacSecret: String,
         tlsPort: Int = 29443,
         useHttps: Boolean = true,
-        extraTrustedHosts: Collection<String> = emptyList()
+        extraTrustedHosts: Collection<String> = emptyList(),
+        lanHubPort: Int = 5245
     ) {
         pinnedHost = directHost.trim().trim('[', ']').lowercase()
         pinnedSha256 = certSha256Pin.trim().lowercase().replace(":", "")
         enterpriseTlsPort = tlsPort.takeIf { it in 1..65535 } ?: 29443
+        enterpriseLanHubPort = lanHubPort.takeIf { it in 1..65535 } ?: 5245
         enterpriseUseHttps = useHttps
         enterpriseToken = hubToken.trim()
         // 禁止未配置 HMAC 密钥时回退复用 Hub Token
@@ -108,7 +111,13 @@ object SharedHttpPool {
         val clean = host.trim()
         val hostPart = if (clean.contains(':') && !clean.startsWith('[')) "[$clean]" else clean
         val isDirect = pinnedHost.isNotBlank() && clean.trim('[', ']').lowercase() == pinnedHost
-        if (!isDirect) return "http://$hostPart:$fallbackPort"
+        if (!isDirect) {
+            // 局域网/Tailscale 网盘优先经 Hub 强鉴权网关 /nas 反代，兼容 OPENLIST_LOCAL_ONLY=1 且保持隐私目录服务端强制隔离
+            if (isNas && enterpriseToken.isNotBlank()) {
+                return "http://$hostPart:$enterpriseLanHubPort/nas"
+            }
+            return "http://$hostPart:$fallbackPort"
+        }
         val scheme = if (enterpriseUseHttps) "https" else "http"
         val prefix = if (isNas) "/nas" else ""
         return "$scheme://$hostPart:$enterpriseTlsPort$prefix"

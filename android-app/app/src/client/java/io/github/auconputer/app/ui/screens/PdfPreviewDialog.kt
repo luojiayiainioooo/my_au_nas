@@ -758,27 +758,46 @@ fun PdfPreviewDialog(
             if (file == null || !file.exists() || file.length() <= 0L) {
                 error("PDF 文件为空或下载失败")
             }
-            openedPfd = withContext(Dispatchers.IO) {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            }
-            val renderer = withContext(PdfDispatcher) { PdfRenderer(openedPfd) }
-            if (renderer.pageCount <= 0) {
-                CoroutineScope(PdfDispatcher).launch {
-                    runCatching { renderer.close() }
-                    runCatching { openedPfd.close() }
+            var openedRenderer: PdfRenderer? = null
+            try {
+                openedPfd = withContext(Dispatchers.IO) {
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 }
-                error("PDF 文件无有效页面或已损坏")
-            }
-            if (holder.closed) {
-                CoroutineScope(PdfDispatcher).launch {
-                    runCatching { renderer.close() }
-                    runCatching { openedPfd.close() }
+                val renderer = withContext(PdfDispatcher) { PdfRenderer(openedPfd) }
+                openedRenderer = renderer
+                if (renderer.pageCount <= 0) {
+                    openedRenderer = null
+                    CoroutineScope(PdfDispatcher).launch {
+                        runCatching { renderer.close() }
+                        runCatching { openedPfd.close() }
+                    }
+                    error("PDF 文件无有效页面或已损坏")
                 }
-            } else {
-                holder.pfd = openedPfd
-                holder.renderer = renderer
-                editFile = file
-                pageCount = renderer.pageCount
+                if (holder.closed) {
+                    openedRenderer = null
+                    CoroutineScope(PdfDispatcher).launch {
+                        runCatching { renderer.close() }
+                        runCatching { openedPfd.close() }
+                    }
+                } else {
+                    openedRenderer = null
+                    holder.pfd = openedPfd
+                    holder.renderer = renderer
+                    editFile = file
+                    pageCount = renderer.pageCount
+                }
+            } catch (ce: CancellationException) {
+                val r = openedRenderer
+                val p = openedPfd
+                if (r != null) {
+                    CoroutineScope(PdfDispatcher).launch {
+                        runCatching { r.close() }
+                        runCatching { p?.close() }
+                    }
+                } else {
+                    runCatching { p?.close() }
+                }
+                throw ce
             }
         } catch (ce: CancellationException) {
             runCatching { openedPfd?.close() }

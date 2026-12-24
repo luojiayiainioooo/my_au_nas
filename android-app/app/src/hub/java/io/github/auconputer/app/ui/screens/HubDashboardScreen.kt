@@ -237,7 +237,7 @@ fun HubDashboardScreen(
                     accentStart = LiquidPalette.FireflyTeal,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        PowerActionService.start(context, "wake")
+                        PowerActionService.start(context, "wake-wait")
                         Toast.makeText(context, "已发送唤醒指令", Toast.LENGTH_SHORT).show()
                     }
                 )
@@ -247,7 +247,7 @@ fun HubDashboardScreen(
                     accentStart = LiquidPalette.SecondarySurface,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        PowerActionService.start(context, "sleep")
+                        PowerActionService.start(context, "sleep-wait")
                         Toast.makeText(context, "已通知电脑休眠", Toast.LENGTH_SHORT).show()
                     }
                 )

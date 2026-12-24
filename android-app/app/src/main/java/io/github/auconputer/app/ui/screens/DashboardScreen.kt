@@ -905,15 +905,21 @@ fun DashboardScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val canOpenOpenList = svcs?.openlist5244 == true && endpoint.host.isNotBlank()
+                // 禁止在无 Token/HMAC 头的内置 WebView 中打开公网网关或强鉴权 /nas 反代，防连续触发 404/401 自封 IP
+                val isDirectRoute = endpoint.routeType == RouteType.DIRECT_IPV6 || SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config)
+                val canOpenOpenListWeb = svcs?.openlist5244 == true && endpoint.host.isNotBlank() && !isDirectRoute && config.hubToken.isBlank()
                 ServiceStatusItem(
                     label = "OpenList :5244",
                     ok = svcs?.openlist5244 == true,
                     modifier = Modifier.weight(1f),
-                    onClick = if (canOpenOpenList) {
+                    onClick = if (svcs?.openlist5244 == true && endpoint.host.isNotBlank()) {
                         {
-                            val nasUrl = SmartEndpointResolver.buildNasBaseUrl(endpoint.host, config.nasPort, config)
-                            inAppWebTarget = InAppWebTarget("OpenList 网盘", nasUrl)
+                            if (canOpenOpenListWeb) {
+                                val nasUrl = SmartEndpointResolver.buildNasBaseUrl(endpoint.host, config.nasPort, config)
+                                inAppWebTarget = InAppWebTarget("OpenList 网盘", nasUrl)
+                            } else {
+                                Toast.makeText(context, "安全网关模式请直接使用底部「网盘」页访问", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     } else null
                 )
@@ -940,16 +946,19 @@ fun DashboardScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 suite.items.forEachIndexed { idx, item ->
-                    val canOpen = item.webPort > 0 && endpoint.host.isNotBlank()
+                    val isDirectRoute = endpoint.routeType == RouteType.DIRECT_IPV6 || SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config)
+                    val canOpen = item.webPort > 0 && endpoint.host.isNotBlank() && !isDirectRoute
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(AppleInputRadius))
-                            .clickable(enabled = canOpen) {
-                                val isDirectHttps = SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config) && config.directUseHttps
-                                val scheme = if (isDirectHttps) "https" else "http"
+                            .clickable(enabled = item.webPort > 0 && endpoint.host.isNotBlank()) {
+                                if (!canOpen) {
+                                    Toast.makeText(context, "微服管理页仅限家庭局域网或 Tailscale 内网访问", Toast.LENGTH_SHORT).show()
+                                    return@clickable
+                                }
                                 val formattedHost = SmartEndpointResolver.formatHostForUrl(endpoint.host)
-                                val url = "$scheme://$formattedHost:${item.webPort}"
+                                val url = "http://$formattedHost:${item.webPort}"
                                 inAppWebTarget = InAppWebTarget(item.name, url)
                             }
                             .padding(vertical = 10.dp),
