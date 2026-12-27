@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -28,38 +27,33 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import io.github.auconputer.app.ui.glass.appleSpring
-import io.github.auconputer.app.ui.glass.appleTween
-import io.github.auconputer.app.ui.glass.liquidGlassSurface
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,7 +78,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -93,55 +86,59 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.auconputer.app.data.AiAssistantEvent
 import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.HubClockConfig
 import io.github.auconputer.app.data.HubClockStore
 import io.github.auconputer.app.data.ServerConfig
+import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.ui.components.IosAiDynamicIslandPill
 import io.github.auconputer.app.ui.components.IosAiFullscreenAlertModal
 import io.github.auconputer.app.ui.components.IosAiNotificationSheet
 import io.github.auconputer.app.ui.components.iosPressScale
+import io.github.auconputer.app.ui.glass.appleSpring
+import io.github.auconputer.app.ui.glass.appleTween
+import io.github.auconputer.app.ui.glass.iosBouncySpring
+import java.util.Calendar
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Calendar
-import java.util.TimeZone
-import kotlin.math.abs
-import kotlin.math.ln
 
-// ---- Apple StandBy tokens ----
-private val AppleBlue = Color(0xFF0A84FF)
-private val AppleGreen = Color(0xFF30D158)
+// 时钟与各计时页共用的状态色。
+internal val AppleGreen = Color(0xFF30D158)
 private val AppleOrange = Color(0xFFFF9F0A)
-private val AppleRed = Color(0xFFFF453A)
+internal val AppleRed = Color(0xFFFF453A)
 private val StandByIvory = Color(0xFFF5F5F7)
 private val StandByCardTop = Color(0xFF1C1C1E)
-private val StandBySeam = Color(0xCC06070A)
-private val StandBySeamHighlight = Color(0x14FFFFFF)
 
+/**
+ * 时钟宿主独占沉浸窗口、传感器、计时器和位移时钟。Pager 只负责展示，预加载或销毁
+ * 相邻页面不能重建倒计时、重置番茄钟，也不能重复启动温控监听和状态轮询。
+ */
 @Composable
 fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // ---------- Store / Client ----------
+    // 配置存储与网络客户端随宿主复用，避免按秒重建。
     val clockStore = remember(context) { HubClockStore(context) }
     val clockCfg by clockStore.configFlow.collectAsState(initial = HubClockConfig())
     val latestClockCfg by rememberUpdatedState(clockCfg)
     val hubClient = remember { HomeHubClient() }
 
-    // ---------- Pickers (Background / 3D Pet Model) ----------
+    // 背景图和模型统一交给系统选择器，导入成功后才更新配置。
     val bgPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -171,7 +168,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Clock tick (aligned every second) ----------
+    // 按整秒边界校时，避免连续 delay(1000) 累积调度误差。
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -190,7 +187,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         buildClockSnapshot(nowMs, activeZone, use24h)
     }
 
-    // ---------- OLED anti burn-in drift (±10dp / 60s) ----------
+    // 防烧屏：每分钟随机偏移 ±10 像素；graphicsLayer 的位移量是像素而非 dp。
     var oledOffsetX by remember { mutableFloatStateOf(0f) }
     var oledOffsetY by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(clockCfg.oledPixelShiftEnabled) {
@@ -207,7 +204,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Battery (zero polling: BroadcastReceiver) ----------
+    // 本机电量、充电和温度只订阅系统广播，不依赖网络或后台轮询。
     var batteryLevel by remember { mutableIntStateOf(0) }
     var batteryCharging by remember { mutableStateOf(false) }
     var batteryTempC by remember { mutableFloatStateOf(0f) }
@@ -229,7 +226,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    // ---------- Thermal throttling (≥ 38.5℃) ----------
+    // 温控使用滞回区间：38.5℃ 触发，36℃ 恢复，避免阈值附近反复切换帧率。
     var thermalThrottled by remember { mutableStateOf(false) }
     LaunchedEffect(batteryTempC, clockCfg.thermalGuardEnabled) {
         if (!clockCfg.thermalGuardEnabled) {
@@ -241,7 +238,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Ambient light auto brightness ----------
+    // 环境光改变时按对数调节亮度；退出时归还窗口亮度控制权。
     DisposableEffect(context, clockCfg.autoAmbientBrightness) {
         val act = context.findActivity()
         if (!clockCfg.autoAmbientBrightness) {
@@ -275,7 +272,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Immersive + keep screen on ----------
+    // 沉浸与常亮只属于时钟窗口，离开时必须恢复系统栏。
     DisposableEffect(context) {
         val act = context.findActivity()
         act?.apply {
@@ -301,13 +298,14 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 window.attributes = window.attributes.apply { screenBrightness = -1f }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    window.setDecorFitsSystemWindows(true)
                     window.insetsController?.show(WindowInsets.Type.systemBars())
                 }
             }
         }
     }
 
-    // ---------- Water reminder (30min) ----------
+    // 饮水提醒与页面索引解耦，左右滑动不得重置半小时周期。
     var remindTriggerTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(clockCfg.waterRemindEnabled) {
         if (!clockCfg.waterRemindEnabled) return@LaunchedEffect
@@ -317,14 +315,14 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- AI SSE stream ----------
+    // AI 事件流：快照用于重建，新事件按 ID 去重；断开后有限退避，配置变化取消旧订阅。
     var aiEvents by remember { mutableStateOf<List<AiAssistantEvent>>(emptyList()) }
     var aiAlertTriggerTick by remember { mutableIntStateOf(0) }
     var fullscreenAlertEvent by remember { mutableStateOf<AiAssistantEvent?>(null) }
     var showAiSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(clockCfg.aiOverlayEnabled, config.hubPort, config.hubToken) {
-        if (!clockCfg.aiOverlayEnabled) {
+        if (!clockCfg.aiOverlayEnabled || config.hubToken.isBlank()) {
             aiEvents = emptyList()
             fullscreenAlertEvent = null
             showAiSheet = false
@@ -403,7 +401,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Background image (RGB_565) ----------
+    // 背景按 RGB_565 解码，避免常亮页面长期占用额外位图内存。
     var bgImage by remember { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(clockCfg.bgImagePath) {
         val p = clockCfg.bgImagePath
@@ -421,7 +419,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Pinch zoom / double-tap reset ----------
+    // 捏合即时预览，双击还原；持久化与手势处理分开。
     var clockScale by remember { mutableFloatStateOf(clockCfg.clockScale) }
     LaunchedEffect(clockCfg.clockScale) {
         if (abs(clockScale - clockCfg.clockScale) > 0.01f) {
@@ -435,12 +433,12 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Appearance dialogs ----------
+    // 外观和世界时钟弹窗由宿主统一管理。
     var showAppearance by remember { mutableStateOf(false) }
     var showWorldClock by remember { mutableStateOf(false) }
     var pet3dCrashed by remember { mutableStateOf(false) }
 
-    // ---------- Pet bubble ----------
+    // 宠物提示自动消失，不阻塞页面切换。
     var petBubble by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(petBubble) {
         if (petBubble != null) {
@@ -449,12 +447,61 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Derived colors ----------
+    // 保留原三个页面的索引和滑动方向：时钟左滑仍是番茄钟，右滑仍是倒计时。
+    val pagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var hubStatus by remember(config.hubPort, config.hubToken) { mutableStateOf<TerminalStatus?>(null) }
+    val onDesk = pagerState.settledPage == 3
+    // 本地广播仍负责电池与温控。仅补充服务端才知道的停充异常；桌搭页复用同一份快照。
+    // 预加载页不触发请求，退到后台即取消，取数失败清空快照，不把旧在线状态当成实时值。
+    LaunchedEffect(lifecycle, config.hubPort, config.hubToken, onDesk) {
+        if (config.hubToken.isBlank()) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                hubStatus = hubClient.fetchStatus("127.0.0.1", config.hubPort, config.hubToken).getOrNull()
+                delay(if (onDesk) 10_000L else 60_000L)
+            }
+        }
+    }
+    val chargeWarning = !hubStatus?.battery?.chargeAnomaly.isNullOrBlank()
+    var pomodoroState by remember { mutableStateOf(PomodoroState()) }
+    var countdownState by remember { mutableStateOf(CountdownState()) }
+
+    fun notifyTimerFinished(message: String) {
+        petBubble = message
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val isNight = hour >= 23 || hour < 7
+        if (latestClockCfg.aiChimeEnabled && !(isNight && latestClockCfg.aiNightMuteEnabled)) {
+            playChime()
+        }
+    }
+
+    LaunchedEffect(pomodoroState.running) {
+        if (!pomodoroState.running) return@LaunchedEffect
+        while (isActive && pomodoroState.running) {
+            delay(1000L)
+            val (nextState, alertMsg) = pomodoroState.tickOneSecond()
+            pomodoroState = nextState
+            if (alertMsg != null) notifyTimerFinished(alertMsg)
+        }
+    }
+
+    LaunchedEffect(countdownState.running) {
+        if (!countdownState.running) return@LaunchedEffect
+        while (isActive && countdownState.running) {
+            delay(1000L)
+            val (nextState, alertMsg) = countdownState.tickOneSecond()
+            countdownState = nextState
+            if (alertMsg != null) notifyTimerFinished(alertMsg)
+        }
+    }
+
+    // 颜色解析与编辑器共用规则，非法配置回退到默认色。
     val cardColor = remember(clockCfg.cardTintColorHex) {
-        parseHexColor(clockCfg.cardTintColorHex, StandByCardTop)
+        parseHexColorSafe(clockCfg.cardTintColorHex) ?: StandByCardTop
     }
     val digitColor = remember(clockCfg.clockTextColorHex) {
-        parseHexColor(clockCfg.clockTextColorHex, StandByIvory)
+        parseHexColorSafe(clockCfg.clockTextColorHex) ?: StandByIvory
     }
     val fontWeight = remember(clockCfg.clockFontWeight) {
         FontWeight(clockCfg.clockFontWeight.coerceIn(100, 900))
@@ -498,7 +545,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
     }
 
-    // ---------- Root ----------
+    // 以当前窗口实际可用宽高计算双卡大小。
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF000000))) {
         val screenW = maxWidth
         val screenH = maxHeight
@@ -515,7 +562,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         val petBoxSize = (if (isWide) 156f else 124f)
             .let { (it * clockCfg.petScale.coerceIn(0.6f, 1.4f)).dp }
 
-        // Background image + scrim
+        // 背景与遮罩分层，保证翻页文字对比度。
         if (bgImage != null) {
             Image(
                 bitmap = bgImage!!,
@@ -530,25 +577,32 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
             )
         }
 
-        // ---------- Centered Dual Flip Cards + World Time Strip ----------
+        // 导航与四页内容整体位移，避免固定元素长期停留在同一像素。
+        // 顶部栏与四页导航固定在顶部（Arrangement.Top），下方 HorizontalPager 以 weight(1f) 恒定占位，
+        // 彻底杜绝左右切页或邻页预加载高度差异引起的整屏上下跳动（0 Layout Shift）。
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 12.dp, bottom = if (petEnabled) 44.dp else 12.dp)
+                .padding(top = 12.dp, bottom = if (petEnabled) 84.dp else 12.dp)
                 .graphicsLayer {
                     translationX = oledOffsetX
                     translationY = oledOffsetY
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Top
         ) {
-            // 统一 36dp iOS 26 Liquid Glass 控制栏（左：设置/世界/中枢，右：AI 灵动岛 + 电量）紧贴时钟双翻页大框正上方
+            // 控件与四页导航分行，狭窄窗口只滚动工具区，始终为电池和告警留出空间。
+            val pageTitles = remember { listOf("倒计时", "时钟", "番茄钟", "桌搭控制台") }
             Row(
-                modifier = Modifier.width(cardW * 2 + cardGap),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().padding(horizontal = outerPadH),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     LiquidGlassPill(height = 36.dp, onClick = { showAppearance = true }) {
                         Icon(
                             Icons.Filled.Settings, null,
@@ -591,11 +645,49 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                             fontWeight = FontWeight.Medium
                         )
                     }
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                    if (pagerState.currentPage != 2 && pomodoroState.running) {
+                        LiquidGlassPill(
+                            height = 36.dp,
+                            onClick = {
+                                scope.launch { pagerState.animateScrollToPage(2, animationSpec = iosBouncySpring()) }
+                            }
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .background(AppleOrange, RoundedCornerShape(3.dp))
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = formatCompactRemaining(pomodoroState.remainingSec),
+                                color = StandByIvory,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    } else if (pagerState.currentPage != 0 && countdownState.running) {
+                        LiquidGlassPill(
+                            height = 36.dp,
+                            onClick = {
+                                scope.launch { pagerState.animateScrollToPage(0, animationSpec = iosBouncySpring()) }
+                            }
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .background(AppleGreen, RoundedCornerShape(3.dp))
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = formatCompactRemaining(countdownState.remainingSec),
+                                color = StandByIvory,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
                     if (clockCfg.aiOverlayEnabled && activeAi != null && fullscreenAlertEvent == null) {
                         IosAiDynamicIslandPill(
                             active = activeAi,
@@ -604,126 +696,226 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                             onSwipeDelete = { ev -> deleteAiEventItem(ev) }
                         )
                     }
-                    LiquidGlassPill(height = 36.dp) {
-                        if (thermalThrottled) {
-                            Icon(
-                                Icons.Filled.Warning, null,
-                                tint = AppleOrange,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        BatteryGlyph(level = batteryLevel, charging = batteryCharging)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "$batteryLevel%",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            style = TextStyle(fontFeatureSettings = "tnum")
+                }
+                LiquidGlassPill(height = 36.dp) {
+                    if (thermalThrottled || chargeWarning) {
+                        Icon(
+                            Icons.Filled.Warning, if (chargeWarning) "停充异常，请检查充电线" else "温控降帧",
+                            tint = if (chargeWarning) AppleRed else AppleOrange,
+                            modifier = Modifier.size(14.dp)
                         )
+                        Spacer(Modifier.width(4.dp))
                     }
+                    BatteryGlyph(level = batteryLevel, charging = batteryCharging, anomaly = chargeWarning)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (chargeWarning) "停充 $batteryLevel%" else "$batteryLevel%",
+                        color = if (chargeWarning) AppleOrange else Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                pageTitles.forEachIndexed { idx, title ->
+                    val selected = pagerState.currentPage == idx
+                    if (idx > 0) {
+                        Text(
+                            text = "·",
+                            color = StandByIvory.copy(alpha = 0.30f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        text = title,
+                        color = StandByIvory.copy(alpha = if (selected) 0.96f else 0.50f),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .iosPressScale(0.96f) {
+                                scope.launch {
+                                    pagerState.animateScrollToPage(idx, animationSpec = iosBouncySpring())
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
 
-            // Dual Apple StandBy × Liquid Glass Flip Cards
+            // 四页都在外层 OLED 位移容器内，桌搭按钮不得单独固定到屏幕坐标。
             val leftTopCenter = if (clockCfg.primaryZoneId.isBlank()) {
                 timeSnapshot.dateLabel
             } else {
                 "${timeSnapshot.dateLabel} · ${cityDisplayName(clockCfg.primaryZoneId)}"
             }
-            Row(
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapAnimationSpec = iosBouncySpring()
+                ),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, _, zoom, _ ->
-                            clockScale = (clockScale * zoom).coerceIn(0.65f, 1.38f)
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = {
-                            clockScale = 1.0f
-                            scope.launch { clockStore.save(latestClockCfg.copy(clockScale = 1.0f)) }
-                        })
-                    },
-                horizontalArrangement = Arrangement.spacedBy(cardGap, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StandByFlipCard(
-                    value = timeSnapshot.hh,
-                    cardWidth = cardW,
-                    cardHeight = cardH,
-                    cardColor = cardColor,
-                    digitColor = digitColor,
-                    fontWeight = fontWeight,
-                    topLeftLabel = if (!use24h) timeSnapshot.amPm else null,
-                    topCenterLabel = leftTopCenter
-                )
-                StandByFlipCard(
-                    value = timeSnapshot.mm,
-                    cardWidth = cardW,
-                    cardHeight = cardH,
-                    cardColor = cardColor,
-                    digitColor = digitColor,
-                    fontWeight = fontWeight,
-                    bottomRightLabel = timeSnapshot.ss
-                )
-            }
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) { page ->
+                when (page) {
+                    0 -> HubCountdownPage(
+                        state = countdownState,
+                        cardW = cardW,
+                        cardH = cardH,
+                        cardGap = cardGap,
+                        cardColor = cardColor,
+                        digitColor = digitColor,
+                        fontWeight = fontWeight,
+                        isWide = isWide,
+                        petEnabled = petEnabled,
+                        onToggleRun = { countdownState = countdownState.toggleRun() },
+                        onReset = { countdownState = countdownState.reset() },
+                        onAdjustMinutes = { delta -> countdownState = countdownState.adjustMinutes(delta) },
+                        onSelectPreset = { minutes -> countdownState = countdownState.selectPreset(minutes) }
+                    )
 
-            // World time strip (single-line borderless lightweight text below the cards)
-            val zones = clockCfg.worldZoneIds
-            if (zones.isNotEmpty()) {
-                Spacer(Modifier.height(if (isWide) 16.dp else 12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = if (petEnabled && isWide) 188.dp else 20.dp,
-                            end = 20.dp
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                    1 -> Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        zones.forEachIndexed { idx, zoneId ->
-                            val selected = zoneId == clockCfg.primaryZoneId
-                            val zoneTime = remember(nowMs, zoneId, use24h) {
-                                formatTime(nowMs, TimeZone.getTimeZone(zoneId), use24h)
-                            }
-                            if (idx > 0) {
-                                Text(
-                                    text = "  ·  ",
-                                    color = StandByIvory.copy(alpha = 0.35f),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Normal
-                                )
-                            }
-                            val shortName = if (zoneId == "Asia/Shanghai") "北京" else cityDisplayName(zoneId)
-                            Text(
-                                text = "$shortName $zoneTime",
-                                color = StandByIvory.copy(alpha = if (selected) 0.96f else 0.62f),
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .iosPressScale(0.97f) {
-                                        val nextPrimary = if (selected) "" else zoneId
-                                        scope.launch { clockStore.save(latestClockCfg.copy(primaryZoneId = nextPrimary)) }
+                        // 仅在双指捏合时消费缩放事件，单指横向滑动无阻交由 HorizontalPager 切页
+                        Row(
+                            modifier = Modifier
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount >= 2) {
+                                                val zoom = event.calculateZoom()
+                                                if (abs(zoom - 1f) > 0.005f) {
+                                                    clockScale = (clockScale * zoom).coerceIn(0.65f, 1.38f)
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        } while (event.changes.any { it.pressed })
                                     }
-                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onDoubleTap = {
+                                        clockScale = 1.0f
+                                        scope.launch { clockStore.save(latestClockCfg.copy(clockScale = 1.0f)) }
+                                    })
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(cardGap, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StandByFlipCard(
+                                value = timeSnapshot.hh,
+                                cardWidth = cardW,
+                                cardHeight = cardH,
+                                cardColor = cardColor,
+                                digitColor = digitColor,
+                                fontWeight = fontWeight,
+                                topLeftLabel = if (!use24h) timeSnapshot.amPm else null,
+                                topCenterLabel = leftTopCenter
+                            )
+                            StandByFlipCard(
+                                value = timeSnapshot.mm,
+                                cardWidth = cardW,
+                                cardHeight = cardH,
+                                cardColor = cardColor,
+                                digitColor = digitColor,
+                                fontWeight = fontWeight,
+                                bottomRightLabel = timeSnapshot.ss
                             )
                         }
+
+                        // 世界时间单行展示，不挤压双卡空间。
+                        val zones = clockCfg.worldZoneIds
+                        if (zones.isNotEmpty()) {
+                            Spacer(Modifier.height(if (isWide) 16.dp else 12.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = if (petEnabled && isWide) 188.dp else 20.dp,
+                                        end = 20.dp
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    zones.forEachIndexed { idx, zoneId ->
+                                        val selected = zoneId == clockCfg.primaryZoneId
+                                        val zoneTime = remember(nowMs, zoneId, use24h) {
+                                            formatTime(nowMs, TimeZone.getTimeZone(zoneId), use24h)
+                                        }
+                                        if (idx > 0) {
+                                            Text(
+                                                text = "  ·  ",
+                                                color = StandByIvory.copy(alpha = 0.35f),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Normal
+                                            )
+                                        }
+                                        val shortName = if (zoneId == "Asia/Shanghai") "北京" else cityDisplayName(zoneId)
+                                        Text(
+                                            text = "$shortName $zoneTime",
+                                            color = StandByIvory.copy(alpha = if (selected) 0.96f else 0.62f),
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .iosPressScale(0.97f) {
+                                                    val nextPrimary = if (selected) "" else zoneId
+                                                    scope.launch { clockStore.save(latestClockCfg.copy(primaryZoneId = nextPrimary)) }
+                                                }
+                                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+
+                    2 -> HubPomodoroPage(
+                        state = pomodoroState,
+                        cardW = cardW,
+                        cardH = cardH,
+                        cardGap = cardGap,
+                        cardColor = cardColor,
+                        digitColor = digitColor,
+                        fontWeight = fontWeight,
+                        isWide = isWide,
+                        petEnabled = petEnabled,
+                        onToggleRun = { pomodoroState = pomodoroState.toggleRun() },
+                        onReset = { pomodoroState = pomodoroState.reset() },
+                        onSkipPhase = { pomodoroState = pomodoroState.nextPhase(autoRun = false) },
+                        onSelectPreset = { preset -> pomodoroState = pomodoroState.selectPreset(preset) }
+                    )
+                    3 -> HubDeskMacroPage(
+                        config = config,
+                        status = hubStatus,
+                        active = onDesk,
+                        petInset = 0.dp
+                    )
                 }
             }
         }
 
-        // ---------- Floating Pet Stage + Right-Side Speech Bubble ----------
-        if (petEnabled) {
+        // 宠物浮层独立于翻页动画，复用同一温控与防烧屏状态；桌搭控制台页自动避让隐藏，避免遮挡操作按钮与底部状态栏。
+        if (petEnabled && !onDesk) {
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
@@ -773,7 +965,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 }
             }
 
-            // Speech bubble positioned cleanly to the RIGHT of the pet
+            // 气泡位于宠物右侧，避免遮挡模型。
             AnimatedVisibility(
                 visible = petBubble != null,
                 enter = fadeIn(appleTween(220)) + scaleIn(
@@ -817,7 +1009,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
         }
 
         if (clockCfg.aiOverlayEnabled) {
-            // ---------- Fullscreen AI alert (always mounted, internal AnimatedVisibility) ----------
+            // 全屏消息层保持挂载，进出动画由组件内部管理。
             IosAiFullscreenAlertModal(
                 event = fullscreenAlertEvent,
                 onDismissToPill = { fullscreenAlertEvent = null },
@@ -825,7 +1017,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
                 onDecide = { ev, act -> decideAiEventItem(ev, act) }
             )
 
-            // ---------- Notification sheet (always mounted, internal AnimatedVisibility) ----------
+            // 通知列表保持挂载，关闭时保留退场动画。
             IosAiNotificationSheet(
                 visible = showAiSheet,
                 events = aiEvents,
@@ -837,7 +1029,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
             )
         }
 
-        // ---------- Appearance dialog (origin-aware AnimatedVisibility) ----------
+        // 外观弹窗从设置入口缩放展开。
         AnimatedVisibility(
             visible = showAppearance,
             enter = fadeIn(appleTween(240)) + scaleIn(
@@ -876,7 +1068,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
             )
         }
 
-        // ---------- World clock dialog (origin-aware AnimatedVisibility) ----------
+        // 世界时钟弹窗从世界时间入口缩放展开。
         AnimatedVisibility(
             visible = showWorldClock,
             enter = fadeIn(appleTween(240)) + scaleIn(
@@ -899,336 +1091,7 @@ fun HubFlipClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
     }
 }
 
-// ---------- LiquidGlassPill (iOS 26 36dp 液态玻璃控制胶囊) ----------
-@Composable
-private fun LiquidGlassPill(
-    height: Dp = 36.dp,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-    content: @Composable RowScope.() -> Unit
-) {
-    val shape = RoundedCornerShape(height / 2)
-    Row(
-        modifier = modifier
-            .height(height)
-            .liquidGlassSurface(
-                shape = shape,
-                isLight = false,
-                baseAlpha = 0.62f,
-                borderWidth = 0.75.dp
-            )
-            .then(if (onClick != null) Modifier.iosPressScale(0.97f, onClick) else Modifier)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content
-    )
-}
-
-// ---------- StandByFlipCard (Apple StandBy 3D flip card) ----------
-@Composable
-private fun StandByFlipCard(
-    value: String,
-    cardWidth: Dp,
-    cardHeight: Dp,
-    cardColor: Color,
-    digitColor: Color,
-    fontWeight: FontWeight,
-    topLeftLabel: String? = null,
-    topCenterLabel: String? = null,
-    bottomRightLabel: String? = null,
-    modifier: Modifier = Modifier
-) {
-    val density = LocalDensity.current.density
-    var currentVal by remember { mutableStateOf(value) }
-    var previousVal by remember { mutableStateOf(value) }
-    val flipAnim = remember { Animatable(1f) }
-
-    LaunchedEffect(value) {
-        if (value != currentVal) {
-            previousVal = currentVal
-            currentVal = value
-            flipAnim.snapTo(0f)
-            flipAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = appleTween(durationMs = 260)
-            )
-        }
-    }
-
-    val corner = (minOf(cardWidth.value, cardHeight.value) * 0.12f).coerceIn(18f, 30f).dp
-    val shape = RoundedCornerShape(corner)
-    val halfHeight = cardHeight / 2f
-    val digitSp = minOf(cardWidth.value * 0.72f, cardHeight.value * 0.70f).sp
-    val labelSp = if (cardWidth >= 220.dp) 13.sp else 12.sp
-    val secondsSp = if (cardWidth >= 220.dp) 22.sp else 16.sp
-
-    val topBg = remember(cardColor) { cardColor }
-    val bottomBg = remember(cardColor) {
-        Color(
-            red = (cardColor.red * 0.86f).coerceIn(0f, 1f),
-            green = (cardColor.green * 0.86f).coerceIn(0f, 1f),
-            blue = (cardColor.blue * 0.86f).coerceIn(0f, 1f),
-            alpha = cardColor.alpha
-        )
-    }
-
-    val progress = flipAnim.value
-    val isFlipping = progress < 0.999f
-
-    Box(
-        modifier = modifier
-            .size(cardWidth, cardHeight)
-            .clip(shape)
-    ) {
-        // Static top half (reveals new value during flip)
-        FlipCardHalf(
-            text = currentVal,
-            isTop = true,
-            cardWidth = cardWidth,
-            cardHeight = cardHeight,
-            halfHeight = halfHeight,
-            backgroundColor = topBg,
-            digitColor = digitColor,
-            fontWeight = fontWeight,
-            digitSp = digitSp,
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
-
-        // Static bottom half (holds old value until bottom flap lands)
-        FlipCardHalf(
-            text = if (isFlipping) previousVal else currentVal,
-            isTop = false,
-            cardWidth = cardWidth,
-            cardHeight = cardHeight,
-            halfHeight = halfHeight,
-            backgroundColor = bottomBg,
-            digitColor = digitColor,
-            fontWeight = fontWeight,
-            digitSp = digitSp,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
-
-        // Animated 3D flipping flap
-        if (isFlipping) {
-            if (progress < 0.5f) {
-                val p = (progress * 2f).coerceIn(0f, 1f)
-                FlipCardHalf(
-                    text = previousVal,
-                    isTop = true,
-                    cardWidth = cardWidth,
-                    cardHeight = cardHeight,
-                    halfHeight = halfHeight,
-                    backgroundColor = topBg,
-                    digitColor = digitColor,
-                    fontWeight = fontWeight,
-                    digitSp = digitSp,
-                    shadowAlpha = p * 0.28f,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(0.5f, 1f)
-                            rotationX = -p * 90f
-                            cameraDistance = 12f * density
-                        }
-                )
-            } else {
-                val p = ((progress - 0.5f) * 2f).coerceIn(0f, 1f)
-                FlipCardHalf(
-                    text = currentVal,
-                    isTop = false,
-                    cardWidth = cardWidth,
-                    cardHeight = cardHeight,
-                    halfHeight = halfHeight,
-                    backgroundColor = bottomBg,
-                    digitColor = digitColor,
-                    fontWeight = fontWeight,
-                    digitSp = digitSp,
-                    shadowAlpha = (1f - p) * 0.28f,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(0.5f, 0f)
-                            rotationX = (1f - p) * 90f
-                            cameraDistance = 12f * density
-                        }
-                )
-            }
-        }
-
-        // iOS 26 极克制顶部镜面光泽 + 1px 斜向高光折射边（无彩色发光）
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.08f),
-                            Color.White.copy(alpha = 0.02f),
-                            Color.Transparent
-                        )
-                    )
-                )
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.34f),
-                            Color.White.copy(alpha = 0.08f),
-                            Color.White.copy(alpha = 0.18f)
-                        )
-                    ),
-                    shape = shape
-                )
-        )
-
-        // Center hinge split line
-        Box(
-            Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(StandBySeam)
-        )
-        Box(
-            Modifier
-                .align(Alignment.Center)
-                .offset(y = 0.75.dp)
-                .fillMaxWidth()
-                .height(0.5.dp)
-                .background(StandBySeamHighlight)
-        )
-
-        // Card corner & top-center metadata overlays
-        if (!topLeftLabel.isNullOrBlank()) {
-            Text(
-                text = topLeftLabel,
-                color = digitColor.copy(alpha = 0.72f),
-                fontSize = labelSp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 16.dp, top = 12.dp)
-            )
-        }
-        if (!topCenterLabel.isNullOrBlank()) {
-            Text(
-                text = topCenterLabel,
-                color = digitColor.copy(alpha = 0.66f),
-                fontSize = labelSp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.4.sp,
-                maxLines = 1,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            )
-        }
-        if (!bottomRightLabel.isNullOrBlank()) {
-            Text(
-                text = bottomRightLabel,
-                color = digitColor.copy(alpha = 0.78f),
-                fontSize = secondsSp,
-                fontWeight = FontWeight.SemiBold,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 12.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun FlipCardHalf(
-    text: String,
-    isTop: Boolean,
-    cardWidth: Dp,
-    cardHeight: Dp,
-    halfHeight: Dp,
-    backgroundColor: Color,
-    digitColor: Color,
-    fontWeight: FontWeight,
-    digitSp: androidx.compose.ui.unit.TextUnit,
-    shadowAlpha: Float = 0f,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .width(cardWidth)
-            .height(halfHeight)
-            .clipToBounds()
-            .background(backgroundColor),
-        contentAlignment = if (isTop) Alignment.TopCenter else Alignment.BottomCenter
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .wrapContentHeight(
-                    align = if (isTop) Alignment.Top else Alignment.Bottom,
-                    unbounded = true
-                )
-                .height(cardHeight),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = text,
-                color = digitColor,
-                fontWeight = fontWeight,
-                fontSize = digitSp,
-                lineHeight = digitSp,
-                maxLines = 1,
-                softWrap = false,
-                textAlign = TextAlign.Center,
-                style = TextStyle(
-                    fontFeatureSettings = "tnum",
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                )
-            )
-        }
-        if (shadowAlpha > 0.001f) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = shadowAlpha))
-            )
-        }
-    }
-}
-
-// ---------- Battery glyph inside glass pill ----------
-@Composable
-private fun BatteryGlyph(level: Int, charging: Boolean) {
-    val fillColor = when {
-        charging -> AppleGreen
-        level <= 20 -> AppleRed
-        else -> Color.White
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .width(22.dp)
-                .height(11.dp)
-                .border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(3.dp))
-        ) {
-            Box(
-                Modifier
-                    .padding(1.dp)
-                    .fillMaxHeight()
-                    .fillMaxWidth((level.coerceIn(0, 100) / 100f).coerceAtLeast(0.02f))
-                    .background(fillColor, RoundedCornerShape(2.dp))
-            )
-        }
-        Box(
-            Modifier
-                .offset(x = 1.dp)
-                .size(2.dp, 5.dp)
-                .background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))
-        )
-    }
-}
-
-// ---------- Utility ----------
+// 提示音、时间快照与宿主窗口辅助方法。
 private fun playChime() {
     runCatching {
         val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60)
@@ -1236,11 +1099,6 @@ private fun playChime() {
         Handler(Looper.getMainLooper())
             .postDelayed({ runCatching { tg.release() } }, 600L)
     }
-}
-
-private fun parseHexColor(hex: String?, fallback: Color): Color {
-    if (hex.isNullOrBlank()) return fallback
-    return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
 }
 
 private data class ClockSnapshot(

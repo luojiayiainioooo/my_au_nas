@@ -1051,17 +1051,28 @@ fun IosGroupedSection(
 ) {
     val cardShape = RoundedCornerShape(AppleCardRadius)
 
+    val isLight = LiquidPalette.IsLightTheme
     Column(modifier = modifier.fillMaxWidth()) {
         if (!title.isNullOrBlank()) {
-            Text(
-                text = title,
-                color = LiquidPalette.TextMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
-            )
+            // 为分组标题提供轻量毛玻璃胶囊底衬，确保在任意亮/暗自定义壁纸背景上都具备高对比度。
+            Box(
+                modifier = Modifier
+                    .padding(start = 10.dp, bottom = 6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (isLight) Color.White.copy(alpha = 0.62f)
+                        else Color.Black.copy(alpha = 0.42f)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = LiquidPalette.TextPrimary.copy(alpha = 0.86f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
-        val isLight = LiquidPalette.IsLightTheme
         val sheenBrush = Brush.verticalGradient(
             listOf(
                 LiquidPalette.GlassSheenTop,
@@ -1088,7 +1099,7 @@ fun IosGroupedSection(
         if (!footer.isNullOrBlank()) {
             Text(
                 text = footer,
-                color = LiquidPalette.TextMuted,
+                color = LiquidPalette.TextSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(start = 16.dp, top = 6.dp)
             )

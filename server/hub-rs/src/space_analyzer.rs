@@ -1,3 +1,4 @@
+//! 计算大文件、空目录与重复项。先排除隐私目录，再按大小分组；哈希预算耗尽时不推断未读取的文件相同。
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -52,7 +53,7 @@ pub fn analyze_nas_space() -> Result<SpaceAnalysisReport, String> {
         report: SpaceAnalysisReport,
     }
     static CACHE: Mutex<Option<CachedReport>> = Mutex::new(None);
-    let root = Path::new(crate::nas_ops::NAS_ROOT);
+    let root = crate::paths::nas_root();
     // 同时打开时只扫描一次。隐私配置替换后，即使根目录时间未变也要重扫。
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let (Ok(path), Ok(modified)) = (root.canonicalize(), fs::metadata(root).and_then(|m| m.modified())) else {
@@ -187,16 +188,7 @@ pub fn analyze_space_in(root: &Path, check_private: bool) -> Result<SpaceAnalysi
 
         let rel = to_rel_slash(root, entry.path());
         if rel == "/" {
-            // Skip the root itself for empty-dir reporting; still walk children.
-            // Fall through only for root-node bookkeeping which we intentionally omit.
-            // Do not add anything for the root node.
-            // Note: root cannot pass is_excluded_rel in a meaningful way; we simply continue.
-            // However we still need to descend into root's children. filter_entry already
-            // permits depth 0. Continuing here is safe because WalkDir yields children
-            // separately as depth-1 entries.
-            // No file entry at depth 0 is a real file for this analysis.
-            // Continue without adding anything.
-            // (Root emptiness is excluded from `empty_dirs` by requirement.)
+            // 根目录不计入空目录。此处仅跳过当前节点，WalkDir 仍会继续遍历子目录。
             continue;
         }
 
@@ -251,13 +243,12 @@ pub fn analyze_space_in(root: &Path, check_private: bool) -> Result<SpaceAnalysi
         }
     }
 
-    // Largest files: sort by size desc, then rel_path asc, cap at 30.
+    // 按大小降序、同大小按路径升序，只返回前 30 项。
     all_files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.rel_path.cmp(&b.rel_path)));
     all_files.truncate(MAX_LARGEST_FILES);
     let largest_files = all_files;
 
-    // Duplicate detection: size-grouped, hash only groups of >= 2 files, with a
-    // cumulative SHA-256 read budget of 512 MiB.
+    // 只有同大小组中至少有两个文件才查重，累计读取预算为 512 MiB。
     let mut sizes: Vec<u64> = size_candidates.keys().copied().collect();
     sizes.sort();
 
@@ -274,7 +265,7 @@ pub fn analyze_space_in(root: &Path, check_private: bool) -> Result<SpaceAnalysi
 
         let needed = size.saturating_mul(group.len() as u64);
         if hashed_bytes.saturating_add(needed) > HASH_BUDGET {
-            // Cannot safely hash this entire group within budget; stop.
+            // 剩余预算不足以读取整组，不对部分样本做重复推断。
             break;
         }
 
@@ -376,7 +367,7 @@ mod tests {
         write_file(&dir.join("b.bin"), &vec![0u8; 300]);
         write_file(&dir.join("c.bin"), &vec![0u8; 200]);
         write_file(&dir.join("sub").join("d.bin"), &vec![0u8; 50]);
-        // Same-size tie-breaker: rel_path asc.
+        // 同大小文件按路径升序。
         write_file(&dir.join("z_tie.bin"), &vec![0u8; 50]);
         write_file(&dir.join("a_tie.bin"), &vec![0u8; 50]);
 
@@ -392,7 +383,7 @@ mod tests {
         assert_eq!(paths[0], "/b.bin");
         assert_eq!(paths[1], "/c.bin");
         assert_eq!(paths[2], "/a.bin");
-        // Next three are 50-byte files, ordered by rel_path asc.
+        // 下面三个文件都是 50 字节，验证路径排序。
         assert_eq!(paths[3], "/a_tie.bin");
         assert_eq!(paths[4], "/sub/d.bin");
         assert_eq!(paths[5], "/z_tie.bin");
@@ -403,13 +394,13 @@ mod tests {
     #[test]
     fn test_same_size_different_content_not_reported_as_duplicates() {
         let dir = unique_dir("diff_content");
-        // >= 1024 to be eligible for hashing.
+        // 至少 1024 字节才参与查重。
         write_file(&dir.join("a.txt"), &vec![b'x'; 2048]);
         write_file(&dir.join("b.txt"), &vec![b'y'; 2048]);
 
         let report = analyze_space_in(&dir, false).unwrap();
         assert_eq!(report.duplicate_groups.len(), 0);
-        // Both were hashed (same size group of 2), so hashed_bytes covers both.
+        // 同一组两个文件的读取量都应计入预算。
         assert_eq!(report.hashed_bytes, 2048 * 2);
         cleanup(&dir);
     }
@@ -454,7 +445,7 @@ mod tests {
         assert!(!report.empty_dirs
             .iter()
             .any(|p| p.contains("non_empty")));
-        // Root itself excluded.
+        // 根目录本身不计入空目录。
         assert!(!report.empty_dirs.contains(&"/".to_string()));
         cleanup(&dir);
     }
@@ -467,7 +458,7 @@ mod tests {
         write_file(&dir.join("nested").join(".hidden_file"), b"h");
 
         let report = analyze_space_in(&dir, false).unwrap();
-        // Only visible.txt should be counted (hidden file inside nested skips scan of it).
+        // 只统计可见文件，忽略嵌套的隐藏文件。
         assert_eq!(report.scanned_files, 1);
         assert!(report
             .largest_files
@@ -477,18 +468,14 @@ mod tests {
             .largest_files
             .iter()
             .all(|f| !f.rel_path.contains("nested/.hidden")));
-        // The .hidden_dir must not be scanned.
+        // 隐藏目录中的内容不能参与统计。
         assert!(!report.scanned_bytes > 100);
         cleanup(&dir);
     }
 
     #[test]
     fn test_protected_path_skipping_via_nas_ops() {
-        // Sanity: this test simply ensures excluded rel paths are also not yielded by
-        // the walker when the underlying nas_ops predicate excludes them. We cannot
-        // fabricate arbitrary protected prefixes here, but we exercise the hidden
-        // branch which is a guaranteed exclusion and represents the same pruning
-        // path inside filter_entry.
+        // 隐藏路径与受保护路径在同一处剪枝；测试不依赖设备上已有的隐私配置。
         let dir = unique_dir("protected_proxy");
         write_file(&dir.join(".protected_proxy").join("x.bin"), &vec![0u8; 4096]);
         write_file(&dir.join("normal.bin"), &vec![0u8; 4096]);

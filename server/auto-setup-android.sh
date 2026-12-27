@@ -1,74 +1,33 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# =============================================================================
-#  my_au_nas v2.8.0  ——  免 Root · 全品牌主流安卓 一键自动化部署脚本
-#  ----------------------------------------------------------------------------
-#  特性:
-#    * 100% 免 Root：全部核心 NAS + 公网 TLS1.3 直连 + DDNS + 在线 Office + 影音
-#    * 中国大陆免梯子 5 路镜像自动故障转移（gh-proxy / ghproxy / akams / homeboyc / 直连）
-#    * 全品牌 ROM 识别（XIAOMI / OPPO / VIVO / HUAWEI / SAMSUNG / AOSP）
-#    * CPU 架构自动识别（aarch64 / armv7 / x86_64）
-#    * 高熵 Token/HMAC 生成 + nas.env chmod 600
-#    * OpenList 强制绑定 127.0.0.1:5244，公网仅暴露 TLS 端口 29443
-#    * 开机自启（Termux:Boot）+ 守护进程 + wake-lock
-#  ----------------------------------------------------------------------------
-#  用法:
-#    bash auto-setup-android.sh                # 交互式
-#    AUTO_YES=1 bash auto-setup-android.sh     # 无人值守
-#  可选环境变量:
-#    NAS_DIR SVC_DIR BIN_DIR DDNS_PROVIDER DDNS_HOSTNAME DDNS_TOKEN
-#    PC_LAN_IP PC_MAC HUB_TLS_PORT
-# =============================================================================
-
+# Termux 兼容模式：bash auto-setup-android.sh [--reset] [--show-secrets] [--v6-guard]
+# 首装依赖共享存储授权。重跑分别保护 nas.env 与 openlist-data，绝不删除网盘数据库或文件。
+# AUTO_YES=1 跳过交互；DDNS_PROVIDER、DDNS_HOSTNAME、DDNS_TOKEN、DDNS_ZONE_ID 可预置。
+# 默认仅展示脱敏 JSON；仅本人在可信终端显式要求时输出配对凭据。
+set +x
+set -o pipefail
 umask 077
 
-APP_NAME="my_au_nas"
-VERSION="2.8.0"
-
-# ---------------------------------------------------------------------------
-# 0. 基础变量
-# ---------------------------------------------------------------------------
-if [ -z "${HOME:-}" ]; then
-    HOME="/data/data/com.termux/files/home"
-    export HOME
-fi
-
+GH_REPO_HUB="luojiayiainioooo/my_au_nas"
+GH_REPO_OPENLIST="OpenListTeam/OpenList"
 AUTO_YES="${AUTO_YES:-0}"
-
-NAS_DIR="${NAS_DIR:-${HOME}/nas-service}"
-SVC_DIR="${SVC_DIR:-${NAS_DIR}/service}"
-BIN_DIR="${BIN_DIR:-${NAS_DIR}/bin}"
-LOG_DIR="${NAS_DIR}/logs"
-TLS_DIR="${NAS_DIR}/tls"
-OP_HOME="${NAS_DIR}/openlist"
-OP_DATA="${OP_HOME}/data"
-
+NAS_DIR="${NAS_DIR:-$HOME/nas-service}"
+BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+NAS_STORAGE="/storage/emulated/0/NAS"
+OP_DATA="$NAS_DIR/openlist-data"
+HUB_BIN="$NAS_DIR/grammer-hub-server"
+LOG_DIR="$NAS_DIR/logs"
+TLS_DIR="$NAS_DIR/tls"
+WATCHDOG="$NAS_DIR/nas-watchdog.sh"
 HUB_PORT="${HUB_PORT:-5245}"
 HUB_TLS_PORT="${HUB_TLS_PORT:-29443}"
-OP_PORT="5244"
-
 DDNS_PROVIDER="${DDNS_PROVIDER:-}"
 DDNS_HOSTNAME="${DDNS_HOSTNAME:-}"
 DDNS_TOKEN="${DDNS_TOKEN:-}"
+DDNS_ZONE_ID="${DDNS_ZONE_ID:-}"
 PC_LAN_IP="${PC_LAN_IP:-}"
 PC_MAC="${PC_MAC:-}"
-
-PUBLIC_V6=""
-HAS_ROOT=0
-ARCH="aarch64"
-DEV_FAMILY="AOSP"
-BRAND_KEY=""
-
-# GitHub Release 源（可在此集中修改）
-GH_REPO_HUB="grammer-hub/grammer-hub-server"
-GH_REPO_OPENLIST="OpenListTeam/OpenList"
-
-# 5 路镜像（最后一行为直连兜底）
-MIRROR_GHPROXY="https://gh-proxy.com/"
-MIRROR_GHNET="https://ghproxy.net/"
-MIRROR_AKAMS="https://github.akams.cn/"
-MIRROR_HOMEBOYC="https://ghproxy.homeboyc.cn/"
-
-# ---------------------------------------------------------------------------
+RESET=0 SHOW_SECRETS=0 NO_ROOT=0 ENABLE_GUARD=0
+NEW_ENV=0 NEW_DATA=0 OPENLIST_PASS="" STAGE=""
 # 1. 输出辅助
 # ---------------------------------------------------------------------------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -99,68 +58,46 @@ hr()   { printf '%s\n' "--------------------------------------------------------
 # ---------------------------------------------------------------------------
 # 2. 通用工具函数
 # ---------------------------------------------------------------------------
+# 生成 64 位十六进制高熵密钥。Fail-Closed：无任何可靠熵源时直接退出，
+# 严禁回退到固定常量或可预测值（如时间戳哈希）。
 gen_secret() {
-    local s=""
-    if command -v openssl >/dev/null 2>&1; then
-        s="$(openssl rand -hex 32 2>/dev/null)"
+    local s
+    # 管道的每一段都必须成功，短读或格式错误也视为失败。
+    if ! s=$(openssl rand -hex 32 2>/dev/null) || [[ ! $s =~ ^[[:xdigit:]]{64}$ ]]; then
+        s=$(od -An -N32 -tx1 -v /dev/urandom 2>/dev/null | tr -d ' \n') || return 1
     fi
-    if [ -z "$s" ] && [ -r /dev/urandom ]; then
-        s="$(head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
-    fi
-    if [ -z "$s" ]; then
-        s="$(date +%s%N 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}')"
-    fi
-    if [ -z "$s" ]; then
-        s="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    fi
-    # 截取为 64 位十六进制
-    printf '%s' "$s" | tr -d '\n\r' | cut -c1-64
-}
-
-gen_alnum() {
-    local n="${1:-16}" s=""
-    if [ -r /dev/urandom ]; then
-        s="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c "$n" 2>/dev/null)"
-    fi
-    if [ -z "$s" ]; then
-        s="Nas${RANDOM}${RANDOM}${RANDOM}"
-        s="$(printf '%s' "$s" | cut -c1-"$n")"
-    fi
+    [[ $s =~ ^[[:xdigit:]]{64}$ ]] || return 1
     printf '%s' "$s"
 }
 
-ask_val() {
-    local var="$1" label="$2" default="${3:-}" val=""
-    if [ "${AUTO_YES:-0}" = "1" ] || [ ! -t 0 ]; then
-        return 0
-    fi
-    printf '%s' "$label"
-    IFS= read -r val || val=""
-    [ -z "$val" ] && [ -n "$default" ] && val="$default"
-    [ -z "$val" ] && return 0
-    printf -v "$var" '%s' "$val"
-    return 0
-}
+die() { err "$*"; exit 1; }
 
-check_port() {
-    local p="$1" hex=""
-    hex="$(printf '%04X' "$p" 2>/dev/null)"
-    [ -n "$hex" ] || return 1
-    awk -v h=":${hex}" \
-        '$4=="0A" && index($2,h){f=1} END{exit (f?0:1)}' \
-        /proc/net/tcp /proc/net/tcp6 2>/dev/null
-}
-
-wait_port() {
-    local p="$1" max="${2:-20}" i=0
-    while [ "$i" -lt "$max" ]; do
-        if check_port "$p"; then
-            return 0
-        fi
-        i=$((i + 1))
-        sleep 1
+parse_args() {
+    for arg in "$@"; do
+        case "$arg" in
+            --reset) RESET=1 ;;
+            --show-secrets) SHOW_SECRETS=1 ;;
+            --no-root) NO_ROOT=1 ;;
+            --v6-guard) ENABLE_GUARD=1 ;;
+            --help) say "用法：bash auto-setup-android.sh [--reset] [--show-secrets] [--v6-guard | --no-root]"; exit 0 ;;
+            *) die "未知参数，请使用 --help" ;;
+        esac
     done
-    return 1
+    (( ! NO_ROOT || ! ENABLE_GUARD )) || die "免 Root 与防火墙选项冲突"
+    (( ! SHOW_SECRETS )) || [[ -t 1 ]] || die "明文配置仅可在交互终端显示"
+}
+
+ask_val() {
+    local var=$1 label=$2 val=""
+    [[ $AUTO_YES != 1 && -t 0 && -z ${!var} ]] || return 0
+    printf '%s' "$label"
+    if [[ $var == DDNS_TOKEN ]]; then
+        IFS= read -rs val || return 1
+        printf '\n'
+    else
+        IFS= read -r val || return 1
+    fi
+    printf -v "$var" '%s' "$val"
 }
 
 hex2ipv6() {
@@ -179,68 +116,6 @@ hex2ipv6() {
     printf '%s' "$out"
 }
 
-build_fp_pretty() {
-    local raw="$1" out="" i=0 n=${#1}
-    while [ "$i" -lt "$n" ]; do
-        if [ -n "$out" ]; then
-            out="${out}:"
-        fi
-        out="${out}${raw:$i:2}"
-        i=$((i + 2))
-    done
-    printf '%s' "$out"
-}
-
-# ---------------------------------------------------------------------------
-# 3. 中国大陆免梯子高速下载器（5 路镜像自动故障转移）
-# ---------------------------------------------------------------------------
-cn_dl() {
-    local url="$1" out="$2" part="" full=""
-    part="${out}.part"
-    for full in \
-        "${MIRROR_GHPROXY}${url}" \
-        "${MIRROR_GHNET}${url}" \
-        "${MIRROR_AKAMS}${url}" \
-        "${MIRROR_HOMEBOYC}${url}" \
-        "${url}"
-    do
-        rm -f "$part" 2>/dev/null
-        if curl -fL --connect-timeout 10 --retry 2 --retry-delay 1 \
-               --max-time 900 --progress-bar -o "$part" "$full" 2>/dev/null; then
-            if [ -s "$part" ]; then
-                mv -f "$part" "$out" 2>/dev/null
-                ok "下载完成: $(basename "$out")  [源: ${full}]"
-                return 0
-            fi
-        fi
-        warn "该镜像不可用，切换下一路: ${full}"
-    done
-    rm -f "$part" 2>/dev/null
-    err "全部镜像均失败: ${url}"
-    return 1
-}
-
-cn_fetch_text() {
-    local url="$1" c="" body=""
-    for c in \
-        "${MIRROR_GHPROXY}${url}" \
-        "${MIRROR_GHNET}${url}" \
-        "${MIRROR_AKAMS}${url}" \
-        "${MIRROR_HOMEBOYC}${url}" \
-        "${url}"
-    do
-        body="$(curl -fsSL --connect-timeout 8 --max-time 60 "$c" 2>/dev/null)"
-        if [ -n "$body" ]; then
-            printf '%s' "$body"
-            return 0
-        fi
-    done
-    return 1
-}
-
-# ---------------------------------------------------------------------------
-# 4. 设备属性读取 / 品牌 · 架构 · Root 识别
-# ---------------------------------------------------------------------------
 get_prop() {
     local want="$1" v="" line="" f=""
     if command -v getprop >/dev/null 2>&1; then
@@ -282,29 +157,8 @@ detect_arch() {
         aarch64*|arm64*)      ARCH="aarch64" ;;
         armv7*|armv8l*|arm*)  ARCH="armv7"   ;;
         x86_64*|amd64*)       ARCH="x86_64"  ;;
-        *)                    ARCH="aarch64" ;;
+        *)                    ARCH="unknown" ;;
     esac
-}
-
-detect_root() {
-    local p=""
-    HAS_ROOT=0
-    if [ "$(id -u 2>/dev/null)" = "0" ]; then
-        HAS_ROOT=1
-    fi
-    for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su \
-             /debug_ramdisk/su /data/adb/magisk/busybox
-    do
-        if [ -e "$p" ]; then
-            HAS_ROOT=1
-        fi
-    done
-    if command -v magisk >/dev/null 2>&1; then
-        HAS_ROOT=1
-    fi
-    if command -v su >/dev/null 2>&1; then
-        HAS_ROOT=1
-    fi
 }
 
 detect_public_v6() {
@@ -331,49 +185,6 @@ detect_public_v6() {
 # ---------------------------------------------------------------------------
 # 5. 环境校验（模块 1）
 # ---------------------------------------------------------------------------
-banner() {
-    printf '%s\n' "${C_CYAN}${C_BOLD}"
-    printf '%s\n' "  ============================================================"
-    printf '%s\n' "     ${APP_NAME} v${VERSION}   免 Root · 全品牌安卓一键部署"
-    printf '%s\n' "     NAS + TLS1.3 公网直连 + DDNS + 在线 Office + 影音"
-    printf '%s\n' "  ============================================================"
-    printf '%s\n' "${C_RESET}"
-}
-
-check_env() {
-    info "校验 Termux 环境 ..."
-    if [ -n "${PREFIX:-}" ] && [ -d "${PREFIX:-/nonexistent}" ]; then
-        ok "检测到 Termux 前缀: ${PREFIX}"
-    else
-        warn "未检测到 Termux PREFIX 环境，部分功能可能受限"
-    fi
-
-    if [ "$(uname -o 2>/dev/null)" = "Android" ]; then
-        ok "运行平台: Android"
-    else
-        warn "运行平台非 Android，脚本仍将尽力继续"
-    fi
-
-    if [ "${AUTO_YES:-0}" = "1" ]; then
-        ok "无人值守模式已开启 (AUTO_YES=1)"
-    fi
-
-    for d in "$NAS_DIR" "$SVC_DIR" "$BIN_DIR" "$LOG_DIR" "$TLS_DIR" \
-             "$OP_HOME" "$OP_DATA" "${HOME}/.termux/boot"
-    do
-        mkdir -p "$d" 2>/dev/null
-    done
-    if [ -d "$NAS_DIR" ] && [ -d "$BIN_DIR" ]; then
-        ok "目录结构就绪: ${NAS_DIR}"
-    else
-        err "目录创建失败: ${NAS_DIR}"
-        exit 1
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 6. 设备画像打印（模块 3）
-# ---------------------------------------------------------------------------
 report_device() {
     BRAND_KEY="$(detect_brand)"
     case "$BRAND_KEY" in
@@ -386,7 +197,6 @@ report_device() {
     esac
 
     detect_arch
-    detect_root
     detect_public_v6
 
     case "$DEV_FAMILY" in
@@ -398,663 +208,320 @@ report_device() {
         *)       BRAND_DISP="原生 AOSP / Pixel / 摩托罗拉 / 联想" ;;
     esac
 
-    hr
-    say "  品牌家族 : ${C_BOLD}${DEV_FAMILY}${C_RESET}   (${BRAND_DISP})"
-    say "  CPU 架构 : ${C_BOLD}${ARCH}${C_RESET}"
-    if [ "$HAS_ROOT" = "1" ]; then
-        say "  Root 状态: ${C_BOLD}已 Root${C_RESET}  (将自动套用 NAS_V6_GUARD 白名单)"
-    else
-        say "  Root 状态: ${C_BOLD}未 Root${C_RESET}"
-    fi
-    say "  公网 IPv6: ${PUBLIC_V6:-未检测到（DDNS 可跳过）}"
-    hr
-    say "${C_GREEN}  ★ 100% 免 Root 可完整运行全部核心功能：${C_RESET}"
-    say "     NAS 存储 / 公网 TLS 1.3 直连 / DDNS 动态域名 / 在线 Office / 影音播放"
-    say "     ${C_CYAN}光猫或路由器只需放行一个 TCP 端口：${HUB_TLS_PORT}${C_RESET}"
-    hr
+    info "设备：$BRAND_DISP / $ARCH"
+    [[ $ARCH == aarch64 ]] || die "当前 CI 仅提供 aarch64 产物"
 }
 
-# ---------------------------------------------------------------------------
-# 7. Termux 清华 TUNA 源切换 + 必要软件包安装（模块 4）
-# ---------------------------------------------------------------------------
-switch_tuna() {
-    info "切换 Termux 软件源 → 清华 TUNA ..."
-    if [ -z "${PREFIX:-}" ] || [ ! -d "${PREFIX:-/nonexistent}" ]; then
-        warn "无 PREFIX，跳过源切换"
-        return 0
-    fi
-
-    local cfg="${PREFIX}/etc/termux"
-    local aptdir="${PREFIX}/etc/apt"
-
-    if [ -d "$cfg" ]; then
-        printf 'mirrors.tuna.tsinghua.edu.cn\n' > "${cfg}/chosen_mirrors" 2>/dev/null \
-            && ok "chosen_mirrors 已指向 TUNA" \
-            || warn "写入 chosen_mirrors 失败"
-    fi
-
-    if [ -d "$aptdir" ]; then
-        if [ -f "${aptdir}/sources.list" ]; then
-            cp -f "${aptdir}/sources.list" "${aptdir}/sources.list.bak" 2>/dev/null
+# 先记录两个独立的存在性标记，再建目录。不能把安装器刚建立的空目录当成旧数据。
+prepare_layout() {
+    [[ -n $HOME ]] || die "缺少 Termux HOME"
+    local path
+    for path in "$NAS_DIR" "$BIN_DIR"; do
+        [[ $path == "$HOME/"* && $path =~ ^[A-Za-z0-9._/-]+$ && $path != *'/..'* &&
+           ! -L $path && $(realpath -m "$path") == "$path" ]] || die "服务目录必须是 HOME 下的独立实际路径"
+    done
+    for path in "$OP_DATA" "$NAS_DIR/nas.env" "$NAS_DIR/openlist-admin.pass" "$NAS_DIR/.install.lock" \
+                "$LOG_DIR" "$TLS_DIR" "$WATCHDOG" "$HUB_BIN" "$BIN_DIR/openlist" "$OP_DATA/config.json"; do
+        [[ ! -L $path ]] || die "拒绝通过符号链接安装"
+    done
+    mkdir -p "$NAS_DIR" "$BIN_DIR" "$LOG_DIR" "$TLS_DIR" "$HOME/.termux/boot" || die "目录创建失败"
+    chmod 700 "$NAS_DIR" || die "服务目录权限设置失败"
+    command -v flock >/dev/null || pkg install -y util-linux || die "缺少 flock"
+    exec 8>> "$NAS_DIR/.install.lock" || die "无法打开安装锁"
+    flock -n 8 || die "已有安装器运行中"
+    STAGE=$(mktemp -d "$NAS_DIR/.setup.XXXXXXXX") || die "无法创建私有暂存目录"
+    # 清理范围仅限本次 mktemp 的已知文件，不递归删除用户目录。
+    trap 'rm -f -- "$STAGE"/{watchdog,hub,openlist,archive,env,config,pass,boot}; rmdir -- "$STAGE" 2>/dev/null || :' EXIT
+    [[ -e $NAS_DIR/nas.env ]] || NEW_ENV=1
+    [[ -e $OP_DATA ]] || NEW_DATA=1
+    if (( RESET )); then
+        # pgrep 自身异常时也不允许轮换凭据；仅退出码 1 表示未找到相关进程。
+        local rc
+        pgrep -f 'nas-watchdog[.]sh|grammer-hub-server|openlist server' >/dev/null
+        rc=$?
+        if (( rc != 1 )); then
+            die "--reset 前请自行停止看门狗与服务，避免运行中的旧凭据和磁盘配置不一致"
         fi
-        printf 'deb https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main stable main\n' \
-            > "${aptdir}/sources.list" 2>/dev/null \
-            && ok "sources.list 已指向 TUNA" \
-            || warn "写入 sources.list 失败"
+        NEW_ENV=1 NEW_DATA=1
     fi
-    return 0
 }
 
 install_pkgs() {
-    info "检查并安装必要软件包 ..."
-    if ! command -v pkg >/dev/null 2>&1; then
-        warn "未找到 pkg 包管理器，跳过安装"
-        return 0
-    fi
-
-    DEBIAN_FRONTEND=noninteractive pkg update -y >/dev/null 2>&1
-
-    local pair="" pkgname="" binname=""
-    for pair in curl:curl \
-                openssh:ssh \
-                openssl-tool:openssl \
-                termux-tools:termux-wake-lock \
-                coreutils:sha256sum \
-                procps:ps \
-                findutils:find
-    do
-        pkgname="${pair%%:*}"
-        binname="${pair#*:}"
-        if command -v "$binname" >/dev/null 2>&1; then
-            continue
-        fi
-        info "安装软件包: ${pkgname}"
-        if DEBIAN_FRONTEND=noninteractive pkg install -y "$pkgname" >/dev/null 2>&1; then
-            ok "${pkgname} 安装完成"
-        else
-            warn "${pkgname} 安装失败（可忽略）"
-        fi
+    # 使用用户已配置的 Termux 软件源，重复部署不重写源配置。
+    local pair missing=()
+    for pair in curl:curl tar:tar jq:jq openssl-tool:openssl procps:pgrep \
+                coreutils:timeout termux-tools:termux-wake-lock openssh:sshd; do
+        command -v "${pair#*:}" >/dev/null || missing+=("${pair%%:*}")
     done
-    return 0
+    [[ -s $PREFIX/etc/tls/cert.pem ]] || missing+=(ca-certificates)
+    if (( NO_ROOT )); then
+        for pair in aria2:aria2c ffmpeg:ffmpeg mosquitto:mosquitto; do
+            command -v "${pair#*:}" >/dev/null || missing+=("${pair%%:*}")
+        done
+    fi
+    if (( ${#missing[@]} )); then
+        pkg install -y "${missing[@]}" || die "依赖安装失败"
+    fi
+    [[ -s $PREFIX/etc/tls/cert.pem ]] || die "系统 CA 文件不可用"
 }
 
 setup_storage() {
-    info "检查存储权限 ..."
-    if [ -d "${HOME}/storage" ]; then
-        ok "存储权限已授予"
-        return 0
+    if [[ ! -w /storage/emulated/0 && ! -w $NAS_STORAGE ]]; then
+        termux-setup-storage || die "无法请求存储授权"
+        local i
+        for ((i=0; i<30; i++)); do
+            [[ -w /storage/emulated/0 || -w $NAS_STORAGE ]] && break
+            sleep 1
+        done
     fi
-    if command -v termux-setup-storage >/dev/null 2>&1; then
-        info "正在申请存储权限，请在弹窗中点【允许】..."
-        termux-setup-storage >/dev/null 2>&1
-        sleep 1
-        if [ -d "${HOME}/storage" ]; then
-            ok "存储权限已授予"
-        else
-            warn "存储权限未授予（不影响核心 NAS 功能）"
-        fi
+    mkdir -p "$NAS_STORAGE"/{Inbox/Downloads,Inbox/Videos,Shared,Media,Backups/Photos} &&
+        touch "$NAS_STORAGE/.nomedia" || die "共享存储不可写，请先授权"
+}
+
+# 仅走已知仓库的 HTTPS 下载地址；不执行镜像返回的任意 URL 或将错误页当作二进制。
+fetch() {
+    curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 \
+        --connect-timeout 10 --max-time 600 "$@"
+}
+
+deploy_watchdog() {
+    local src=""
+    if [[ -n ${BASH_SOURCE[0]:-} ]]; then
+        src="$(dirname -- "${BASH_SOURCE[0]}")/termux/nas-watchdog.sh"
+    fi
+    if [[ -n $src && -f $src && ! -L $src ]]; then
+        cp -- "$src" "$STAGE/watchdog" || return 1
     else
-        warn "termux-setup-storage 不可用，跳过"
+        fetch "https://raw.githubusercontent.com/$GH_REPO_HUB/main/server/termux/nas-watchdog.sh" \
+            -o "$STAGE/watchdog" || return 1
     fi
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# 8. 下载 grammer-hub-server 与 openlist（模块 5）
-# ---------------------------------------------------------------------------
-HUB_ASSET=""
-OP_ASSET=""
-
-resolve_assets() {
-    case "$ARCH" in
-        aarch64) HUB_ASSET="grammer-hub-server-android-arm64"  ; OP_ASSET="openlist-android-arm64"  ;;
-        armv7)   HUB_ASSET="grammer-hub-server-android-armv7"  ; OP_ASSET="openlist-android-arm"    ;;
-        x86_64)  HUB_ASSET="grammer-hub-server-android-x86_64" ; OP_ASSET="openlist-android-x86_64" ;;
-        *)       HUB_ASSET="grammer-hub-server-android-arm64"  ; OP_ASSET="openlist-android-arm64"  ;;
-    esac
-    ok "资产匹配: ${HUB_ASSET} / ${OP_ASSET}"
-}
-
-download_hub() {
-    info "下载 grammer-hub-server (v${VERSION}) ..."
-    local url_tag="" url_latest=""
-    url_tag="https://github.com/${GH_REPO_HUB}/releases/download/v${VERSION}/${HUB_ASSET}"
-    url_latest="https://github.com/${GH_REPO_HUB}/releases/latest/download/${HUB_ASSET}"
-
-    if cn_dl "$url_tag" "${BIN_DIR}/grammer-hub-server"; then
-        return 0
-    fi
-    warn "v${VERSION} 归档不可用，回退最新 Release ..."
-    if cn_dl "$url_latest" "${BIN_DIR}/grammer-hub-server"; then
-        return 0
-    fi
-    err "grammer-hub-server 下载失败"
-    return 1
-}
-
-download_openlist() {
-    info "下载 openlist (Android-${ARCH}) ..."
-    local url_tag="" url_latest=""
-    url_tag="https://github.com/${GH_REPO_OPENLIST}/releases/download/v4.0.0/${OP_ASSET}"
-    url_latest="https://github.com/${GH_REPO_OPENLIST}/releases/latest/download/${OP_ASSET}"
-
-    if cn_dl "$url_tag" "${BIN_DIR}/openlist"; then
-        return 0
-    fi
-    warn "指定版本归档不可用，回退最新 Release ..."
-    if cn_dl "$url_latest" "${BIN_DIR}/openlist"; then
-        return 0
-    fi
-    err "openlist 下载失败"
-    return 1
+    bash -n "$STAGE/watchdog" && grep -q '^apply_v6_guard()' "$STAGE/watchdog" &&
+        chmod 700 "$STAGE/watchdog" && mv -fT "$STAGE/watchdog" "$WATCHDOG" || return 1
+    # 仅加载配套的函数定义。严禁把用户填写的 nas.env 当作 shell 脚本执行。
+    source "$WATCHDOG"
 }
 
 install_binaries() {
-    if [ -s "${BIN_DIR}/grammer-hub-server" ]; then
-        ok "grammer-hub-server 已存在，跳过下载"
-    else
-        download_hub || warn "hub 下载失败，稍后可手动重试"
+    local release TAG asset member
+    if [[ ! -s $HUB_BIN ]]; then
+        release=$(fetch "https://api.github.com/repos/$GH_REPO_HUB/releases/latest") || return 1
+        TAG=$(jq -er '.tag_name | select(type == "string")' <<< "$release") || return 1
+        [[ $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 1
+        asset="my_au_nas-hub-server-aarch64-${TAG}"
+        jq -e --arg name "$asset" '[.assets[] | select(.name == $name)] | length == 1' \
+            <<< "$release" >/dev/null || return 1
+        fetch "https://github.com/$GH_REPO_HUB/releases/download/$TAG/$asset" -o "$STAGE/hub" &&
+            [[ $(head -c 4 "$STAGE/hub") == $'\177ELF' ]] &&
+            chmod 700 "$STAGE/hub" && mv -fT "$STAGE/hub" "$HUB_BIN" || return 1
     fi
-
-    if [ -s "${BIN_DIR}/openlist" ]; then
-        ok "openlist 已存在，跳过下载"
-    else
-        download_openlist || warn "openlist 下载失败，稍后可手动重试"
+    if [[ ! -s $BIN_DIR/openlist ]]; then
+        fetch "https://github.com/$GH_REPO_OPENLIST/releases/latest/download/openlist-android-arm64.tar.gz" \
+            -o "$STAGE/archive" || return 1
+        # 只允许唯一的 openlist 条目。解压到标准输出，不让压缩包决定写入路径或创建链接。
+        member=$(tar -tzf "$STAGE/archive" | grep -Ex '(\./)?openlist') || return 1
+        [[ $member == openlist || $member == ./openlist ]] || return 1
+        (ulimit -f 262144 && tar -xOzf "$STAGE/archive" -- "$member" > "$STAGE/openlist") &&
+            [[ $(head -c 4 "$STAGE/openlist") == $'\177ELF' ]] &&
+            chmod 700 "$STAGE/openlist" && mv -fT "$STAGE/openlist" "$BIN_DIR/openlist" || return 1
     fi
-
-    [ -s "${BIN_DIR}/grammer-hub-server" ] && chmod 700 "${BIN_DIR}/grammer-hub-server" 2>/dev/null
-    [ -s "${BIN_DIR}/openlist" ]           && chmod 700 "${BIN_DIR}/openlist" 2>/dev/null
-    return 0
+    [[ -f $HUB_BIN && -f $BIN_DIR/openlist ]] && chmod 700 "$HUB_BIN" "$BIN_DIR/openlist"
 }
 
-init_openlist() {
-    info "初始化 OpenList（强制本机回环绑定） ..."
-
-    local jwt="" op_user="admin" op_pass=""
-    jwt="$(gen_secret)"
-    op_pass="$(gen_alnum 16)"
-    OPENLIST_USER="$op_user"
-    OPENLIST_PASS="$op_pass"
-
-    mkdir -p "$OP_DATA" 2>/dev/null
-
-    cat > "${OP_DATA}/config.json" <<CFGEOF
-{
-  "force": false,
-  "site_url": "",
-  "cdn": "",
-  "jwt_secret": "${jwt}",
-  "token_expires_in": 48,
-  "database": {
-    "type": "sqlite3",
-    "host": "",
-    "port": 0,
-    "user": "",
-    "password": "",
-    "name": "",
-    "db_file": "data/data.db",
-    "table_prefix": "x_",
-    "ssl_mode": "disable"
-  },
-  "scheme": {
-    "address": "127.0.0.1",
-    "http_port": ${OP_PORT},
-    "https_port": -1,
-    "force_https": false,
-    "cert_file": "",
-    "key_file": "",
-    "unix_file": "",
-    "unix_file_perm": "",
-    "enable_h2c": false
-  }
-}
-CFGEOF
-
-    if grep -q '"address": "127.0.0.1"' "${OP_DATA}/config.json" 2>/dev/null; then
-        ok "OpenList address 已锁定 127.0.0.1（拒绝公网直连 ${OP_PORT}）"
-    else
-        warn "OpenList address 校验未通过，请检查 ${OP_DATA}/config.json"
-    fi
-
-    if [ -x "${BIN_DIR}/openlist" ]; then
-        if ( cd "$OP_HOME" && "${BIN_DIR}/openlist" admin set "$op_pass" ) >/dev/null 2>&1; then
-            ok "OpenList 管理员密码已初始化"
-        elif ( cd "$OP_HOME" && "${BIN_DIR}/openlist" admin set "$op_user" "$op_pass" ) >/dev/null 2>&1; then
-            ok "OpenList 管理员密码已初始化 (user+pass)"
-        else
-            warn "OpenList 管理员密码初始化失败（可稍后手动 openlist admin set）"
-        fi
-    fi
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# 9. 生成 nas.env（模块 6）
-# ---------------------------------------------------------------------------
 configure_ddns() {
-    if [ -z "$DDNS_PROVIDER" ]; then
-        if [ "${AUTO_YES:-0}" = "1" ] || [ ! -t 0 ]; then
-            DDNS_PROVIDER="skip"
-            warn "无人值守：DDNS 默认跳过（可用 DDNS_PROVIDER 环境变量指定）"
-        else
-            hr
-            say "可选配置：公网 IPv6 DDNS 动态域名"
-            if [ -n "$PUBLIC_V6" ]; then
-                ok "已检测到公网 IPv6: ${PUBLIC_V6}"
-            else
-                warn "未检测到公网 IPv6，可稍后手动配置"
-            fi
-            printf '请选择 DDNS 服务商:  [1] dynv6   [2] cloudflare   [3] 跳过  \n> '
-            local sel=""
-            IFS= read -r sel || sel="3"
-            case "$sel" in
-                1|dynv6|DYNV6)          DDNS_PROVIDER="dynv6" ;;
-                2|cloudflare|CF|cf)     DDNS_PROVIDER="cloudflare" ;;
-                *)                      DDNS_PROVIDER="skip" ;;
-            esac
-        fi
+    if [[ -z $DDNS_PROVIDER && $AUTO_YES != 1 && -t 0 ]]; then
+        ask_val DDNS_PROVIDER "DDNS：1 dynv6 / 2 cloudflare / 回车跳过：" || return 1
     fi
-
     case "$DDNS_PROVIDER" in
-        dynv6)
-            ask_val DDNS_HOSTNAME "  dynv6 域名（如 xxx.dynv6.net）: " ""
-            ask_val DDNS_TOKEN    "  dynv6 HTTP Token: " ""
-            ;;
-        cloudflare)
-            ask_val DDNS_HOSTNAME "  Cloudflare 域名（如 nas.example.com）: " ""
-            ask_val DDNS_TOKEN    "  Cloudflare API Token: " ""
-            ;;
-        skip|SKIP|"")
-            DDNS_PROVIDER="skip"
-            ;;
-        *)
-            warn "未识别的 DDNS 服务商：${DDNS_PROVIDER}，按跳过处理"
-            DDNS_PROVIDER="skip"
-            ;;
+        1|dynv6) DDNS_PROVIDER=dynv6 ;;
+        2|cloudflare) DDNS_PROVIDER=cloudflare ;;
+        ''|3|skip) DDNS_PROVIDER=skip DDNS_HOSTNAME="" DDNS_TOKEN="" DDNS_ZONE_ID=""; return 0 ;;
+        *) return 1 ;;
     esac
-
-    if [ "$DDNS_PROVIDER" != "skip" ] && [ -z "$DDNS_HOSTNAME" ]; then
-        warn "DDNS 域名未填写，本次按跳过处理"
-        DDNS_PROVIDER="skip"
+    ask_val DDNS_HOSTNAME "域名：" && ask_val DDNS_TOKEN "DDNS Token（不回显）：" || return 1
+    [[ $DDNS_HOSTNAME =~ ^[a-zA-Z0-9.-]+$ && $DDNS_TOKEN =~ ^[a-zA-Z0-9._+/=-]+$ ]] || return 1
+    if [[ $DDNS_PROVIDER == cloudflare ]]; then
+        ask_val DDNS_ZONE_ID "Cloudflare Zone ID：" && [[ $DDNS_ZONE_ID =~ ^[[:xdigit:]]{32}$ ]] || return 1
+    else
+        DDNS_ZONE_ID=""
     fi
-    return 0
-}
-
-configure_wol() {
-    if [ "${AUTO_YES:-0}" = "1" ] || [ ! -t 0 ]; then
-        return 0
-    fi
-    hr
-    say "可选配置：局域网 PC 唤醒（WOL）"
-    ask_val PC_LAN_IP "  PC 局域网 IP（留空跳过）: " ""
-    ask_val PC_MAC    "  PC MAC 地址（留空跳过）: " ""
-    return 0
 }
 
 write_env() {
-    info "生成高安全运行时配置 ${NAS_DIR}/nas.env ..."
-    local token="" hmac=""
-    token="$(gen_secret)"
-    hmac="$(gen_secret)"
-
-    # 二次兜底：确保非空且互不相同
-    if [ -z "$token" ]; then
-        token="$(gen_secret)"
+    # 已有配置不拼接、不重写，尤其不能因某个必填字段缺失而静默换密钥。
+    if (( ! NEW_ENV )); then
+        info "保留已有 nas.env"
+        return 0
     fi
-    if [ -z "$hmac" ] || [ "$hmac" = "$token" ]; then
-        hmac="$(gen_secret)"
-        [ "$hmac" = "$token" ] && hmac="$(printf '%s' "${token}hmac" | sha256sum | awk '{print $1}')"
+    valid_port "$HUB_PORT" && valid_port "$HUB_TLS_PORT" &&
+        [[ $HUB_PORT != "$HUB_TLS_PORT" && $HUB_PORT != 5244 && $HUB_TLS_PORT != 5244 ]] || return 1
+    configure_ddns || return 1
+    ask_val PC_LAN_IP "可选：电脑局域网 IPv4 地址：" || return 1
+    if [[ -n $PC_LAN_IP ]]; then
+        [[ $PC_LAN_IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+        ask_val PC_MAC "可选：电脑 MAC 地址：" || return 1
     fi
-
-    HUB_API_TOKEN="$token"
-    HUB_HMAC_SECRET="$hmac"
-
-    cat > "${NAS_DIR}/nas.env" <<ENVEOF
-# ============================================================
-#  ${APP_NAME} v${VERSION}  运行时环境配置
-#  本文件含高熵密钥，已 chmod 600，禁止外传或提交到任何仓库
-#  生成时间: $(date '+%Y-%m-%d %H:%M:%S')
-# ============================================================
-NAS_DIR=${NAS_DIR}
-HUB_PORT=${HUB_PORT}
-HUB_TLS_PORT=${HUB_TLS_PORT}
+    [[ -z $PC_MAC || $PC_MAC =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || return 1
+    local token hmac
+    token=$(gen_secret) && hmac=$(gen_secret) && [[ -n $token && -n $hmac && $token != "$hmac" ]] || return 1
+    cat > "$STAGE/env" <<ENVEOF || return 1
+# 本机私有配置，禁止外传。使用 KEY=VALUE，每行一个值，不执行命令。
+NAS_DIR=$NAS_DIR
+HUB_PORT=$HUB_PORT
+HUB_TLS_PORT=$HUB_TLS_PORT
+HUB_API_TOKEN=$token
+HUB_HMAC_SECRET=$hmac
 STRICT_HMAC=1
 OPENLIST_LOCAL_ONLY=1
-OPENLIST_LOCAL_PORT=${OP_PORT}
+OPENLIST_LOCAL_PORT=5244
 OPENLIST_ADDRESS=127.0.0.1
-HUB_API_TOKEN=${token}
-HUB_HMAC_SECRET=${hmac}
-NAS_V6_GUARD=1
-DDNS_PROVIDER=${DDNS_PROVIDER}
-DDNS_HOSTNAME=${DDNS_HOSTNAME}
-DDNS_TOKEN=${DDNS_TOKEN}
-PC_LAN_IP=${PC_LAN_IP}
-PC_MAC=${PC_MAC}
-PUBLIC_IPV6=${PUBLIC_V6}
+NAS_V6_GUARD=$ENABLE_GUARD
+DDNS_PROVIDER=$DDNS_PROVIDER
+DDNS_HOSTNAME=$DDNS_HOSTNAME
+DDNS_TOKEN=$DDNS_TOKEN
+DDNS_ZONE_ID=$DDNS_ZONE_ID
+SSL_CERT_FILE=$PREFIX/etc/tls/cert.pem
+GOGC=30
+GOMEMLIMIT=24MiB
+PC_LAN_IP=$PC_LAN_IP
+PC_MAC=$PC_MAC
+PC_SSH_PORT=22
+PC_SLEEP_USER=pc-sleep
+UU_BUFFER_SEC=3
 ENVEOF
+    chmod 600 "$STAGE/env" && mv -fT "$STAGE/env" "$NAS_DIR/nas.env"
+}
 
-    chmod 600 "${NAS_DIR}/nas.env" 2>/dev/null
-    chmod 700 "$NAS_DIR" 2>/dev/null
-
-    local mode=""
-    mode="$(ls -l "${NAS_DIR}/nas.env" 2>/dev/null | awk '{print $1}')"
-    if [ -n "$mode" ]; then
-        ok "nas.env 权限: ${mode}"
+init_openlist() {
+    local jwt pass_file="$NAS_DIR/openlist-admin.pass"
+    if (( ! NEW_DATA )); then
+        info "保留 OpenList 数据、账号与挂载；不猜测旧密码"
+        validate_openlist || return 1
+        if [[ -f $pass_file ]]; then
+            chmod 600 "$pass_file" && IFS= read -r OPENLIST_PASS < "$pass_file" || return 1
+        fi
+        return 0
+    fi
+    jwt=$(gen_secret) && OPENLIST_PASS=$(gen_secret) || return 1
+    [[ -n $jwt && -n $OPENLIST_PASS && $jwt != "$OPENLIST_PASS" &&
+       $jwt != "$HUB_API_TOKEN" && $jwt != "$HUB_HMAC_SECRET" &&
+       $OPENLIST_PASS != "$HUB_API_TOKEN" && $OPENLIST_PASS != "$HUB_HMAC_SECRET" ]] || return 1
+    mkdir -p "$OP_DATA" && chmod 700 "$OP_DATA" || return 1
+    # 显式重置时只更新鉴权及回环监听字段，保留原数据库路径、驱动和其它用户选项。
+    if [[ -f $OP_DATA/config.json ]]; then
+        printf '%s' "$jwt" | jq --rawfile jwt /dev/stdin \
+            '.jwt_secret=$jwt | .scheme.address="127.0.0.1" | .scheme.http_port=5244 |
+             .scheme.https_port=-1 | .scheme.force_https=false' "$OP_DATA/config.json" > "$STAGE/config" || return 1
     else
-        ok "nas.env 已生成"
+        cat > "$STAGE/config" <<CFGEOF || return 1
+{
+  "jwt_secret": "$jwt",
+  "token_expires_in": 48,
+  "database": {"type":"sqlite3","db_file":"$OP_DATA/data.db","table_prefix":"x_"},
+  "scheme": {"address":"127.0.0.1","http_port":5244,"https_port":-1,"force_https":false}
+}
+CFGEOF
     fi
-    return 0
+    chmod 600 "$STAGE/config" && mv -fT "$STAGE/config" "$OP_DATA/config.json" &&
+        validate_openlist || return 1
+    # 管理员密码不塞进 nas.env，避免无关子进程继承。CLI 输出可能包含密码，不写入日志。
+    printf '%s\n' "$OPENLIST_PASS" > "$STAGE/pass" && chmod 600 "$STAGE/pass" || return 1
+    (cd "$NAS_DIR" && "$BIN_DIR/openlist" admin set "$OPENLIST_PASS" --data "$OP_DATA") \
+        >/dev/null 2>&1 || return 1
+    mv -fT "$STAGE/pass" "$pass_file" || return 1
+    # 挂载失败后下次只重试未完成的 API 操作，不重设密码、不重复创建根挂载。
+    : > "$NAS_DIR/.mount-pending"
 }
 
-# ---------------------------------------------------------------------------
-# 10. 部署守护进程与开机自启（模块 7）
-# ---------------------------------------------------------------------------
-deploy_watchdog() {
-    info "部署 nas-watchdog.sh 守护进程 ..."
-    local tmp="${NAS_DIR}/.watchdog.tmp"
-
-    cat > "$tmp" <<'WDEOF'
-#!/data/data/com.termux/files/usr/bin/bash
-# ============================================================
-#  my_au_nas v2.8.0  服务守护进程 (watchdog)
-#  每 60 秒检查 openlist(5244) 与 hub(5245)，异常自动拉起
-# ============================================================
-NAS_DIR="${MY_AU_NAS_DIR:-@NAS_DIR@}"
-BIN_DIR="${NAS_DIR}/bin"
-LOG_DIR="${NAS_DIR}/logs"
-mkdir -p "$LOG_DIR" 2>/dev/null
-
-if [ -r "${NAS_DIR}/nas.env" ]; then
-    set -a
-    . "${NAS_DIR}/nas.env"
-    set +a
-fi
-
-check_port() {
-    local p="$1" hex=""
-    hex="$(printf '%04X' "$p" 2>/dev/null)"
-    [ -n "$hex" ] || return 1
-    awk -v h=":${hex}" '$4=="0A" && index($2,h){f=1} END{exit (f?0:1)}' \
-        /proc/net/tcp /proc/net/tcp6 2>/dev/null
+# 回环请求禁用代理和 curl 用户配置，不跟随重定向。登录口令及授权头均从标准输入读取。
+local_request() {
+    curl -q --noproxy '*' -fsS --max-time 8 -H 'Content-Type: application/json' "$@"
 }
 
-start_openlist() {
-    [ -x "${BIN_DIR}/openlist" ] || return 0
-    ( cd "${NAS_DIR}/openlist" && \
-      nohup "${BIN_DIR}/openlist" server >> "${LOG_DIR}/openlist.log" 2>&1 & )
-}
-
-start_hub() {
-    [ -x "${BIN_DIR}/grammer-hub-server" ] || return 0
-    ( cd "${NAS_DIR}" && \
-      nohup "${BIN_DIR}/grammer-hub-server" >> "${LOG_DIR}/hub.log" 2>&1 & )
-}
-
-while :; do
-    if ! check_port 5244; then
-        start_openlist
-    fi
-    if ! check_port 5245; then
-        start_hub
-    fi
-    sleep 60
-done
-WDEOF
-
-    sed "s|@NAS_DIR@|${NAS_DIR}|g" "$tmp" > "${NAS_DIR}/nas-watchdog.sh" 2>/dev/null
-    rm -f "$tmp" 2>/dev/null
-    chmod 700 "${NAS_DIR}/nas-watchdog.sh" 2>/dev/null
-
-    if [ -s "${NAS_DIR}/nas-watchdog.sh" ]; then
-        ok "守护进程已就绪: ${NAS_DIR}/nas-watchdog.sh"
+mount_storage() {
+    local base="http://127.0.0.1:5244/api" token list body
+    [[ -f $NAS_DIR/.mount-pending ]] || return 0
+    [[ -n $OPENLIST_PASS ]] || return 1
+    token=$(printf '%s' "$OPENLIST_PASS" | jq -Rs '{username:"admin",password:.}' |
+        local_request --data-binary @- "$base/auth/login" |
+        jq -er 'select(.code == 200) | .data.token | select(type == "string" and length > 0)') || return 1
+    [[ $token =~ ^[a-zA-Z0-9._+/=-]+$ ]] || return 1
+    list=$(printf 'Authorization: %s\n' "$token" | local_request -H @- "$base/admin/storage/list" |
+        jq -e 'select(.code == 200) | .data.content | select(type == "array")') || return 1
+    if ! jq -e 'any(.[]; .mount_path == "/")' <<< "$list" >/dev/null; then
+        body=$(jq -nc --arg path "$NAS_STORAGE" \
+            '{mount_path:"/",driver:"Local",order:0,cache_expiration:30,
+              addition:({root_folder_path:$path,thumbnail:false,show_hidden:true}|tojson)}') || return 1
+        printf 'Authorization: %s\n' "$token" | local_request -H @- -d "$body" "$base/admin/storage/create" |
+            jq -e '.code == 200' >/dev/null || return 1
     else
-        warn "守护进程写入异常"
+        info "保留已有根挂载"
     fi
-    return 0
+    rm -f -- "$NAS_DIR/.mount-pending"
 }
 
 deploy_boot() {
-    info "部署开机自启 ~/.termux/boot/start-nas.sh ..."
-    mkdir -p "${HOME}/.termux/boot" 2>/dev/null
-    local tmp="${NAS_DIR}/.boot.tmp"
-
-    cat > "$tmp" <<'SPEOF'
-#!/data/data/com.termux/files/usr/bin/bash
-# ============================================================
-#  my_au_nas v2.8.0  开机自启入口 (需安装 Termux:Boot)
-# ============================================================
-termux-wake-lock 2>/dev/null || true
-
-NAS_DIR="${MY_AU_NAS_DIR:-@NAS_DIR@}"
-export MY_AU_NAS_DIR="$NAS_DIR"
-mkdir -p "${NAS_DIR}/logs" 2>/dev/null
-
-if ps -A 2>/dev/null | grep -v grep | grep -q "nas-watchdog.sh"; then
-    exit 0
-fi
-
-nohup "${NAS_DIR}/nas-watchdog.sh" >> "${NAS_DIR}/logs/watchdog.log" 2>&1 &
-SPEOF
-
-    sed "s|@NAS_DIR@|${NAS_DIR}|g" "$tmp" > "${HOME}/.termux/boot/start-nas.sh" 2>/dev/null
-    rm -f "$tmp" 2>/dev/null
-    chmod 700 "${HOME}/.termux/boot/start-nas.sh" 2>/dev/null
-
-    if [ -s "${HOME}/.termux/boot/start-nas.sh" ]; then
-        ok "开机自启已就绪: ~/.termux/boot/start-nas.sh"
-    else
-        warn "开机自启写入异常"
-    fi
-
-    if command -v termux-wake-lock >/dev/null 2>&1; then
-        termux-wake-lock >/dev/null 2>&1 && ok "已获取 termux-wake-lock 防止休眠"
-    else
-        warn "termux-wake-lock 不可用（请安装 termux-tools）"
-    fi
-    return 0
+    local boot="$HOME/.termux/boot/start-nas.sh"
+    [[ ! -L $boot ]] || return 1
+    # 启动文件只含路径和模式，不含凭据；免 Root 入口即使读取旧配置也不请求 su。
+    {
+        printf '%s\n' '#!/data/data/com.termux/files/usr/bin/bash'
+        printf 'export MY_AU_NAS_DIR=%q MY_AU_BIN_DIR=%q\n' "$NAS_DIR" "$BIN_DIR"
+        printf 'nohup %q %s </dev/null >>%q 2>&1 &\n' "$WATCHDOG" "$WD_MODE" "$LOG_DIR/watchdog.log"
+    } > "$STAGE/boot" && chmod 700 "$STAGE/boot" && mv -fT "$STAGE/boot" "$boot"
 }
 
-apply_v6_guard() {
-    # NAS_V6_GUARD：仅放行公网 TLS 端口，其余维持系统默认策略
-    if [ "$HAS_ROOT" != "1" ]; then
-        return 0
-    fi
-    info "已 Root：套用 NAS_V6_GUARD ip6tables 白名单 ..."
-
-    local runner="su -c"
-    if command -v timeout >/dev/null 2>&1; then
-        runner="timeout 20 su -c"
-    fi
-
-    if $runner "ip6tables -C INPUT -p tcp --dport ${HUB_TLS_PORT} -j ACCEPT" >/dev/null 2>&1; then
-        ok "NAS_V6_GUARD 规则已存在"
-        return 0
-    fi
-
-    if $runner "ip6tables -A INPUT -p tcp --dport ${HUB_TLS_PORT} -j ACCEPT" >/dev/null 2>&1; then
-        ok "NAS_V6_GUARD 已放行 TCP ${HUB_TLS_PORT} (IPv6)"
-    else
-        warn "ip6tables 规则写入失败（可能未授权 Root），已跳过"
-    fi
-    return 0
-}
-
-no_root_notice() {
-    if [ "$HAS_ROOT" = "1" ]; then
-        return 0
-    fi
-    hr
-    say "${C_YELLOW}  [!] 当前为免 Root 模式，请知悉以下安全边界：${C_RESET}"
-    say "      · OpenList 已强制绑定 ${C_BOLD}127.0.0.1:${OP_PORT}${C_RESET}，公网无法直连 5244"
-    say "      · 光猫 / 路由器 仅需放行 ${C_BOLD}TCP ${HUB_TLS_PORT}${C_RESET} 一个端口即可安全直连"
-    say "      · 未 Root 无法使用 ip6tables，请通过路由器防火墙做 IPv6 端口白名单"
-    say "      · 全部核心功能（NAS / TLS1.3 / DDNS / Office / 影音）不受影响"
-    hr
-}
-
-# ---------------------------------------------------------------------------
-# 11. 启动服务 + 3 秒自检 + 证书指纹（模块 8）
-# ---------------------------------------------------------------------------
-start_services() {
-    info "启动 OpenList 与 grammer-hub-server ..."
-
-    if [ -x "${BIN_DIR}/openlist" ] && ! check_port "$OP_PORT"; then
-        ( cd "$OP_HOME" && nohup "${BIN_DIR}/openlist" server >> "${LOG_DIR}/openlist.log" 2>&1 & )
-        ok "OpenList 启动指令已下发 (127.0.0.1:${OP_PORT})"
-    else
-        warn "OpenList 已在运行或二进制缺失"
-    fi
-
-    if [ -x "${BIN_DIR}/grammer-hub-server" ] && ! check_port "$HUB_PORT"; then
-        ( cd "$NAS_DIR" && nohup "${BIN_DIR}/grammer-hub-server" >> "${LOG_DIR}/hub.log" 2>&1 & )
-        ok "grammer-hub-server 启动指令已下发 (0.0.0.0:${HUB_PORT})"
-    else
-        warn "hub 已在运行或二进制缺失"
-    fi
-
-    info "等待 3 秒进行自检 ..."
-    sleep 3
-    return 0
-}
-
+# Android 可能禁止读取 /proc/net/tcp。实际连接三个回环端口，鉴权端点返回 401/404 也表示 HTTP 已应答。
+# -k 只用于无凭据的本机 TLS 握手探针，不作为客户端的证书信任依据。
 self_check() {
-    hr
-    info "端口自检 ..."
-    local all_ok=1
-
-    if wait_port "$OP_PORT" 15; then
-        ok "${OP_PORT}  (OpenList) 监听正常"
-    else
-        err "${OP_PORT}  (OpenList) 未监听，请查看 ${LOG_DIR}/openlist.log"
-        all_ok=0
-    fi
-
-    if wait_port "$HUB_PORT" 15; then
-        ok "${HUB_PORT}  (HUB HTTP) 监听正常"
-    else
-        err "${HUB_PORT}  (HUB HTTP) 未监听，请查看 ${LOG_DIR}/hub.log"
-        all_ok=0
-    fi
-
-    if wait_port "$HUB_TLS_PORT" 20; then
-        ok "${HUB_TLS_PORT} (HUB HTTPS/TLS1.3) 监听正常"
-    else
-        err "${HUB_TLS_PORT} (HUB HTTPS) 未监听，请查看 ${LOG_DIR}/hub.log"
-        all_ok=0
-    fi
-
-    [ "$all_ok" = "1" ] && ok "全部端口自检通过" || warn "部分端口异常，请按上方日志排查"
-    hr
-    return 0
-}
-
-compute_fingerprint() {
-    CERT_FILE="${TLS_DIR}/server.crt"
-    CERT_FP=""
-    CERT_FP_PRETTY=""
-
-    local i=0
-    while [ "$i" -lt 20 ]; do
-        [ -f "$CERT_FILE" ] && break
-        i=$((i + 1))
-        sleep 1
+    local url i
+    validate_openlist || return 1
+    for url in "http://127.0.0.1:5244/" "http://127.0.0.1:$HUB_PORT/" "https://127.0.0.1:$HUB_TLS_PORT/"; do
+        for ((i=0; i<15; i++)); do
+            if curl -q --noproxy '*' -ks --connect-timeout 1 --max-time 2 \
+                --output /dev/null "$url"; then
+                break
+            fi
+            sleep 1
+        done
+        if (( i == 15 )); then
+            err "监听自检失败：$url"
+            return 1
+        fi
     done
-
-    if [ ! -f "$CERT_FILE" ]; then
-        warn "未找到证书 ${CERT_FILE}，跳过指纹计算"
-        return 0
-    fi
-
-    if ! command -v openssl >/dev/null 2>&1; then
-        warn "openssl 不可用，无法计算证书指纹"
-        return 0
-    fi
-
-    CERT_FP="$(openssl x509 -in "$CERT_FILE" -outform DER 2>/dev/null \
-        | sha256sum 2>/dev/null | awk '{print $1}')"
-
-    if [ -z "$CERT_FP" ]; then
-        warn "证书解析失败，请确认 ${CERT_FILE} 为有效 PEM"
-        return 0
-    fi
-
-    CERT_FP_PRETTY="$(build_fp_pretty "$CERT_FP" | tr 'a-f' 'A-F')"
-    return 0
-}
-
-detect_lan_ip() {
-    LAN_IP=""
-    LAN_IP="$(get_prop dhcp.wlan0.ipaddress)"
-    if [ -z "$LAN_IP" ]; then
-        LAN_IP="$(get_prop dhcp.eth0.ipaddress)"
-    fi
-    if [ -z "$LAN_IP" ]; then
-        LAN_IP="$(ip -4 addr show 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | grep -v 127.0.0.1 | head -n1)"
-    fi
-    if [ -z "$LAN_IP" ]; then
-        LAN_IP="127.0.0.1"
-    fi
-    return 0
+    ok "OpenList、Hub HTTP、Hub HTTPS 均已应答"
 }
 
 print_summary() {
-    detect_lan_ip
-
-    local connect_domain="未配置（可稍后在 nas.env 中补填 DDNS_HOSTNAME）"
-    if [ -n "${DDNS_HOSTNAME:-}" ] && [ "${DDNS_PROVIDER:-skip}" != "skip" ]; then
-        connect_domain="https://${DDNS_HOSTNAME}:${HUB_TLS_PORT}"
-    elif [ -n "${PUBLIC_V6:-}" ]; then
-        connect_domain="https://[${PUBLIC_V6}]:${HUB_TLS_PORT}"
+    local lan host fp="" token='***' hmac='***' pass='***'
+    lan=$(get_prop dhcp.wlan0.ipaddress) || lan=""
+    if [[ -z $lan ]]; then
+        lan=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / && !ip {split($2,a,"/"); ip=a[1]} END{print ip}') || lan=""
     fi
-
-    say ""
-    printf '%s\n' "${C_GREEN}${C_BOLD}"
-    say "  ============================================================"
-    say "     ${APP_NAME} v${VERSION}  部署完成  (免 Root · 全功能)"
-    say "  ============================================================"
-    printf '%s\n' "${C_RESET}"
-
-    say "  设备品牌   : ${DEV_FAMILY}  (${BRAND_DISP})"
-    say "  CPU 架构   : ${ARCH}"
-    if [ "$HAS_ROOT" = "1" ]; then
-        say "  Root 状态  : 已 Root"
+    host=$DDNS_HOSTNAME
+    [[ $DDNS_PROVIDER != skip ]] || host=""
+    if [[ -f $TLS_DIR/server.crt ]]; then
+        fp=$(openssl x509 -in "$TLS_DIR/server.crt" -noout -sha256 -fingerprint 2>/dev/null) || fp=""
+        fp=${fp#*=}
+    fi
+    if (( SHOW_SECRETS )); then
+        [[ -t 1 ]] || return 1
+        token=$HUB_API_TOKEN hmac=$HUB_HMAC_SECRET pass=$OPENLIST_PASS
+        warn "以下配置含明文凭据，不要截图、录屏或转发"
+        [[ -n $pass ]] || warn "旧密码未托管，请在客户端手动填写，不要重置现有账号"
     else
-        say "  Root 状态  : 未 Root —— 全部核心功能可用"
+        info "以下客户端 JSON 已脱敏，不能直接导入。本人在可信终端使用 --show-secrets 查看。"
     fi
-    hr
-
-    say "  局域网 HUB  : http://${LAN_IP}:${HUB_PORT}"
-    say "  OpenList    : http://127.0.0.1:${OP_PORT}   (仅本机，公网不可直连)"
-    say "  公网直连    : ${connect_domain}"
-    say "  放行端口    : TCP ${HUB_TLS_PORT}   (TLS 1.3，光猫/路由仅需放行此一个端口)"
-    hr
-
-    if [ -n "${CERT_FP:-}" ]; then
-        say "  ${C_BOLD}证书 SHA-256 指纹 (64 位):${C_RESET}"
-        say "  ${C_MAGENTA}${CERT_FP}${C_RESET}"
-        say "  分段显示:"
-        say "  ${C_CYAN}${CERT_FP_PRETTY}${C_RESET}"
-        say "  证书路径: ${TLS_DIR}/server.crt"
-    else
-        say "  证书指纹   : 未获取（服务首次签发自签证书后可重跑本脚本）"
-    fi
-    hr
-
-    say "  ${C_BOLD}HUB_API_TOKEN${C_RESET}   : ${HUB_API_TOKEN:-（读取失败）}"
-    say "  ${C_BOLD}HUB_HMAC_SECRET${C_RESET} : ${HUB_HMAC_SECRET:-（读取失败）}"
-    say "  ${C_BOLD}OpenList 账号${C_RESET}     : ${OPENLIST_USER:-admin} / ${OPENLIST_PASS:-（见控制台输出）}"
-    hr
-
-    say "  配置文件   : ${NAS_DIR}/nas.env   (chmod 600)"
-    say "  守护进程   : ${NAS_DIR}/nas-watchdog.sh"
-    say "  开机自启   : ~/.termux/boot/start-nas.sh   (需安装 Termux:Boot App)"
-    say "  运行日志   : ${LOG_DIR}/hub.log 与 ${LOG_DIR}/openlist.log"
-    say ""
+    [[ -n $fp ]] || warn "未读到证书指纹，请通过可信渠道核对后再配对"
+    # 用标准输入而非进程参数传递敏感值；所有字符串由 jq 处理转义。
+    printf '%s\n' "$token" "$hmac" "$pass" | jq -Rn --arg lan "$lan" --arg host "$host" \
+        --argjson http "$HUB_PORT" --argjson tls "$HUB_TLS_PORT" --arg cert "$fp" \
+        '[inputs] as $s | {terminalName:"My Home NAS",pcName:"Windows 电脑",lanHost:$lan,
+         publicHost:$host,hubPort:$http,hubTlsPort:$tls,hubToken:$s[0],hubHmacSecret:$s[1],
+         nasPort:5244,nasUsername:"admin",nasPassword:$s[2],certSha256:$cert}' || return 1
+    say "本机 OpenList：127.0.0.1:5244；Hub HTTP：$HUB_PORT；公网仅按需放行 TCP $HUB_TLS_PORT"
+    say "私有配置：$NAS_DIR/nas.env；日志：$LOG_DIR/openlist.log、$LOG_DIR/home-hub.log"
 }
 
-# ---------------------------------------------------------------------------
-# 12. 品牌专属免 Root 防杀后台指引 + Android 12+ 幽灵进程解除
-# ---------------------------------------------------------------------------
 print_brand_guide() {
     hr
     say "${C_BOLD}【${DEV_FAMILY} 专属免 Root 防杀后台设置】${C_RESET}"
@@ -1099,53 +566,40 @@ print_brand_guide() {
     esac
 
     hr
-    say "${C_BOLD}【Android 12+ 幽灵进程 (Phantom Process) 解除命令】${C_RESET}"
-    say "  Android 12 起系统会限制父进程的子进程数量，Termux 多服务易被误杀。"
-    say "  在电脑上用 ADB 连接手机后执行（只需一次，重启不会丢）："
-    say ""
-    say "  ${C_CYAN}adb shell settings put global settings_enable_monitor_phantom_procs false${C_RESET}"
-    say "  ${C_CYAN}adb shell device_config put activity_manager max_phantom_processes 2147483647${C_RESET}"
-    say ""
-    say "  验证是否生效："
-    say "  ${C_CYAN}adb shell device_config get activity_manager max_phantom_processes${C_RESET}"
-    say "  ${C_CYAN}adb shell settings get global settings_enable_monitor_phantom_procs${C_RESET}"
-    say ""
-    say "  ${C_GREEN}提示：以上命令仅关闭系统对 Termux 子进程的误杀机制，不影响免 Root 可行性与系统安全。${C_RESET}"
-    hr
 }
 
-# ---------------------------------------------------------------------------
-# 13. 主流程
-# ---------------------------------------------------------------------------
 main() {
-    banner
-    check_env
+    parse_args "$@"
     report_device
-    switch_tuna
+    [[ $PREFIX == /data/data/com.termux/files/usr && -d $PREFIX ]] || die "请在 Termux 中运行"
     install_pkgs
+    prepare_layout
+    deploy_watchdog || die "无法部署统一看门狗"
+    if (( ! NEW_DATA )); then
+        validate_openlist || die "已有 OpenList 配置不满足回环限制或不完整，已保留原文件，请先核查"
+    fi
     setup_storage
-    resolve_assets
-    install_binaries
-    init_openlist
-    configure_ddns
-    configure_wol
-    write_env
-    deploy_watchdog
-    deploy_boot
-    apply_v6_guard
-    no_root_notice
-    start_services
-    self_check
-    compute_fingerprint
-    print_summary
+    install_binaries || die "下载、解压或二进制校验失败"
+    write_env || die "凭据生成或配置校验失败，拒绝继续"
+    load_nas_env || die "nas.env 校验失败，拒绝使用空凭据或弱化安全设置"
+    WD_MODE=""
+    if (( NO_ROOT )); then
+        NAS_V6_GUARD=0
+        WD_MODE=--no-root
+    elif (( ENABLE_GUARD )) && [[ $NAS_V6_GUARD != 1 ]]; then
+        die "保留现有配置，请核对 nas.env 中的 NAS_V6_GUARD 开关"
+    fi
+    init_openlist || die "OpenList 初始化或回环检查失败"
+    apply_v6_guard || die "NAS_V6_GUARD 应用失败，未启动服务"
+    # 已运行的实例由文件锁保护；不使用 pkill，不强行重启旧服务。
+    MY_AU_NAS_DIR="$NAS_DIR" MY_AU_BIN_DIR="$BIN_DIR" nohup "$WATCHDOG" $WD_MODE \
+        </dev/null >> "$LOG_DIR/watchdog.log" 2>&1 8>&- &
+    self_check || die "自检未通过，详见 $LOG_DIR"
+    mount_storage || die "OpenList 登录或挂载失败，修复后重跑，无须重置"
+    deploy_boot || die "Termux:Boot 启动项写入失败"
+    print_summary || die "客户端 JSON 生成失败"
     print_brand_guide
-
-    say ""
-    say "${C_GREEN}完成。如需重跑本脚本，直接执行： bash auto-setup-android.sh${C_RESET}"
-    say "${C_YELLOW}若需查看实时日志： tail -f ${LOG_DIR}/hub.log${C_RESET}"
-    say ""
-    return 0
+    ok "Termux 部署完成；开机自启需要 Termux:Boot。"
 }
 
 main "$@"
-exit 0

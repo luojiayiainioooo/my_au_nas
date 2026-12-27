@@ -121,6 +121,11 @@ import kotlin.coroutines.resume
 import java.io.File
 import kotlin.math.roundToInt
 
+/**
+ * PDF 阅读器有两条路径：远端按页取图，或对本地可定位文件使用 PdfRenderer。
+ * 两者复用页码、缩放和位图缓存，但网络预取不能挤占本地原生渲染队列。
+ * 单并发限制的是同一时刻执行的任务数，不要求固定线程；打开、绘制、关闭都要避免交叉执行。
+ */
 private val PdfDispatcher = Dispatchers.IO.limitedParallelism(1)
 private val CloudPdfHttpClient by lazy {
     SharedHttpPool.newClient(connectSec = 8, readSec = 20, writeSec = 20, forceHttp1 = true)
@@ -202,6 +207,7 @@ private fun deriveHubBaseUrl(fileUrl: String): String? {
     }.getOrNull()
 }
 
+/** 先获取页数和宽高比，未出图时据此预留版面。这里是同步请求，由上层 IO 协程调用。 */
 private fun fetchCloudPdfMeta(
     hubBaseUrl: String,
     nasRelPath: String,
@@ -229,6 +235,10 @@ private fun fetchCloudPdfMeta(
     }.getOrNull()
 }
 
+/**
+ * 一次只请求一页。普通页宽 900，高清页宽 1600；磁盘键带宽度，避免放大时误用低清图。
+ * 先查磁盘，缺页才发请求。网络响应在回调内关闭，位图解码放到计算线程，失败交给页面重试。
+ */
 private suspend fun fetchCloudPdfPage(cloud: CloudPdfSource, index: Int, highRes: Boolean): Bitmap? {
     if (index !in 0 until cloud.pageCount) return null
     val w = if (highRes) 1600 else 900
@@ -246,6 +256,7 @@ private suspend fun fetchCloudPdfPage(cloud: CloudPdfSource, index: Int, highRes
     val url = "${cloud.hubBaseUrl}/api/nas/pdf/page?path=$enc&page=$index&w=$w"
     val call = CloudPdfHttpClient.newCall(Request.Builder().url(url).get().build())
     val bytes = suspendCancellableCoroutine<ByteArray?> { cont ->
+        // 快速翻页或切换文档时，把协程取消传给 OkHttp，避免旧页面继续占用移动网络带宽。
         cont.invokeOnCancellation { runCatching { call.cancel() } }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -283,6 +294,10 @@ private suspend fun fetchCloudPdfPage(cloud: CloudPdfSource, index: Int, highRes
     }
 }
 
+/**
+ * 一次阅读会话的资源持有者。缓存按实际分配的字节计费，而非按页数计费，防止大图挤爆内存。
+ * 关闭时先断开 UI 对旧源的引用，再把旧句柄的局部快照交给串行队列，避免延迟清理误关新文档。
+ */
 private class PdfHolder {
     // 仅读写于主线程。渲染器关闭或重载时同步失效，避免旧页覆盖新文档。
     val pages = object : LruCache<String, Bitmap>(80 * 1024 * 1024) {
@@ -301,6 +316,8 @@ private class PdfHolder {
         renderer = null
         pfd = null
         if (r != null || p != null) {
+            // 页面作用域可能已取消，释放动作不能跟着丢失。先关渲染器，再尝试关闭描述符；
+            // PdfRenderer 正常关闭时已接管描述符，这里也要覆盖只打开了描述符的情况。
             CoroutineScope(PdfDispatcher).launch {
                 runCatching { r?.close() }
                 runCatching { p?.close() }
@@ -577,6 +594,8 @@ fun PdfPreviewDialog(
             fileUrl.startsWith("https://", ignoreCase = true)
     }
 
+    // 地址、路径或主动刷新代次变化时，Compose 取消旧加载并重置状态。先查可用本地副本，
+    // 再尝试云端按页加载，最后才整本下载；进度完成不等于每一页都已缓存。
     LaunchedEffect(fileUrl, fullPath, reloadNonce) {
         holder.close()
         editFile = null
@@ -644,7 +663,9 @@ fun PdfPreviewDialog(
                     return@withContext LoadedPdfSource(localFile)
                 }
 
-                // 2.5) 超大远程 PDF（≥4MB）优先走服务端按页流式秒开：进场前最多 4.5s 4 路并发预加载连续 6 页，进场即丝滑
+                // 2.5) 远端文件 ≥ 4 MiB 或大小未知时优先按页取图。5G 下打开 200 MB PDF 的关键
+                // 是让首屏只依赖元数据与少量页面，而非先拉完整本书。元数据不可用才进入下方整文件兜底。
+                // 隐私文件传入空磁盘目录，仍允许当前阅读会话复用内存中的页面。
                 if (isRemoteHttp && fullPath.isNotBlank() && (remoteSize >= 4L * 1024L * 1024L || remoteSize < 0L)) {
                     val hubBase = deriveHubBaseUrl(fileUrl)
                     if (!hubBase.isNullOrBlank()) {
@@ -657,6 +678,9 @@ fun PdfPreviewDialog(
                             val totalPre = preloadPages.size.coerceAtLeast(1)
                             val donePre = AtomicInteger(0)
                             loadingHint = "正在预加载阅读缓冲 0/$totalPre 页…"
+                            // 从指定页或上次阅读位置起预热至多 6 页，最多 4 路并行。
+                            // 4.5 秒只约束本轮预热，不包括元数据请求；超时后可见页仍能按需补取。
+                            // 计数表示已完成的尝试，不把失败页当成缓存命中。
                             withTimeoutOrNull(4500L) {
                                 coroutineScope {
                                     val sem = Semaphore(4)
@@ -758,27 +782,48 @@ fun PdfPreviewDialog(
             if (file == null || !file.exists() || file.length() <= 0L) {
                 error("PDF 文件为空或下载失败")
             }
-            openedPfd = withContext(Dispatchers.IO) {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            }
-            val renderer = withContext(PdfDispatcher) { PdfRenderer(openedPfd) }
-            if (renderer.pageCount <= 0) {
-                CoroutineScope(PdfDispatcher).launch {
-                    runCatching { renderer.close() }
-                    runCatching { openedPfd.close() }
+            // 本地路径必须提供可随机访问的只读 ParcelFileDescriptor；云端取图在上方已经返回。
+            // 在确认页数有效、会话仍打开之前，临时句柄由加载逻辑负责，成功后才转交 holder。
+            var openedRenderer: PdfRenderer? = null
+            try {
+                openedPfd = withContext(Dispatchers.IO) {
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 }
-                error("PDF 文件无有效页面或已损坏")
-            }
-            if (holder.closed) {
-                CoroutineScope(PdfDispatcher).launch {
-                    runCatching { renderer.close() }
-                    runCatching { openedPfd.close() }
+                val renderer = withContext(PdfDispatcher) { PdfRenderer(openedPfd) }
+                openedRenderer = renderer
+                if (renderer.pageCount <= 0) {
+                    openedRenderer = null
+                    CoroutineScope(PdfDispatcher).launch {
+                        runCatching { renderer.close() }
+                        runCatching { openedPfd.close() }
+                    }
+                    error("PDF 文件无有效页面或已损坏")
                 }
-            } else {
-                holder.pfd = openedPfd
-                holder.renderer = renderer
-                editFile = file
-                pageCount = renderer.pageCount
+                if (holder.closed) {
+                    openedRenderer = null
+                    CoroutineScope(PdfDispatcher).launch {
+                        runCatching { renderer.close() }
+                        runCatching { openedPfd.close() }
+                    }
+                } else {
+                    openedRenderer = null
+                    holder.pfd = openedPfd
+                    holder.renderer = renderer
+                    editFile = file
+                    pageCount = renderer.pageCount
+                }
+            } catch (ce: CancellationException) {
+                val r = openedRenderer
+                val p = openedPfd
+                if (r != null) {
+                    CoroutineScope(PdfDispatcher).launch {
+                        runCatching { r.close() }
+                        runCatching { p?.close() }
+                    }
+                } else {
+                    runCatching { p?.close() }
+                }
+                throw ce
             }
         } catch (ce: CancellationException) {
             runCatching { openedPfd?.close() }
@@ -1786,7 +1831,7 @@ private fun PdfCanvas(
     modifier: Modifier,
 ) {
     val rowCount = listRowCount(pageCount, dualPageMode)
-    // 云端秒开模式：跟随当前视口自动预取接下来 4 页 + 上 1 页，向下滑动 0ms 直接贴图
+    // 视口预取：以首个可见行的第一页为锚点，向后取 8 页、向前取 1 页；双页模式按行换算。
     if (cloudStream != null && renderer == null) {
         val anchorPage by remember(listState, dualPageMode) {
             derivedStateOf {
@@ -1794,6 +1839,8 @@ private fun PdfCanvas(
                 base.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             }
         }
+        // 锚点变化即取消上一批，停稳 60 ms 后才排队。先过滤越界和命中项，拿到三个许可之一
+        // 后再次查缓存，减少等待期间可见页已加载造成的重复请求。此限额只针对这批预取。
         LaunchedEffect(cloudStream, anchorPage) {
             delay(60L)
             val targets = listOf(
@@ -1939,6 +1986,8 @@ private fun PdfPageImage(
     }
     var failed by remember(holder, renderer, cloudStream, key) { mutableStateOf(false) }
     var retryNonce by remember(holder, renderer, cloudStream, key) { mutableIntStateOf(0) }
+    // 页面离屏、切换清晰度或点击重试都会改变任务生命周期。网络请求支持主动取消；
+    // 本地原生绘制不能保证中途打断，因此返回后还要比较源对象身份，禁止旧图写回新文档。
     LaunchedEffect(holder, renderer, cloudStream, key, retryNonce) {
         if (bitmap != null) return@LaunchedEffect
         failed = false
@@ -1996,6 +2045,11 @@ private fun PdfPageImage(
     }
 }
 
+/**
+ * 单页原生绘制只在串行队列执行。openPage 成功后，即便尺寸无效、渲染抛错或提前返回，
+ * finally 也要释放 Page，之后才允许打开下一页或关闭 PdfRenderer。取消异常继续向上传递。
+ * 仅回收尚未交给 UI 的中间位图；已经进入缓存的图片可能仍被屏幕引用。
+ */
 private fun renderPage(holder: PdfHolder, renderer: PdfRenderer, index: Int, highRes: Boolean): Bitmap? {
     if (holder.closed || holder.renderer !== renderer) return null
     return try {

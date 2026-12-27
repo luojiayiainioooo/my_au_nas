@@ -1,13 +1,15 @@
+//! 维护回收站记录与保留策略。预览不是删除许可，执行前必须重读状态并重新排除隐私、暂存和待确认项。
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-static META_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static META_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrashRecord {
@@ -66,26 +68,12 @@ impl Serialize for EligibleItem {
     }
 }
 
-fn home_dir() -> PathBuf {
-    if let Ok(home) = env::var("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home);
-        }
-    }
-    if let Ok(home) = env::var("USERPROFILE") {
-        if !home.is_empty() {
-            return PathBuf::from(home);
-        }
-    }
-    PathBuf::from(".")
-}
-
 pub fn default_trash_meta_path() -> PathBuf {
-    home_dir().join("nas-service").join("trash_meta.json")
+    crate::paths::service_dir().join("trash_meta.json")
 }
 
 fn default_nas_root() -> PathBuf {
-    PathBuf::from(crate::nas_ops::NAS_ROOT)
+    crate::paths::nas_root().to_path_buf()
 }
 
 fn now_ms() -> i64 {
@@ -111,7 +99,7 @@ fn compute_retention_ms(retention_days: u32) -> Result<i64, String> {
         .ok_or_else(|| "retention overflow".to_string())
 }
 
-fn validate_trash_name(trash_name: &str) -> Result<(), String> {
+pub(crate) fn validate_trash_name(trash_name: &str) -> Result<(), String> {
     if trash_name.is_empty() {
         return Err("trash_name must not be empty".to_string());
     }
@@ -172,6 +160,13 @@ fn path_size(path: &Path) -> u64 {
     }
 }
 
+/// 隐私标记可能晚于删除操作。旧记录在列出、预览和真正清理时都要重新检查。
+fn protected_record(dir: &str, name: &str) -> bool {
+    name.contains(['/', '\\', '\0']) || matches!(name, "." | "..")
+        || crate::nas_ops::is_path_always_protected(dir)
+        || crate::nas_ops::is_path_always_protected(&format!("{}/{name}", dir.trim_end_matches('/')))
+}
+
 fn collect_eligible_items(
     nas_root: &Path,
     store: &TrashMetaStore,
@@ -224,7 +219,7 @@ fn collect_eligible_items(
             continue;
         }
 
-        if crate::nas_ops::is_path_always_protected(&record.original_dir) {
+        if protected_record(&record.original_dir, &record.original_name) {
             continue;
         }
 
@@ -253,7 +248,7 @@ pub fn list_trash_meta_in(meta_path: &Path) -> Result<Value, String> {
     let records: Vec<TrashRecord> = store
         .records
         .values()
-        .filter(|rec| !crate::nas_ops::is_path_always_protected(&rec.original_dir))
+        .filter(|rec| !protected_record(&rec.original_dir, &rec.original_name))
         .cloned()
         .collect();
 
@@ -299,7 +294,13 @@ pub fn upsert_trash_record_in(
 ) -> Result<Value, String> {
     validate_trash_name(trash_name)?;
 
+    // 【P0 安全边界】入口即拒绝：受保护 / 隐私目录下的文件不允许写入回收站元数据，
+    // 否则元数据（含原始目录与文件名）会经 /api/nas/trash/meta 泄露隐私目录文件名。
+    // 同时校验「原目录」与「原目录/原文件名」两种形态，Fail-Closed。
     let _guard = META_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if protected_record(original_dir, original_name) {
+        return Err("受保护或隐私目录的记录禁止写入回收站元数据".to_string());
+    }
 
     let mut store = load_store(meta_path)?;
     let now = now_ms();
@@ -726,19 +727,30 @@ mod tests {
         )
         .is_err());
 
-        // retention_days=0 explicitly rejected
+        // 保留期为 0 的配置必须拒绝。
         assert!(set_cleanup_policy_in(&meta_path, true, 0).is_err());
         assert!(set_cleanup_policy_in(&meta_path, true, 1).is_err());
         assert!(set_cleanup_policy_in(&meta_path, true, 7).is_ok());
         assert!(set_cleanup_policy_in(&meta_path, false, 90).is_ok());
 
-        // preview/execute also reject invalid retention
+        // 预览和执行也必须独立校验保留期。
         assert!(preview_expired_cleanup_in(&meta_path, &nas_root, 0).is_err());
         assert!(preview_expired_cleanup_in(&meta_path, &nas_root, 1).is_err());
         assert!(execute_expired_cleanup_in(&meta_path, &nas_root, 0).is_err());
         assert!(execute_expired_cleanup_in(&meta_path, &nas_root, 1).is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_name_cannot_enter_metadata() {
+        let root = test_root("protected_name");
+        let path = root.join("trash_meta.json");
+        for (dir, name) in [("/docs", "private.vault.zip"), ("/.TRASH", "x"), ("/", ".nas_trash")] {
+            assert!(upsert_trash_record_in(&path, "old", dir, name, "op", "dev", "active").is_err());
+        }
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -755,10 +767,11 @@ mod tests {
         }
 
         if let Some(p) = protected_dir {
-            upsert_trash_record_in(
+            // 入口校验后，受保护目录的记录根本写不进去（P0 修复回归测试）
+            assert!(upsert_trash_record_in(
                 &meta_path, "prot.txt", p, "prot.txt", "op", "dev", "active",
             )
-            .unwrap();
+            .is_err());
             upsert_trash_record_in(
                 &meta_path,
                 "safe.txt",
@@ -827,9 +840,7 @@ mod tests {
         let meta_path = root.join("trash_meta.json");
         let nas_root = root.join("nas");
 
-        // Because validation happens first, these all return Err (invalid
-        // retention_days) rather than the overflow error.  Directly exercise
-        // the helper to verify the checked_mul guard.
+        // 接口先检查天数白名单，乘法溢出保护需要直接调用计算函数验证。
         assert!(validate_retention_days(u32::MAX).is_err());
         assert!(validate_retention_days(0).is_err());
 

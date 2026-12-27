@@ -1,3 +1,4 @@
+//! 动态域名更新。取不到可用的公网地址时不提交变更；日志与状态返回前须移除凭据。
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
@@ -42,40 +43,125 @@ impl DdnsManager {
         }
     }
 
+    /// 解析 `/proc/net/if_inet6` 或 Android `/system/bin/ip -6 -o addr show scope global` 获取稳定的永久公网 IPv6
+    /// 严格排除 `temporary` 临时隐私地址与 `deprecated` 废弃地址，并优先家庭宽带 `wlan*`/`eth*`（避开蜂窝 `rmnet*`）
     pub fn detect_stable_ipv6() -> Option<String> {
-        let text = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
-        let mut best: Option<(u8, String)> = None;
-        for line in text.lines() {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() < 6 || f[3] != "00" {
-                continue;
-            }
-            let addr32 = f[0];
-            if addr32.len() != 32 {
-                continue;
-            }
-            let mut bytes = [0u8; 16];
-            for i in 0..16 {
-                match u8::from_str_radix(&addr32[i * 2..i * 2 + 2], 16) {
-                    Ok(b) => bytes[i] = b,
-                    Err(_) => return None,
+        if let Ok(text) = std::fs::read_to_string("/proc/net/if_inet6") {
+            let mut best: Option<(u8, String)> = None;
+            for line in text.lines() {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() < 6 || f[3] != "00" {
+                    continue;
+                }
+                let addr32 = f[0];
+                if addr32.len() != 32 {
+                    continue;
+                }
+                let mut bytes = [0u8; 16];
+                let mut ok = true;
+                for i in 0..16 {
+                    match u8::from_str_radix(&addr32[i * 2..i * 2 + 2], 16) {
+                        Ok(b) => bytes[i] = b,
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let mut segs = [0u16; 8];
+                for i in 0..8 {
+                    segs[i] = ((bytes[2 * i] as u16) << 8) | bytes[2 * i + 1] as u16;
+                }
+                if (segs[0] & 0xe000) != 0x2000 {
+                    continue;
+                }
+                let flags = u8::from_str_radix(f[4], 16).unwrap_or(0);
+                let temporary = (flags & 0x01) != 0;
+                let deprecated = (flags & 0x20) != 0;
+                if temporary || deprecated {
+                    continue;
+                }
+                let iface = f[5];
+                let mut score: u8 = if iface.starts_with("wlan") || iface.starts_with("eth") {
+                    0
+                } else if iface.starts_with("rmnet") || iface.starts_with("ccmni") {
+                    10
+                } else {
+                    4
+                };
+                if !addr32.to_ascii_lowercase().contains("fffe") {
+                    score += 1;
+                }
+                let ip = Ipv6Addr::from(segs).to_string();
+                match &best {
+                    Some((s, _)) if *s <= score => {}
+                    _ => best = Some((score, ip)),
                 }
             }
-            let mut segs = [0u16; 8];
-            for i in 0..8 {
-                segs[i] = ((bytes[2 * i] as u16) << 8) | bytes[2 * i + 1] as u16;
+            if let Some((_, ip)) = best {
+                return Some(ip);
             }
-            if (segs[0] & 0xe000) != 0x2000 {
+        }
+
+        // Android 10+ SELinux 禁止非 Root 读 /proc/net/if_inet6，尝试通过系统 ip 命令（含可选 su）读取永久地址
+        let cmd_out = std::process::Command::new("/system/bin/ip")
+            .args(["-6", "-o", "addr", "show", "scope", "global"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success() && !o.stdout.is_empty())
+            .or_else(|| {
+                std::process::Command::new("su")
+                    .args(["-c", "/system/bin/ip -6 -o addr show scope global"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success() && !o.stdout.is_empty())
+            });
+        if let Some(out) = cmd_out {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return Self::parse_ip_addr_output(&text);
+        }
+        None
+    }
+
+    /// 解析 `ip -6 -o addr show scope global` 输出，过滤 temporary/deprecated 并优先 wlan/eth 永久地址
+    fn parse_ip_addr_output(text: &str) -> Option<String> {
+        let mut best: Option<(u8, String)> = None;
+        for line in text.lines() {
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            if tokens.len() < 4 {
                 continue;
             }
-            let flags = u8::from_str_radix(f[4], 16).unwrap_or(0);
-            let temporary = (flags & 0x01) != 0;
-            let deprecated = (flags & 0x20) != 0;
-            let mut score = (deprecated as u8) * 4 + (temporary as u8) * 2;
-            if !addr32.to_ascii_lowercase().contains("fffe") {
-                score += 1;
+            let iface = tokens[1];
+            let Some(inet6_pos) = tokens.iter().position(|&t| t == "inet6") else {
+                continue;
+            };
+            let Some(cidr) = tokens.get(inet6_pos + 1) else {
+                continue;
+            };
+            let ip_str = cidr.split('/').next().unwrap_or("");
+            let Ok(addr) = ip_str.parse::<Ipv6Addr>() else {
+                continue;
+            };
+            if (addr.segments()[0] & 0xe000) != 0x2000 {
+                continue;
             }
-            let ip = Ipv6Addr::from(segs).to_string();
+            if tokens.iter().any(|&t| t == "temporary" || t == "deprecated" || t == "tentative") {
+                continue;
+            }
+            let mut score: u8 = if iface.starts_with("wlan") || iface.starts_with("eth") {
+                0
+            } else if iface.starts_with("rmnet") || iface.starts_with("ccmni") {
+                10
+            } else {
+                4
+            };
+            if !tokens.iter().any(|&t| t == "mngtmpaddr") {
+                score += 2;
+            }
+            let ip = addr.to_string();
             match &best {
                 Some((s, _)) if *s <= score => {}
                 _ => best = Some((score, ip)),
@@ -88,6 +174,7 @@ impl DdnsManager {
         if let Some(ip) = Self::detect_stable_ipv6() {
             return Some(ip);
         }
+        // 无 Root 且无法枚举本机网卡时的兜底探针
         let resp = http
             .get("https://api6.ipify.org")
             .timeout(Duration::from_secs(6))
@@ -277,5 +364,19 @@ impl DdnsManager {
                 tokio::time::sleep(Duration::from_secs(120)).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_address_only_and_redacted_errors() {
+        let report = "1: wlan0 inet6 fe80::1/64 scope link\n\
+                      2: wlan0 inet6 2001:db8::2/64 scope global temporary\n\
+                      3: wlan0 inet6 2001:db8::3/64 scope global";
+        assert_eq!(DdnsManager::parse_ip_addr_output(report).as_deref(), Some("2001:db8::3"));
+        assert_eq!(sanitize_secret("error example", "example"), "error ***");
     }
 }

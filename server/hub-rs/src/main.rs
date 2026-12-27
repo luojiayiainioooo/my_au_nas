@@ -1,8 +1,20 @@
+//! Hub 启动与业务路由。LAN 和 TLS 共享路由表，分别绑定带入口策略的统一鉴权层。
+//! 需要磁盘遍历、外部进程或同步锁的任务交给阻塞线程，避免占住网络工作线程。
+mod auth;
+mod backup;
+mod dedup;
+mod dropbox;
+mod grants;
+mod mcp;
+mod process;
+mod proxy;
+mod share;
 mod ai_events;
 mod ddns;
 mod fts;
 mod health_history;
 mod nas_ops;
+mod paths;
 mod reading_sync;
 mod security;
 mod space_analyzer;
@@ -11,9 +23,9 @@ mod trash_meta;
 mod versions;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::middleware::{self, Next};
+use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -37,22 +49,14 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tokio_stream::StreamExt;
 
 use crate::ddns::DdnsManager;
-use crate::nas_ops::{OfflineManager, NAS_ROOT};
-use crate::security::{constant_time_eq, ensure_tls_cert, sha256_hex, verify_hmac_signature, SecurityGuard};
-use crate::suite::{is_local_port_open, BIN_DIR, HOME_DIR};
+use crate::nas_ops::OfflineManager;
+use crate::security::{ensure_tls_cert, SecurityGuard};
+use crate::suite::is_local_port_open;
 
 const PORT: u16 = 5245;
 const DEFAULT_TLS_PORT: u16 = 29443;
-const BATTERY_PRIV_DIR: &str = "/data/local/tmp/my_au_nas";
-const BATTERY_POLICY_FILE: &str = "/data/local/tmp/my_au_nas/oppo_battery_policy.json";
-const BATTERY_POLICY_LEGACY_FILE: &str = "/data/local/tmp/oppo_battery_policy.json";
-const BATTERY_PID_FILE: &str = "/data/local/tmp/my_au_nas/oppo-root-guard.pid";
-const BATTERY_STATE_FILE: &str = "/data/local/tmp/oppo_battery_guard.json";
-const CHARGE_NODE_CANDIDATES: &[&str] = &[
-    "/sys/devices/virtual/oplus_chg/battery/mmi_charging_enable",
-    "/sys/class/power_supply/battery/mmi_charging_enable",
-    "/sys/class/power_supply/battery/charging_enabled",
-];
+use paths::{BATTERY_PID_FILE, BATTERY_POLICY_FILE, BATTERY_POLICY_LEGACY_FILE,
+    BATTERY_PRIV_DIR, BATTERY_STATE_FILE, CHARGE_NODE_CANDIDATES};
 
 #[derive(Clone)]
 struct AppState {
@@ -71,7 +75,7 @@ struct AppState {
 }
 
 fn env_file() -> PathBuf {
-    PathBuf::from(HOME_DIR).join("nas-service").join("nas.env")
+    crate::paths::service_dir().join("nas.env")
 }
 
 // 单文件快照。命中只查元数据，替换文件或读取中发生变化时不复用旧值。
@@ -151,45 +155,6 @@ fn expected_token() -> String {
         .unwrap_or_default()
 }
 
-fn check_auth_header_only(headers: &HeaderMap) -> bool {
-    let expected = expected_token();
-    if expected.is_empty() {
-        return false;
-    }
-    if let Some(v) = headers.get("x-hub-token").and_then(|x| x.to_str().ok()) {
-        if constant_time_eq(v.trim(), &expected) {
-            return true;
-        }
-    }
-    if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|x| x.to_str().ok()) {
-        if constant_time_eq(v.trim(), &format!("Bearer {expected}")) {
-            return true;
-        }
-    }
-    false
-}
-
-fn check_auth(headers: &HeaderMap, _q: &HashMap<String, String>) -> bool {
-    let expected = expected_token();
-    // Fail-Closed：未配置 HUB_API_TOKEN 时默认拒绝一切请求，并禁止 URL ?token= 明文传参
-    if expected.is_empty() {
-        return false;
-    }
-    if check_auth_header_only(headers) {
-        return true;
-    }
-    if let Some(cookie) = headers.get(header::COOKIE).and_then(|x| x.to_str().ok()) {
-        for part in cookie.split(';') {
-            if let Some(val) = part.trim().strip_prefix("hub_token=") {
-                if constant_time_eq(val, &expected) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 fn extract_vault_session(headers: &HeaderMap) -> Option<&str> {
     headers.get("x-vault-session").and_then(|v| v.to_str().ok())
 }
@@ -200,46 +165,6 @@ fn vault_forbidden() -> Response {
         Json(json!({"code": 403, "error": "隐私文件夹未解锁", "message": "隐私文件夹未解锁"})),
     )
         .into_response()
-}
-
-fn normalize_url_path(p: &str) -> String {
-    let decoded = urlencoding_decode_lossy(&urlencoding_decode_lossy(p));
-    let normalized_sep = decoded.replace('\\', "/");
-    let mut segs: Vec<&str> = Vec::new();
-    for seg in normalized_sep.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                segs.pop();
-            }
-            s => segs.push(s),
-        }
-    }
-    if segs.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", segs.join("/"))
-    }
-}
-
-fn unauthorized() -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response()
-}
-
-// 保留原有提取器顺序，尤其是 JSON 解析失败必须先于处理函数内的鉴权返回。
-macro_rules! authenticated {
-    ($name:ident($headers:ident, $query:ident $(, $($body:tt)+)?) $handler:block) => {
-        async fn $name(
-            $headers: HeaderMap,
-            Query($query): Query<HashMap<String, String>>,
-            $($($body)+,)?
-        ) -> Response {
-            if !check_auth(&$headers, &$query) {
-                return unauthorized();
-            }
-            $handler
-        }
-    };
 }
 
 enum ErrorFormat {
@@ -322,13 +247,11 @@ fn ping_pc(ip: &str, timeout_s: u32) -> (bool, Option<f64>) {
 }
 
 fn get_storage_info() -> Value {
-    let path = if Path::new(NAS_ROOT).exists() {
-        NAS_ROOT
-    } else {
-        "/storage/emulated/0"
-    };
-    let Ok(cpath) = CString::new(path) else {
-        return json!({"path": NAS_ROOT, "total_gb": 0, "used_gb": 0, "free_gb": 0, "percent": 0});
+    use std::os::unix::ffi::OsStrExt;
+    let root = paths::nas_root();
+    let path = if root.exists() { root } else { root.parent().unwrap_or(root) };
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return json!({"path": crate::paths::nas_root().to_string_lossy(), "total_gb": 0, "used_gb": 0, "free_gb": 0, "percent": 0});
     };
     unsafe {
         let mut st: libc::statvfs = std::mem::zeroed();
@@ -347,7 +270,7 @@ fn get_storage_info() -> Value {
                 0.0
             };
             return json!({
-                "path": NAS_ROOT,
+                "path": crate::paths::nas_root().to_string_lossy(),
                 "total_gb": total_gb,
                 "used_gb": used_gb,
                 "free_gb": free_gb,
@@ -355,16 +278,22 @@ fn get_storage_info() -> Value {
             });
         }
     }
-    json!({"path": NAS_ROOT, "total_gb": 0, "used_gb": 0, "free_gb": 0, "percent": 0})
+    json!({"path": crate::paths::nas_root().to_string_lossy(), "total_gb": 0, "used_gb": 0, "free_gb": 0, "percent": 0})
+}
+
+// 守护脚本版本可能比 Hub 旧；仅补缺失字段，不丢失脚本新增的诊断信息。
+fn battery_state(raw: &str) -> Value {
+    let mut value = serde_json::from_str::<Value>(raw).ok().filter(Value::is_object)
+        .unwrap_or_else(|| json!({"capacity":null,"temp_c":null,"status":"Unknown","guard_action":"unknown"}));
+    if let Some(data) = value.as_object_mut() {
+        data.entry("charge_anomaly").or_insert(json!(""));
+        data.entry("stalled_minutes").or_insert(json!(0));
+    }
+    value
 }
 
 fn get_battery_info() -> Value {
-    if let Ok(raw) = fs::read_to_string(BATTERY_STATE_FILE) {
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            return v;
-        }
-    }
-    json!({"capacity": null, "temp_c": null, "status": "Unknown", "guard_action": "unknown"})
+    battery_state(&fs::read_to_string(BATTERY_STATE_FILE).unwrap_or_default())
 }
 
 fn find_pc_mac(env: &HashMap<String, String>) -> Option<String> {
@@ -374,7 +303,7 @@ fn find_pc_mac(env: &HashMap<String, String>) -> Option<String> {
         }
     }
     // 兼容历史 ~/wol.py 中已配置的 MAC（支持带分隔符或纯 12 位十六进制）
-    let wol_py = PathBuf::from(HOME_DIR).join("wol.py");
+    let wol_py = crate::paths::home_dir().join("wol.py");
     if let Ok(raw) = fs::read_to_string(wol_py) {
         let re_sep = Regex::new(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}").unwrap();
         if let Some(m) = re_sep.find(&raw) {
@@ -559,10 +488,10 @@ fn save_battery_policy(body: &Value) -> Value {
 }
 
 async fn get_ping() -> impl IntoResponse {
-    Json(json!({"ok": true, "service": "grammer-hub-rs", "engine": "rust_static_aarch64"}))
+    Json(json!({"ok": true, "service": "grammer-hub-rs", "version": env!("CARGO_PKG_VERSION"), "engine": "rust_static_aarch64"}))
 }
 
-authenticated!(get_status(headers, q) {
+async fn get_status() -> Response {
     let res = tokio::task::spawn_blocking(|| {
         let env = load_env();
         let ip = env
@@ -608,16 +537,12 @@ authenticated!(get_status(headers, q) {
     .unwrap_or_else(|e| json!({"error": e.to_string()}));
 
     Json(res).into_response()
-});
+}
 
 async fn get_stream(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
     let action = q.get("action").cloned().unwrap_or_default();
     if action != "wake-wait" && action != "sleep-wait" {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid action"}))).into_response();
@@ -715,10 +640,10 @@ async fn get_stream(
             }
             let t0 = Instant::now();
             send("STAGE:SLEEP_SENT|0|triggering".to_string());
-            let sleep_key = PathBuf::from(HOME_DIR)
+            let sleep_key = crate::paths::home_dir().to_path_buf()
                 .join(".ssh")
                 .join("id_ed25519_sleep_pc");
-            let known_hosts = PathBuf::from(HOME_DIR).join(".ssh").join("known_hosts");
+            let known_hosts = crate::paths::home_dir().join(".ssh").join("known_hosts");
             let bracketed = format!("[{ip}]:{port}");
             let host_pinned = fs::read_to_string(&known_hosts)
                 .map(|s| {
@@ -739,7 +664,7 @@ async fn get_stream(
                 return;
             }
             let host_check_opt = "StrictHostKeyChecking=yes";
-            let mut ssh_child = Command::new(PathBuf::from(BIN_DIR).join("ssh"))
+            let mut ssh_child = Command::new(crate::paths::bin_dir().join("ssh"))
                 .args([
                     "-T",
                     "-n",
@@ -806,12 +731,7 @@ async fn get_stream(
 
 async fn get_offline_list(
     State(st): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
     Json(st.offline.list_tasks()).into_response()
 }
 
@@ -828,12 +748,8 @@ struct OfflineAddReq {
 async fn post_offline_add(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
     Json(body): Json<OfflineAddReq>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
     if body.name.contains('/') || body.name.contains('\\') || body.name.contains("..") {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "非法文件名"}))).into_response();
     }
@@ -848,10 +764,11 @@ async fn post_offline_add(
     {
         return vault_forbidden();
     }
-    match st.offline.add_task(&body.url, &body.target_dir, &body.name) {
-        Ok(task) => Json(json!({"ok": true, "task": task})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-    }
+    // DNS 解析和目录创建都可能阻塞，不能占用仅有的两个网络线程。
+    blocking_json(ErrorFormat::Plain, move || {
+        st.offline.add_task(&body.url, &body.target_dir, &body.name)
+            .map(|task| json!({"ok": true, "task": task}))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -862,17 +779,12 @@ struct OfflineCancelReq {
 
 async fn post_offline_cancel(
     State(st): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
     Json(body): Json<OfflineCancelReq>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
-    Json(st.offline.cancel_task(&body.id)).into_response()
+    blocking_status(StatusCode::OK, move || st.offline.cancel_task(&body.id)).await
 }
 
-authenticated!(get_search(headers, q) {
+async fn get_search(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let query_s = q.get("q").cloned().unwrap_or_default();
     let dir_s = q.get("dir").cloned().unwrap_or_else(|| "/".to_string());
     let vault_hdr = headers
@@ -896,24 +808,21 @@ authenticated!(get_search(headers, q) {
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
     }
-});
+}
 
-authenticated!(get_stats(headers, q) {
+async fn get_stats(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let path_s = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
     if nas_ops::is_private_path_blocked(&path_s, extract_vault_session(&headers)) {
         return vault_forbidden();
     }
     blocking_json(ErrorFormat::Plain, move || nas_ops::get_path_stats(&path_s)).await
-});
+}
 
 async fn get_thumb(
     State(st): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let path_s = q.get("path").cloned().unwrap_or_default();
     let vault_hdr = headers.get("x-vault-session").and_then(|v| v.to_str().ok());
     if nas_ops::is_private_path_blocked(&path_s, vault_hdr) {
@@ -941,9 +850,6 @@ async fn get_pdf_meta(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let path_s = q.get("path").cloned().unwrap_or_default();
     let vault_hdr = headers.get("x-vault-session").and_then(|v| v.to_str().ok());
     if nas_ops::is_private_path_blocked(&path_s, vault_hdr) {
@@ -960,9 +866,6 @@ async fn get_pdf_page(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let path_s = q.get("path").cloned().unwrap_or_default();
     let vault_hdr = headers.get("x-vault-session").and_then(|v| v.to_str().ok());
     if nas_ops::is_private_path_blocked(&path_s, vault_hdr) {
@@ -995,9 +898,6 @@ async fn post_thumb_warmup(
     headers: HeaderMap,
     Json(body): Json<WarmupReq>,
 ) -> Response {
-    if !check_auth(&headers, &HashMap::new()) {
-        return unauthorized();
-    }
     let dir = body.path.trim().to_string();
     if !dir.is_empty() && nas_ops::is_private_path_blocked(&dir, extract_vault_session(&headers)) {
         return vault_forbidden();
@@ -1018,7 +918,7 @@ struct ExtractReq {
     password: String,
 }
 
-authenticated!(post_extract(headers, q, Json(body): Json<ExtractReq>) {
+async fn post_extract(headers: HeaderMap, Json(body): Json<ExtractReq>) -> Response {
     let vault_hdr = extract_vault_session(&headers);
     if nas_ops::is_private_path_blocked(&body.path, vault_hdr)
         || nas_ops::is_private_path_blocked(&body.target_dir, vault_hdr)
@@ -1028,7 +928,7 @@ authenticated!(post_extract(headers, q, Json(body): Json<ExtractReq>) {
     blocking_json(ErrorFormat::Password, move || {
         nas_ops::extract_archive(&body.path, &body.target_dir, &body.password)
     }).await
-});
+}
 
 #[derive(Deserialize)]
 struct CompressReq {
@@ -1042,7 +942,7 @@ struct CompressReq {
     password: String,
 }
 
-authenticated!(post_compress(headers, q, Json(body): Json<CompressReq>) {
+async fn post_compress(headers: HeaderMap, Json(body): Json<CompressReq>) -> Response {
     let vault_hdr = extract_vault_session(&headers);
     let base_trim = body.dir.trim_end_matches('/');
     if nas_ops::is_private_path_blocked(&body.dir, vault_hdr)
@@ -1058,7 +958,7 @@ authenticated!(post_compress(headers, q, Json(body): Json<CompressReq>) {
     blocking_json(ErrorFormat::Plain, move || {
         nas_ops::compress_items(&body.dir, &body.names, &body.output_name, &body.password)
     }).await
-});
+}
 
 #[derive(Deserialize)]
 struct VaultLockReq {
@@ -1070,14 +970,14 @@ struct VaultLockReq {
     remove_source: bool,
 }
 
-authenticated!(post_vault_lock(headers, q, Json(body): Json<VaultLockReq>) {
+async fn post_vault_lock(headers: HeaderMap, Json(body): Json<VaultLockReq>) -> Response {
     if nas_ops::is_private_path_blocked(&body.path, extract_vault_session(&headers)) {
         return vault_forbidden();
     }
     blocking_json(ErrorFormat::Plain, move || {
         nas_ops::lock_folder_vault(&body.path, &body.password, body.remove_source)
     }).await
-});
+}
 
 #[derive(Deserialize)]
 struct VaultUnlockReq {
@@ -1089,14 +989,14 @@ struct VaultUnlockReq {
     remove_vault: bool,
 }
 
-authenticated!(post_vault_unlock(headers, q, Json(body): Json<VaultUnlockReq>) {
+async fn post_vault_unlock(headers: HeaderMap, Json(body): Json<VaultUnlockReq>) -> Response {
     if nas_ops::is_private_path_blocked(&body.path, extract_vault_session(&headers)) {
         return vault_forbidden();
     }
     blocking_json(ErrorFormat::Password, move || {
         nas_ops::unlock_folder_vault(&body.path, &body.password, body.remove_vault)
     }).await
-});
+}
 
 #[derive(Deserialize)]
 struct PrivateFolderReq {
@@ -1106,41 +1006,41 @@ struct PrivateFolderReq {
     password: String,
 }
 
-authenticated!(get_archive_progress(headers, q) {
+async fn get_archive_progress() -> Response {
     Json(nas_ops::get_archive_progress()).into_response()
-});
+}
 
-authenticated!(get_private_list(headers, q) {
+async fn get_private_list() -> Response {
     blocking_status(StatusCode::OK, nas_ops::list_private_folders).await
-});
+}
 
-authenticated!(post_private_lock(headers, q, Json(body): Json<PrivateFolderReq>) {
+async fn post_private_lock(Json(body): Json<PrivateFolderReq>) -> Response {
     blocking_json(ErrorFormat::Plain, move || nas_ops::set_private_folder(&body.path, &body.password)).await
-});
+}
 
-authenticated!(post_private_verify(headers, q, Json(body): Json<PrivateFolderReq>) {
+async fn post_private_verify(Json(body): Json<PrivateFolderReq>) -> Response {
     blocking_json(ErrorFormat::Plain, move || {
         nas_ops::verify_private_folder(&body.path, &body.password)
     }).await
-});
+}
 
-authenticated!(post_private_unlock(headers, q, Json(body): Json<PrivateFolderReq>) {
+async fn post_private_unlock(Json(body): Json<PrivateFolderReq>) -> Response {
     blocking_json(ErrorFormat::Plain, move || {
         nas_ops::remove_private_folder(&body.path, &body.password)
     }).await
-});
+}
 
-authenticated!(get_battery_policy(headers, q) {
+async fn get_battery_policy() -> Response {
     blocking_status(StatusCode::OK, read_battery_policy_state).await
-});
+}
 
-authenticated!(post_battery_policy(headers, q, Json(body): Json<Value>) {
+async fn post_battery_policy(Json(body): Json<Value>) -> Response {
     blocking_status(StatusCode::BAD_REQUEST, move || save_battery_policy(&body)).await
-});
+}
 
-authenticated!(get_suite_status(headers, q) {
+async fn get_suite_status() -> Response {
     blocking_status(StatusCode::OK, suite::get_suite_status).await
-});
+}
 
 #[derive(Deserialize)]
 struct SuiteToggleReq {
@@ -1154,11 +1054,11 @@ fn default_true() -> bool {
     true
 }
 
-authenticated!(post_suite_toggle(headers, q, Json(body): Json<SuiteToggleReq>) {
+async fn post_suite_toggle(Json(body): Json<SuiteToggleReq>) -> Response {
     blocking_status(StatusCode::BAD_REQUEST, move || {
         suite::toggle_service(body.id.trim(), body.enabled)
     }).await
-});
+}
 
 // ---------- AI 助手任务与审批实时事件中心 (/api/ai/*) ----------
 
@@ -1174,12 +1074,8 @@ struct AiIdActionReq {
 
 async fn post_ai_notify(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<ai_events::NotifyAiEventReq>,
 ) -> Response {
-    if !check_auth_header_only(&headers) {
-        return unauthorized();
-    }
     let (event, deduped) = st.ai_events.push_event(body);
     Json(json!({
         "ok": true,
@@ -1189,10 +1085,7 @@ async fn post_ai_notify(
     .into_response()
 }
 
-async fn get_ai_list(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    if !check_auth_header_only(&headers) {
-        return unauthorized();
-    }
+async fn get_ai_list(State(st): State<AppState>) -> Response {
     Json(st.ai_events.list_summary()).into_response()
 }
 
@@ -1206,23 +1099,15 @@ struct AiDecideReq {
 
 async fn post_ai_ack(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<AiIdActionReq>,
 ) -> Response {
-    if !check_auth_header_only(&headers) {
-        return unauthorized();
-    }
     Json(st.ai_events.ack(body.id.as_deref(), body.all)).into_response()
 }
 
 async fn post_ai_decide(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<AiDecideReq>,
 ) -> Response {
-    if !check_auth_header_only(&headers) {
-        return unauthorized();
-    }
     match st.ai_events.decide(&body.id, &body.action) {
         Ok(v) => Json(v).into_response(),
         Err(code) => {
@@ -1238,19 +1123,12 @@ async fn post_ai_decide(
 
 async fn post_ai_delete(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<AiIdActionReq>,
 ) -> Response {
-    if !check_auth_header_only(&headers) {
-        return unauthorized();
-    }
     Json(st.ai_events.delete(body.id.as_deref(), body.dedupe_key.as_deref(), body.all)).into_response()
 }
 
-async fn get_ai_events(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    if !check_auth_header_only(&headers) {
-        return unauthorized();
-    }
+async fn get_ai_events(State(st): State<AppState>) -> Response {
     let Ok(permit) = st.ai_sse_sem.clone().try_acquire_owned() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -1271,6 +1149,7 @@ async fn get_ai_events(State(st): State<AppState>, headers: HeaderMap) -> Respon
         let mut bstream = BroadcastStream::new(rx);
         loop {
             let item = tokio::select! {
+                _ = process::shutdown_signal() => break,
                 _ = tx.closed() => break,
                 next_item = bstream.next() => match next_item {
                     Some(v) => v,
@@ -1443,49 +1322,29 @@ async fn forward_to_ble_bridge(method: &str, path: &str, body_bytes: &[u8]) -> R
     }
 }
 
-async fn get_ble_state(headers: HeaderMap) -> Response {
-    if !check_auth(&headers, &HashMap::new()) {
-        return unauthorized();
-    }
+async fn get_ble_state() -> Response {
     forward_to_ble_bridge("GET", "/ble/state", b"").await
 }
 
-async fn post_ble_scan(headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if !check_auth(&headers, &HashMap::new()) {
-        return unauthorized();
-    }
+async fn post_ble_scan(body: axum::body::Bytes) -> Response {
     forward_to_ble_bridge("POST", "/ble/scan", &body).await
 }
 
-async fn post_ble_bind(headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if !check_auth(&headers, &HashMap::new()) {
-        return unauthorized();
-    }
+async fn post_ble_bind(body: axum::body::Bytes) -> Response {
     forward_to_ble_bridge("POST", "/ble/bind", &body).await
 }
 
-async fn post_ble_ctrl(headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if !check_auth(&headers, &HashMap::new()) {
-        return unauthorized();
-    }
+async fn post_ble_ctrl(body: axum::body::Bytes) -> Response {
     forward_to_ble_bridge("POST", "/ble/ctrl", &body).await
 }
 
-async fn post_ble_led(headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if !check_auth(&headers, &HashMap::new()) {
-        return unauthorized();
-    }
+async fn post_ble_led(body: axum::body::Bytes) -> Response {
     forward_to_ble_bridge("POST", "/ble/led", &body).await
 }
 
 async fn get_security_status(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
     Json(json!({
         "security": state.security.status_json(&state.cert_pin, state.tls_port, state.strict_hmac),
         "ddns": state.ddns.status_json(),
@@ -1495,317 +1354,9 @@ async fn get_security_status(
 
 async fn post_ddns_sync(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
     let env = load_env();
     Json(state.ddns.sync_once(&env, true).await).into_response()
-}
-
-/// 企业级公网/局域网 TLS 网关反代：将 /nas/* 无损流式反代至仅监听 127.0.0.1:5244 的本机 OpenList（完整透传 HTTP 206 Range 与大文件上传）
-async fn proxy_nas_to_local_openlist(State(state): State<AppState>, req: Request) -> Response {
-    // 强制入口 Header 鉴权（同时覆盖 LAN :5245/nas/* 与公网 :29443/nas/*），杜绝局域网未认证穿透
-    if !check_auth_header_only(req.headers()) {
-        return unauthorized();
-    }
-    let method = req.method().clone();
-    let orig_uri = req.uri().clone();
-    let stripped = orig_uri
-        .path_and_query()
-        .map(|pq| pq.as_str().strip_prefix("/nas").unwrap_or(pq.as_str()))
-        .unwrap_or("/");
-    let target_path = if stripped.starts_with('/') {
-        stripped.to_string()
-    } else {
-        format!("/{stripped}")
-    };
-    // 服务端强制隐私路径隔离（先折叠多斜杠并规范化）：
-    // 1) 拦截 /d/、/p/、/dav/ 直接下载/WebDAV 访问隐私目录
-    // 2) 拦截流式上传 File-Path 请求头
-    // 3) 拦截 POST /nas/api/fs/* JSON 字段，解析失败 Fail-Closed 返回 400
-    let path_no_q_raw = target_path.split('?').next().unwrap_or(&target_path);
-    let path_no_q = normalize_url_path(path_no_q_raw);
-    let vault_hdr = req
-        .headers()
-        .get("x-vault-session")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    if let Some(rel) = path_no_q
-        .strip_prefix("/d/")
-        .or_else(|| path_no_q.strip_prefix("/p/"))
-        .or_else(|| path_no_q.strip_prefix("/dav/"))
-        .or_else(|| if path_no_q == "/dav" { Some("") } else { None })
-    {
-        if nas_ops::is_private_path_blocked(rel, vault_hdr.as_deref()) {
-            return vault_forbidden();
-        }
-    }
-    if let Some(fp_raw) = req.headers().get("file-path").and_then(|v| v.to_str().ok()) {
-        let decoded_fp = urlencoding_decode_lossy(fp_raw);
-        if nas_ops::is_private_path_blocked(&decoded_fp, vault_hdr.as_deref()) {
-            return vault_forbidden();
-        }
-    }
-    let target_url = format!("http://127.0.0.1:5244{target_path}");
-
-    let Ok(req_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let mut builder = state.proxy_http.request(req_method, &target_url);
-    for (k, v) in req.headers() {
-        let name = k.as_str();
-        if matches!(
-            name,
-            "host"
-                | "connection"
-                | "transfer-encoding"
-                | "content-length"
-                | "x-hub-token"
-                | "x-timestamp"
-                | "x-nonce"
-                | "x-signature"
-                | "x-content-sha256"
-                | "x-vault-session"
-        ) {
-            continue;
-        }
-        builder = builder.header(name, v.as_bytes());
-    }
-    if method == axum::http::Method::POST && path_no_q.starts_with("/api/fs/") {
-        let bytes = match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
-            Ok(b) => b,
-            Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        };
-        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"code": 400, "message": "无效的 JSON 请求体"})),
-            )
-                .into_response();
-        };
-        let mut check_paths: Vec<String> = Vec::new();
-        for field in ["path", "src_dir", "dst_dir", "dir"] {
-            if let Some(s) = v.get(field).and_then(|x| x.as_str()) {
-                if !s.is_empty() {
-                    check_paths.push(s.to_string());
-                }
-            }
-        }
-        if let Some(arr) = v.get("names").and_then(|x| x.as_array()) {
-            let base_dir = v
-                .get("src_dir")
-                .or_else(|| v.get("dir"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("/");
-            let base_trim = base_dir.trim_end_matches('/');
-            for item in arr {
-                if let Some(n) = item.as_str() {
-                    check_paths.push(format!("{base_trim}/{n}"));
-                }
-            }
-        }
-        if check_paths
-            .iter()
-            .any(|p| nas_ops::is_private_path_blocked(p, vault_hdr.as_deref()))
-        {
-            return vault_forbidden();
-        }
-        builder = builder.body(bytes);
-    } else if !matches!(
-        method,
-        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::DELETE
-    ) {
-        let body_stream = req.into_body().into_data_stream();
-        builder = builder.body(reqwest::Body::wrap_stream(body_stream));
-    }
-
-    match builder.send().await {
-        Ok(upstream) => {
-            let status = StatusCode::from_u16(upstream.status().as_u16())
-                .unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut resp_builder = Response::builder().status(status);
-            for (k, v) in upstream.headers() {
-                if k.as_str().eq_ignore_ascii_case("transfer-encoding") {
-                    continue;
-                }
-                if let Ok(val) = HeaderValue::from_bytes(v.as_bytes()) {
-                    resp_builder = resp_builder.header(k.as_str(), val);
-                }
-            }
-            let out_body = Body::from_stream(upstream.bytes_stream());
-            resp_builder
-                .body(out_body)
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-        }
-        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
-    }
-}
-
-/// 企业级公网 TLS 安全中间件：IP 指数封禁 + 隐身 404 + Token + HMAC-SHA256 防重放 + 安全响应头
-async fn enterprise_tls_guard_middleware(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    req: Request,
-    next: Next,
-) -> Response {
-    let ip = addr.ip();
-    if state.security.is_ip_banned(ip) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    // 全局并发请求闸门（128）：防止 Slowloris / 大并发请求耗尽 Termux 文件描述符与内存
-    let Ok(_permit) = state.tls_conn_sem.clone().try_acquire_owned() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-
-    let env = load_env();
-    let expected_tok = env.get("HUB_API_TOKEN").cloned().unwrap_or_default();
-    // 禁止未配置 HUB_HMAC_SECRET 时回退复用 HUB_API_TOKEN（Fail-Closed）
-    let hmac_secret = env
-        .get("HUB_HMAC_SECRET")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-
-    // 1. Fail-Closed 强 Token 校验（公网仅接受 Header，禁止 URL ?token=，空 Token 默认拒绝）
-    if expected_tok.is_empty() || !check_auth_header_only(req.headers()) {
-        state.security.record_auth_failure(ip, "invalid_or_missing_token");
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
-    // 2. 企业级 HMAC-SHA256 + Timestamp + Nonce + Body SHA-256 防重放与防篡改校验
-    let req = if state.strict_hmac {
-        if hmac_secret.is_empty() {
-            state.security.record_auth_failure(ip, "hmac_secret_not_configured");
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let ts_str = req
-            .headers()
-            .get("x-timestamp")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let nonce = req
-            .headers()
-            .get("x-nonce")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let sig = req
-            .headers()
-            .get("x-signature")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let body_sha_hdr = req
-            .headers()
-            .get("x-content-sha256")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-
-        let ts_ok = ts_str
-            .parse::<i64>()
-            .ok()
-            .and_then(|ts| state.security.check_and_store_nonce(ts, &nonce).ok())
-            .is_some();
-        let method_str = req.method().as_str().to_string();
-        let target_pq = req
-            .uri()
-            .path_and_query()
-            .map(|pq| pq.as_str())
-            .unwrap_or(req.uri().path())
-            .to_string();
-        let norm_path = normalize_url_path(req.uri().path());
-        let allow_streaming = norm_path == "/nas/api/fs/put"
-            || norm_path == "/nas/api/fs/form"
-            || norm_path == "/nas/dav"
-            || norm_path.starts_with("/nas/dav/");
-
-        let (verified_body_sha, rebuilt_req) = if allow_streaming && body_sha_hdr == "STREAMING" {
-            ("STREAMING".to_string(), req)
-        } else {
-            let (parts, body) = req.into_parts();
-            let bytes = match axum::body::to_bytes(body, 256 * 1024).await {
-                Ok(b) => b,
-                Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            };
-            let actual_sha = sha256_hex(&bytes);
-            if !body_sha_hdr.is_empty() && !constant_time_eq(&actual_sha, &body_sha_hdr.to_lowercase()) {
-                state.security.record_auth_failure(ip, "body_sha256_mismatch");
-                return StatusCode::NOT_FOUND.into_response();
-            }
-            (actual_sha, Request::from_parts(parts, Body::from(bytes)))
-        };
-
-        let sig_ok = ts_ok
-            && verify_hmac_signature(
-                &hmac_secret,
-                &method_str,
-                &target_pq,
-                &ts_str,
-                &nonce,
-                &verified_body_sha,
-                &sig,
-            );
-        if !sig_ok {
-            state
-                .security
-                .record_auth_failure(ip, "hmac_or_replay_failed");
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        rebuilt_req
-    } else {
-        req
-    };
-
-    state.security.record_auth_success(ip);
-    let mut resp = next.run(req).await;
-    SecurityGuard::attach_security_headers(resp.headers_mut());
-    resp
-}
-
-/// 局域网 5245 防爆破中间件：阻断已被封禁的局域网异常设备，对 401 失败计次
-async fn lan_bruteforce_guard_middleware(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    req: Request,
-    next: Next,
-) -> Response {
-    let ip = addr.ip();
-    if state.security.is_ip_banned(ip) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    let req_path = req.uri().path().to_string();
-    let resp = next.run(req).await;
-    if resp.status() == StatusCode::UNAUTHORIZED {
-        state.security.record_auth_failure(ip, "lan_unauthorized");
-    } else if resp.status().is_success() && req_path != "/api/ping" {
-        state.security.record_auth_success(ip);
-    }
-    resp
-}
-
-fn urlencoding_decode_lossy(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_s) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex_s, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[derive(Deserialize)]
@@ -1818,24 +1369,20 @@ struct VersionSnapshotReq {
     note: String,
 }
 
-authenticated!(post_version_snapshot(headers, q, Json(body): Json<VersionSnapshotReq>) {
+async fn post_version_snapshot(Json(body): Json<VersionSnapshotReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || {
         versions::create_snapshot(&body.path, &body.device_name, &body.note)
     }).await
-});
+}
 
-authenticated!(get_version_list(headers, q) {
+async fn get_version_list(Query(q): Query<HashMap<String, String>>) -> Response {
     let path = q.get("path").cloned().unwrap_or_default();
     blocking_json(ErrorFormat::Standard, move || versions::list_versions(&path)).await
-});
+}
 
 async fn get_version_download(
-    headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !check_auth(&headers, &q) {
-        return unauthorized();
-    }
     let path = q.get("path").cloned().unwrap_or_default();
     let version_id = q.get("version_id").cloned().unwrap_or_default();
     let resolved = tokio::task::spawn_blocking(move || versions::resolve_version_blob(&path, &version_id)).await;
@@ -1884,31 +1431,31 @@ struct VersionTargetReq {
     version_id: String,
 }
 
-authenticated!(post_version_restore_copy(headers, q, Json(body): Json<VersionTargetReq>) {
+async fn post_version_restore_copy(Json(body): Json<VersionTargetReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || {
         versions::restore_as_copy(&body.path, &body.version_id)
     }).await
-});
+}
 
-authenticated!(post_version_delete(headers, q, Json(body): Json<VersionTargetReq>) {
+async fn post_version_delete(Json(body): Json<VersionTargetReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || {
         versions::delete_version(&body.path, &body.version_id)
     }).await
-});
+}
 
-authenticated!(get_reading_sync(headers, q) {
+async fn get_reading_sync(Query(q): Query<HashMap<String, String>>) -> Response {
     let scope = q.get("scope").cloned().unwrap_or_default();
     let path = q.get("path").cloned().unwrap_or_default();
     blocking_json(ErrorFormat::Standard, move || reading_sync::get_progress(&scope, &path)).await
-});
+}
 
-authenticated!(post_reading_sync(headers, q, Json(body): Json<reading_sync::ReadingProgressRecord>) {
+async fn post_reading_sync(Json(body): Json<reading_sync::ReadingProgressRecord>) -> Response {
     blocking_json(ErrorFormat::Standard, move || reading_sync::push_progress(body)).await
-});
+}
 
-authenticated!(get_fts_config(headers, q) {
+async fn get_fts_config() -> Response {
     blocking_json(ErrorFormat::Standard, move || Ok(fts::get_config())).await
-});
+}
 
 #[derive(Deserialize)]
 struct FtsConfigReq {
@@ -1916,9 +1463,9 @@ struct FtsConfigReq {
     dirs: Vec<String>,
 }
 
-authenticated!(post_fts_config(headers, q, Json(body): Json<FtsConfigReq>) {
+async fn post_fts_config(Json(body): Json<FtsConfigReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || fts::set_config(body.dirs)).await
-});
+}
 
 #[derive(Deserialize)]
 struct FtsRebuildReq {
@@ -1926,27 +1473,27 @@ struct FtsRebuildReq {
     force_full: bool,
 }
 
-authenticated!(post_fts_rebuild(headers, q, body: Option<Json<FtsRebuildReq>>) {
+async fn post_fts_rebuild(body: Option<Json<FtsRebuildReq>>) -> Response {
     let force_full = body.map(|b| b.0.force_full).unwrap_or(false);
     blocking_json(ErrorFormat::Standard, move || fts::rebuild_index(force_full)).await
-});
+}
 
-authenticated!(get_fts_status(headers, q) {
+async fn get_fts_status() -> Response {
     blocking_json(ErrorFormat::Standard, move || Ok(fts::get_status())).await
-});
+}
 
 #[derive(Deserialize)]
 struct FtsRemoveReq {
     path: String,
 }
 
-authenticated!(post_fts_remove(headers, q, Json(body): Json<FtsRemoveReq>) {
+async fn post_fts_remove(Json(body): Json<FtsRemoveReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || fts::remove_path(&body.path)).await
-});
+}
 
-authenticated!(get_version_usage(headers, q) {
+async fn get_version_usage() -> Response {
     blocking_json(ErrorFormat::Standard, move || Ok(versions::get_usage_summary())).await
-});
+}
 
 #[derive(Deserialize)]
 struct TrashMetaUpsertReq {
@@ -1982,9 +1529,9 @@ struct TrashCleanupReq {
     retention_days: u32,
 }
 
-authenticated!(get_trash_meta(headers, q) {
+async fn get_trash_meta() -> Response {
     blocking_json(ErrorFormat::Standard, trash_meta::list_trash_meta).await
-});
+}
 
 fn collect_health_sample_now() -> health_history::HealthSample {
     let storage = get_storage_info();
@@ -2003,16 +1550,18 @@ fn collect_health_sample_now() -> health_history::HealthSample {
         total_bytes: (total_gb * 1024.0 * 1024.0 * 1024.0) as u64,
         temp_c,
         battery_pct,
+        charge_anomaly: battery["charge_anomaly"].as_str().unwrap_or_default().to_owned(),
+        stalled_minutes: battery["stalled_minutes"].as_u64().unwrap_or_default(),
     }
 }
 
-authenticated!(get_space_analysis(headers, q) {
+async fn get_space_analysis() -> Response {
     blocking_json(ErrorFormat::Standard, || {
         space_analyzer::analyze_nas_space().map(|report| json!({"ok": true, "report": report}))
     }).await
-});
+}
 
-authenticated!(get_health_history(headers, q) {
+async fn get_health_history(Query(q): Query<HashMap<String, String>>) -> Response {
     let days = q
         .get("days")
         .and_then(|v| v.parse::<u32>().ok())
@@ -2021,9 +1570,9 @@ authenticated!(get_health_history(headers, q) {
         let _ = health_history::record_sample(collect_health_sample_now());
         health_history::get_history(days).map(|hist| json!({"ok": true, "history": hist}))
     }).await
-});
+}
 
-authenticated!(post_trash_meta_upsert(headers, q, Json(body): Json<TrashMetaUpsertReq>) {
+async fn post_trash_meta_upsert(Json(body): Json<TrashMetaUpsertReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || {
         trash_meta::upsert_trash_record(
             &body.trash_name,
@@ -2034,33 +1583,33 @@ authenticated!(post_trash_meta_upsert(headers, q, Json(body): Json<TrashMetaUpse
             &body.status,
         )
     }).await
-});
+}
 
-authenticated!(post_trash_meta_remove(headers, q, Json(body): Json<TrashMetaRemoveReq>) {
+async fn post_trash_meta_remove(Json(body): Json<TrashMetaRemoveReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || trash_meta::mark_trash_removed(&body.trash_name)).await
-});
+}
 
-authenticated!(post_trash_policy(headers, q, Json(body): Json<TrashPolicyReq>) {
+async fn post_trash_policy(Json(body): Json<TrashPolicyReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || {
         trash_meta::set_cleanup_policy(body.enabled, body.retention_days)
     }).await
-});
+}
 
-authenticated!(get_trash_cleanup_preview(headers, q) {
+async fn get_trash_cleanup_preview(Query(q): Query<HashMap<String, String>>) -> Response {
     let days = q
         .get("retention_days")
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(30);
     blocking_json(ErrorFormat::Standard, move || trash_meta::preview_expired_cleanup(days)).await
-});
+}
 
-authenticated!(post_trash_cleanup_execute(headers, q, Json(body): Json<TrashCleanupReq>) {
+async fn post_trash_cleanup_execute(Json(body): Json<TrashCleanupReq>) -> Response {
     blocking_json(ErrorFormat::Standard, move || {
         trash_meta::execute_expired_cleanup(body.retention_days)
     }).await
-});
+}
 
-authenticated!(get_fts_search(headers, q) {
+async fn get_fts_search(Query(q): Query<HashMap<String, String>>) -> Response {
     let query = q.get("q").cloned().unwrap_or_default();
     let dir = q.get("dir").cloned().filter(|s| !s.trim().is_empty());
     let limit = q
@@ -2068,107 +1617,11 @@ authenticated!(get_fts_search(headers, q) {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(40);
     blocking_json(ErrorFormat::Standard, move || Ok(fts::search(&query, dir.as_deref(), limit))).await
-});
-
-fn main() {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(8)
-        .enable_all()
-        .build()
-        .expect("无法创建 Tokio 运行时")
-        .block_on(run());
 }
 
-async fn run() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(|s| s.as_str()) == Some("ensure-suite") {
-        suite::ensure_enabled_services();
-        println!("{}", suite::get_suite_status());
-        return;
-    }
-
-    let env = load_env();
-    let lan_port: u16 = env
-        .get("HUB_PORT")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(PORT);
-    let tls_port: u16 = env
-        .get("HUB_TLS_PORT")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_TLS_PORT);
-    let strict_hmac = env.get("STRICT_HMAC").map(|v| v != "0").unwrap_or(true);
-    let ddns_host = env
-        .get("DDNS_HOSTNAME")
-        .filter(|s| !s.trim().is_empty())
-        .cloned();
-
-    let nas_service_dir = PathBuf::from(HOME_DIR).join("nas-service");
-    let security_guard = Arc::new(SecurityGuard::new(
-        nas_service_dir.join("security_audit.log"),
-    ));
-    let tls_info = ensure_tls_cert(&nas_service_dir, ddns_host.as_deref()).ok();
-    let cert_pin = tls_info
-        .as_ref()
-        .map(|i| i.sha256_pin.clone())
-        .unwrap_or_default();
-    if !cert_pin.is_empty() {
-        println!("Enterprise TLS 1.3 Cert SHA-256 Pin: {cert_pin}");
-    }
-
-    let ddns_mgr = DdnsManager::new();
-    ddns_mgr.clone().spawn_background_loop(|| (*load_env()).clone());
-
-    // 后台每 30 分钟记录一次容量与温度健康快照（最多保留 90 天）
-    tokio::spawn(async {
-        let _ = tokio::task::spawn_blocking(|| {
-            let _ = health_history::record_sample(collect_health_sample_now());
-        })
-        .await;
-        loop {
-            tokio::time::sleep(Duration::from_secs(1800)).await;
-            let _ = tokio::task::spawn_blocking(|| {
-                let _ = health_history::record_sample(collect_health_sample_now());
-            })
-            .await;
-        }
-    });
-
-    // 启动时后台异步拉起全部已启用的家庭微服套件，并每 60 秒自愈巡检（0 额外看门狗进程开销）
-    tokio::spawn(async {
-        let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
-        loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
-        }
-    });
-
-    let proxy_http = reqwest::Client::builder()
-        .no_proxy()
-        .tcp_nodelay(true)
-        .pool_max_idle_per_host(16)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-
-    let state = AppState {
-        offline: OfflineManager::new(),
-        ai_events: ai_events::AiEventCenter::new(),
-        thumb_sem: Arc::new(Semaphore::new(4)),
-        tls_conn_sem: Arc::new(Semaphore::new(128)),
-        sse_sem: Arc::new(Semaphore::new(8)),
-        ai_sse_sem: Arc::new(Semaphore::new(8)),
-        security: security_guard,
-        ddns: ddns_mgr,
-        proxy_http,
-        cert_pin,
-        tls_port,
-        strict_hmac,
-    };
-
-    let base_router = Router::new()
+/// 仅定义业务路由。两个监听器必须在挂载状态后分别包上鉴权层，不能直接 serve 此表。
+fn routes() -> Router<AppState> {
+    Router::new()
         .route("/api/ping", get(get_ping))
         .route("/api/status", get(get_status))
         .route("/api/stream", get(get_stream))
@@ -2232,21 +1685,162 @@ async fn run() {
         .route("/api/ble/bind", post(post_ble_bind))
         .route("/api/ble/ctrl", post(post_ble_ctrl))
         .route("/api/ble/led", post(post_ble_led))
-        .route("/nas/*path", any(proxy_nas_to_local_openlist))
-        .route("/nas", any(proxy_nas_to_local_openlist))
-        .with_state(state.clone());
+        .route("/api/hub/backup/export", get(backup::export))
+        .route("/api/hub/backup/restore", post(backup::restore).layer(DefaultBodyLimit::max(backup::LIMIT)))
+        .route("/api/mcp", any(mcp::handle_mcp))
+        .route("/api/nas/upload/probe", post(dedup::handle_probe))
+        .route("/api/nas/upload/reuse", post(dedup::handle_reuse))
+        .route("/suite/adguard", any(proxy::adguard))
+        .route("/suite/adguard/", any(proxy::adguard))
+        .route("/suite/adguard/*path", any(proxy::adguard))
+        .route("/nas/", any(proxy::openlist))
+        .route("/nas/*path", any(proxy::openlist))
+        .route("/nas", any(proxy::openlist))
+}
 
+fn main() {
+    // 信号处理器只负责置位；Tokio 不需要额外开启 signal 功能。
+    process::install().expect("无法注册退出信号");
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+        .expect("无法创建 Tokio 运行时")
+        .block_on(run());
+}
+
+async fn run() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("ensure-suite") {
+        suite::ensure_enabled_services();
+        println!("{}", suite::get_suite_status());
+        return;
+    }
+
+    let env = load_env();
+    let lan_port: u16 = env
+        .get("HUB_PORT")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PORT);
+    let tls_port: u16 = env
+        .get("HUB_TLS_PORT")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_TLS_PORT);
+    let strict_hmac = env.get("STRICT_HMAC").map(|v| v != "0").unwrap_or(true);
+    let ddns_host = env
+        .get("DDNS_HOSTNAME")
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+
+    let nas_service_dir = crate::paths::service_dir();
+    let security_guard = Arc::new(SecurityGuard::new(
+        nas_service_dir.join("security_audit.log"),
+    ));
+    let tls_info = ensure_tls_cert(&nas_service_dir, ddns_host.as_deref()).ok();
+    let cert_pin = tls_info
+        .as_ref()
+        .map(|i| i.sha256_pin.clone())
+        .unwrap_or_default();
+    if !cert_pin.is_empty() {
+        println!("Enterprise TLS 1.3 Cert SHA-256 Pin: {cert_pin}");
+    }
+
+    let ddns_mgr = DdnsManager::new();
+    ddns_mgr.clone().spawn_background_loop(|| (*load_env()).clone());
+
+    // 后台每 30 分钟记录一次容量与温度健康快照（最多保留 90 天）
+    tokio::spawn(async {
+        let _ = tokio::task::spawn_blocking(|| {
+            let _ = health_history::record_sample(collect_health_sample_now());
+        })
+        .await;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1800)).await;
+            let _ = tokio::task::spawn_blocking(|| {
+                let _ = health_history::record_sample(collect_health_sample_now());
+            })
+            .await;
+        }
+    });
+
+    // 启动时后台异步拉起全部已启用的家庭微服套件，并每 60 秒自愈巡检（0 额外看门狗进程开销）
+    tokio::spawn(async {
+        let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let _ = tokio::task::spawn_blocking(suite::ensure_enabled_services).await;
+        }
+    });
+
+    let proxy_http = reqwest::Client::builder()
+        .no_proxy()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .expect("无法建立禁用重定向的本地反代客户端");
+
+    let state = AppState {
+        offline: OfflineManager::new(),
+        ai_events: ai_events::AiEventCenter::new(),
+        thumb_sem: Arc::new(Semaphore::new(4)),
+        tls_conn_sem: Arc::new(Semaphore::new(128)),
+        sse_sem: Arc::new(Semaphore::new(8)),
+        ai_sse_sem: Arc::new(Semaphore::new(8)),
+        security: security_guard,
+        ddns: ddns_mgr,
+        proxy_http,
+        cert_pin,
+        tls_port,
+        strict_hmac,
+    };
+
+    let grant_store = match grants::GrantStore::open() {
+        Ok(s) => Some(Arc::new(s)),
+        Err(e) => {
+            eprintln!("临时分享与收件箱账本初始化失败（Fail-Closed 禁用分享/收件箱路由）: {e}");
+            None
+        }
+    };
+
+    let mut protected_router: Router = routes().with_state(state.clone());
+    let mut public_grant_router: Option<Router> = None;
+    if let Some(store) = grant_store {
+        protected_router = protected_router
+            .merge(share::admin_routes().with_state(store.clone()))
+            .merge(dropbox::admin_routes().with_state(store.clone()));
+        public_grant_router = Some(
+            share::public_routes()
+                .merge(dropbox::public_routes())
+                .with_state(store),
+        );
+    }
+
+    let tls_handle = axum_server::Handle::new();
+    let mut tls_task = None;
     // 1. 启动企业级公网 IPv6/IPv4 双栈 TLS 1.3 安全网关（唯一公网暴露端口）
     if let Some(info) = tls_info {
         if tls_port > 0 {
-            let tls_router = base_router
+            let mut tls_router = protected_router
                 .clone()
                 .layer(middleware::from_fn_with_state(
-                    state.clone(),
-                    enterprise_tls_guard_middleware,
+                    auth::Gate::new(&state, true),
+                    auth::guard,
                 ));
+            if let Some(pub_r) = public_grant_router.clone() {
+                tls_router = tls_router.merge(pub_r);
+            }
+            // 最外层统一施加 IP 封禁 + TLS 128 并发闸门，公开短链同样受控
+            let tls_router = tls_router.layer(middleware::from_fn_with_state(
+                auth::Gate::new(&state, true),
+                auth::outer_net_guard,
+            ));
             let tls_addr = SocketAddr::from(([0u16; 8], tls_port));
-            tokio::spawn(async move {
+            let handle = tls_handle.clone();
+            tls_task = Some(tokio::spawn(async move {
                 match axum_server::tls_rustls::RustlsConfig::from_pem_file(
                     &info.cert_path,
                     &info.key_path,
@@ -2256,28 +1850,78 @@ async fn run() {
                     Ok(cfg) => {
                         println!("Enterprise TLS 1.3 gateway listening on [::]:{tls_port}");
                         let _ = axum_server::bind_rustls(tls_addr, cfg)
+                            .handle(handle)
                             .serve(tls_router.into_make_service_with_connect_info::<SocketAddr>())
                             .await;
                     }
                     Err(e) => eprintln!("TLS gateway init failed: {e}"),
                 }
-            });
+            }));
         }
     }
 
     // 2. 启动局域网高速监听器（仅内网直连，附加防爆破中间件）
-    let lan_router = base_router.layer(middleware::from_fn_with_state(
-        state.clone(),
-        lan_bruteforce_guard_middleware,
+    let mut lan_router = protected_router.layer(middleware::from_fn_with_state(
+        auth::Gate::new(&state, false),
+        auth::guard,
+    ));
+    if let Some(pub_r) = public_grant_router {
+        lan_router = lan_router.merge(pub_r);
+    }
+    let lan_router = lan_router.layer(middleware::from_fn_with_state(
+        auth::Gate::new(&state, false),
+        auth::outer_net_guard,
     ));
     let addr = SocketAddr::from(([0, 0, 0, 0], lan_port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind lan port");
     println!("grammer-hub-server (Rust static aarch64) listening on 0.0.0.0:{lan_port}");
-    let _ = axum::serve(
-        listener,
-        lan_router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await;
+    // 两个监听器同时停止接收新请求。长下载或 SSE 不能无限阻塞服务退出；
+    // 超时后仅结束连接，运行中的同步归档仍由阻塞线程执行到安全边界。
+    let lan = async move {
+        axum::serve(listener, lan_router.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(process::shutdown_signal())
+            .await
+    };
+    tokio::pin!(lan);
+    let grace = Duration::from_secs(10);
+    let draining = tokio::select! {
+        _ = process::shutdown_signal() => true,
+        result = &mut lan => {
+            if let Err(e) = result { eprintln!("局域网监听退出：{e}"); }
+            false
+        }
+    };
+    tls_handle.graceful_shutdown(Some(grace));
+    if draining {
+        let _ = tokio::time::timeout(grace, &mut lan).await;
+    }
+    if let Some(task) = tls_task {
+        let _ = tokio::time::timeout(grace, task).await;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        state.offline.shutdown();
+        suite::shutdown();
+    }).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_register_without_conflicts() {
+        let _ = routes();
+    }
+
+    #[test]
+    fn battery_preserves_new_fields_and_reads_old_state() {
+        let value = battery_state(r#"{"charge_anomaly":"charging_stalled","stalled_minutes":31,"capacity":39}"#);
+        assert_eq!(value["stalled_minutes"], 31);
+        assert_eq!(value["charge_anomaly"], "charging_stalled");
+        assert_eq!(value["capacity"], 39);
+        assert_eq!(battery_state("{}")["charge_anomaly"], "");
+        assert_eq!(battery_state("bad")["stalled_minutes"], 0);
+    }
 }

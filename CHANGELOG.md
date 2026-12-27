@@ -1,6 +1,38 @@
 # 更新日志 / Changelog
 
-本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v5.0.0` 最新版的完整架构变化与优化细节。
+本文件记录 `my_au_nas` 自 `v2.1.0` 演进至 `v6.0.0` 最新版的完整架构变化与优化细节。
+
+---
+
+## [v6.0.0] - 2026-12-28 — 全仓架构重构 · 限时分享与匿名收件箱 · SHA-256 秒传 · 只读 MCP · 桌搭控制台 · 白盒红队清零
+
+### 中文更新与修复说明
+- **🏗️ 全仓可维护性重构与中文注释补全**：
+  - **Rust 服务端（`hub-rs`）**：将 2,343 行 `nas_ops.rs` 精简为 303 行并拆分为 `nas_ops/{privacy,archive,media,offline}.rs`，从 `main.rs` 拆出 `paths.rs`、`auth.rs`、`proxy.rs`、`backup.rs`、`process.rs` 等独立模块，53 项单测全绿，全部核心模块补齐中文头注释与不变式说明；
+  - **Android 客户端（`FilesScreen.kt`）**：由 4,061 行精简至 575 行（-85.8%），拆出 `FilesScreenHelpers.kt`、`FilesScreenComponents.kt`、`FilesScreenDialogs.kt`；
+  - **三大开源信任文档**：新增 `docs/SECURITY-REVIEW.md`、`docs/PERMISSIONS.md`、`docs/ARCHITECTURE.md` 及 `docs/MCP.md`，双语 README 顶部补充零遥测与信任导航。
+- **🚀 4 大全场景核心能力上线**：
+  - **限时/限次/口令临时外链分享（`/api/share/*` + `/s/:id`）**：192-bit 随机能力凭据仅存摘要、PBKDF2-SHA256 口令校验、扣次落盘防并发超发、口令错误计入 IP 防爆破封禁；
+  - **匿名只写收件箱 Drop-box（`/api/drop/*` + `/d/:id`）**：独立隔离暂存区单向投递、配额预留与断连回滚、15s chunk 超时防慢速 DoS，管理员审核后安全入库；
+  - **SHA-256 真内容查重秒传（`/api/nas/upload/probe` & `/reuse` + `ContentHashUploader`）**：异路径安全复制不硬链、隐私目录永不参与，兼容 Android FUSE 的 `O_CREAT | O_EXCL` 独占创建安全回退；
+  - **只读 AI MCP Server（`POST /api/mcp` + `pc-tools/mcp_bridge.py`）**：默认 Fail-Closed（需显式开启 `HUB_MCP_ENABLED=1`），提供 5 个只读工具并严格隔离隐私目录与角色权限。
+- **🔐 纵深安全加固与白盒红队清零**：
+  - 全站最外层 `outer_net_guard` 统一覆盖受保护路由与公开短链（`/s/:id`、`/d/:id`），支持 `Admin` / `Viewer` 只读访客角色（`HUB_VIEWER_TOKEN`）；
+  - 阻断 OpenList `/nas/api/admin/*` 与 WebDAV `COPY/MOVE` 隐私 `Destination` 绕过；修复 `/api/fs/search` `parent` 字段隐私绕过；新增 `/suite/adguard/*` 仅 Admin 反代与 WebView 一次性路径受限 `HttpOnly` Cookie；
+  - 配置备份导出/导入（`/api/hub/backup/export|restore` + SAF `.myaunas-cfg` 加密备份 `ConfigBackupCodec`，14 项 JVM 单测通过）强制严格 `SignedAdmin` HMAC-SHA256 验签；
+  - `BleLedBridge` 空 Token 绝对 Fail-Closed；进程管理补齐 `SIGINT/SIGTERM` 优雅退出与 `PR_SET_PDEATHSIG` 子进程清理。
+- **🖥️ Hub 服务端体验与运维升级**：
+  - 新增第 4 页 **桌搭控制台（`HubDeskMacroPage`）**（一键唤醒/休眠电脑、蓝牙灯带快捷切色与存储/温度状态）、局域网 mDNS 广播（`HubNsdPublisher`）与客户端扫描（`NasDiscovery`）、免 Termux 引擎底座（`HubEngineService`）；
+  - 彻底修复 Hub 时钟左右滑动高度跳动问题，优化桌宠底部避让并在桌搭控制台页自动隐藏防遮挡；
+  - 升级 `server/root/battery-guard.sh` 新增连续停充异常检测（`charging_stalled` / `critical_drain`）与防抖告警；修复 `auto-setup-android.sh` / `install-noroot.sh` 幂等部署与防火墙规则。
+- **🎨 客户端视觉细节打磨**：
+  - `IosGroupedSection` 分组标题新增轻量毛玻璃胶囊底衬，适配任意亮/暗壁纸；优化设置页「缓存占用」单行排版与看板「冷白」灯珠深色描边。
+
+### English Summary
+- **Full-Repo Maintainability Refactor & Trust Docs**: Split `nas_ops.rs` (2,343 → 303 lines), `main.rs`, and `FilesScreen.kt` (4,061 → 575 lines) into focused modules with comprehensive inline documentation; added `docs/SECURITY-REVIEW.md`, `docs/PERMISSIONS.md`, `docs/ARCHITECTURE.md`, and `docs/MCP.md`.
+- **4 Major New Capabilities**: Time/download/password-limited share links (`/api/share/*`, `/s/:id`), anonymous write-only drop-box (`/api/drop/*`, `/d/:id`), SHA-256 content-verified dedup upload with Android FUSE `O_CREAT|O_EXCL` fallback (`/api/nas/upload/probe|reuse`), and Fail-Closed read-only JSON-RPC MCP server (`/api/mcp` + `pc-tools/mcp_bridge.py`).
+- **Defense-in-Depth Security Hardening**: Added `outer_net_guard` across protected and public routes, `Admin`/`Viewer` roles, OpenList admin & WebDAV `Destination` privacy blocking, strict HMAC-signed backup export/restore + encrypted SAF `.myaunas-cfg` backups (14 JVM tests), Admin-only `/suite/adguard/*` proxy with scoped ephemeral WebView cookies, and Fail-Closed BLE token enforcement.
+- **Hub Desk Console & UI Polish**: Added Desk Macro Console page, optional LAN mDNS discovery, battery-guard stall anomaly detection, fixed Hub pager height jumps and desk-pet overlap, and refined client grouped-section contrast, cache-row layout, and LED swatch borders.
 
 ---
 

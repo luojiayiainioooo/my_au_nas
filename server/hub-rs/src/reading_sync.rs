@@ -1,3 +1,5 @@
+//! 以作用域和规范化文档路径为键，在设备之间同步阅读位置、锚点和书签。
+//! 每个键只保留一份完整记录，按更新时间决定是否替换，不按阅读百分比取最大值。
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -8,8 +10,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::nas_ops::{is_path_always_protected, normalize_logical_rel_path};
-use crate::suite::HOME_DIR;
 
+/// 旧记录缺少锚点或书签时按空字符串读取。版本指纹随进度保存，不参与冲突判定。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingProgressRecord {
     pub scope_key: String,
@@ -33,14 +35,15 @@ struct ReadingStoreData {
     records: HashMap<String, ReadingProgressRecord>,
 }
 
+// 所有同步文件共用一把进程内锁。写入方从加载整表到替换文件一直持锁，
+// 避免两个请求基于同一份旧数据保存，导致其中一份修改丢失。
 fn sync_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
 pub fn default_sync_file() -> PathBuf {
-    PathBuf::from(HOME_DIR)
-        .join("nas-service")
+    crate::paths::service_dir()
         .join("reading_progress.json")
 }
 
@@ -51,6 +54,7 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+// 空作用域与显式的 default 共用记录。作用域只是分组键，不验证调用方身份。
 fn record_key(scope_key: &str, norm_path: &str) -> String {
     let clean_scope = scope_key.trim();
     let scope = if clean_scope.is_empty() {
@@ -61,6 +65,7 @@ fn record_key(scope_key: &str, norm_path: &str) -> String {
     format!("{scope}::{norm_path}")
 }
 
+// 文件缺失、读取失败和反序列化失败都按空表处理；后续成功写入会以这份表替换原文件。
 fn load_store(file: &Path) -> ReadingStoreData {
     if let Ok(raw) = fs::read_to_string(file) {
         if let Ok(data) = serde_json::from_str::<ReadingStoreData>(&raw) {
@@ -70,6 +75,8 @@ fn load_store(file: &Path) -> ReadingStoreData {
     ReadingStoreData::default()
 }
 
+// 先把整表写到同目录的临时文件，再重命名替换正式文件。写入和重命名错误会返回，
+// 但这里忽略了同步到磁盘的错误，保存成功不等于已保证断电后可恢复。
 fn save_store(file: &Path, data: &ReadingStoreData) -> Result<(), String> {
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建同步目录失败: {e}"))?;
@@ -85,12 +92,14 @@ fn save_store(file: &Path, data: &ReadingStoreData) -> Result<(), String> {
     fs::rename(&tmp, file).map_err(|e| format!("保存进度失败: {e}"))
 }
 
+/// 推送旧进度时请求仍可成功处理。客户端需查看 `accepted`，冲突时 `record` 返回服务端现有记录。
 pub fn push_progress_in(file: &Path, mut rec: ReadingProgressRecord) -> Result<Value, String> {
     let norm = normalize_logical_rel_path(&rec.path).ok_or_else(|| "非法文档路径".to_string())?;
     if is_path_always_protected(&norm) {
         return Err("隐私目录或受保护文件不同步阅读进度".to_string());
     }
     rec.path = norm.clone();
+    // 字符串限额按 Unicode 标量值计算。书签只作为文本截断到 8192 个字符，不解析或修复 JSON。
     rec.scope_key = rec.scope_key.trim().chars().take(64).collect();
     rec.kind = rec.kind.trim().to_uppercase().chars().take(16).collect();
     rec.device_id = rec.device_id.trim().chars().take(64).collect();
@@ -98,6 +107,7 @@ pub fn push_progress_in(file: &Path, mut rec: ReadingProgressRecord) -> Result<V
     rec.anchor = rec.anchor.trim().chars().take(160).collect();
     rec.bookmarks_json = rec.bookmarks_json.trim().chars().take(8192).collect();
     rec.version_fingerprint = rec.version_fingerprint.trim().chars().take(128).collect();
+    // 时间戳为零或领先服务器超过 10 分钟时改用服务器时间；较早的离线更新保留原时间参与比较。
     let server_now = now_epoch_ms();
     if rec.updated_at_ms == 0 || rec.updated_at_ms > server_now.saturating_add(600_000) {
         rec.updated_at_ms = server_now;
@@ -107,6 +117,7 @@ pub fn push_progress_in(file: &Path, mut rec: ReadingProgressRecord) -> Result<V
     let mut store = load_store(file);
     let key = record_key(&rec.scope_key, &norm);
     if let Some(existing) = store.records.get(&key) {
+        // 只拒绝严格更早的记录；时间相同时，后取得锁的写入会覆盖整条记录，包括书签。
         if rec.updated_at_ms < existing.updated_at_ms {
             return Ok(json!({
                 "ok": true,
@@ -119,6 +130,7 @@ pub fn push_progress_in(file: &Path, mut rec: ReadingProgressRecord) -> Result<V
     }
     store.records.insert(key, rec.clone());
     // 防止无限增长，超过 2000 条时淘汰最老记录
+    // 全部作用域共用额度。先插入再淘汰，因此新接收的记录若时间最早，也可能立即被移除。
     if store.records.len() > 2000 {
         let mut pairs: Vec<(String, u64)> = store
             .records
@@ -139,6 +151,8 @@ pub fn push_progress_in(file: &Path, mut rec: ReadingProgressRecord) -> Result<V
     }))
 }
 
+/// 受保护路径拒绝写入，读取时则与没有进度一样返回 `record: null`。
+/// 查询只去除作用域首尾空白，不做写入时的 64 字符截断，调用方应使用保存后的作用域。
 pub fn get_progress_in(file: &Path, scope_key: &str, raw_path: &str) -> Result<Value, String> {
     let norm = normalize_logical_rel_path(raw_path).ok_or_else(|| "非法文档路径".to_string())?;
     if is_path_always_protected(&norm) {

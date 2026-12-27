@@ -89,7 +89,7 @@ fun ClientStudyCacheSettingsCard() {
     ) {
         IosGroupedRow(
             title = "缓存占用",
-            subtitle = "已用 ${formatCacheSize(stats.totalBytes)} / 2.00 GB（共 ${stats.cachedCount} 个文件）",
+            subtitle = "${formatCacheSize(stats.totalBytes)} / 2.00 GB · ${stats.cachedCount} 个文件",
             icon = Icons.Rounded.Storage,
             iconTint = LiquidPalette.FireflyTeal,
             showDivider = true,
@@ -99,7 +99,8 @@ fun ClientStudyCacheSettingsCard() {
                     color = LiquidPalette.TextSecondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier.padding(start = 10.dp)
                 )
             }
         )

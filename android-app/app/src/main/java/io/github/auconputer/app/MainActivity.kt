@@ -135,9 +135,17 @@ class MainActivity : ComponentActivity() {
     private val requestedTabFlow = MutableStateFlow<Int?>(null)
     private val pendingAiEventFlow = MutableStateFlow<PendingAiEventModal?>(null)
 
+    private val permissionHistory by lazy { getSharedPreferences("permission_education", MODE_PRIVATE) }
+    private var requestingPermissions by mutableStateOf(false)
+
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
+        requestingPermissions = false
+        // 仅在系统确认授予连接权限后补启独立桥接；拒绝蓝牙不影响其他页面。
+        if (BuildConfig.IS_HUB_EDITION && grants[Manifest.permission.BLUETOOTH_CONNECT] == true) {
+            EditionRuntime.getBleController(applicationContext)?.start()
+        }
         if (!BuildConfig.IS_HUB_EDITION &&
             (grants[Manifest.permission.POST_NOTIFICATIONS] == true || hasNotificationPermission())
         ) {
@@ -169,7 +177,6 @@ class MainActivity : ComponentActivity() {
         }
 
         SmartEndpointResolver.registerNetworkWatcher(applicationContext)
-        requestRuntimePermissions()
         if (!BuildConfig.IS_HUB_EDITION) {
             lifecycleScope.launch(Dispatchers.IO) {
                 EditionRuntime.loadTransfers(applicationContext)
@@ -186,6 +193,11 @@ class MainActivity : ComponentActivity() {
             var dismissedWelcomeSkin by remember { androidx.compose.runtime.mutableStateOf(false) }
 
             MyAuConputerTheme(appearance = appearance) {
+                // 说明只覆盖本次缺失的权限。记住的是「已解释」，绝不把它当成授权状态。
+                val missing = remember { missingRuntimePermissions() }
+                var explain by remember {
+                    mutableStateOf(missing.isNotEmpty() && !permissionHistory.getBoolean("explained_v1", false))
+                }
                 val configLoaded by configStore.configFlow.collectAsState(initial = null)
                 val config = configLoaded ?: ServerConfig()
                 val pendingShareQueue by incomingShareQueue.collectAsState()
@@ -417,7 +429,21 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 1 -> EditionRuntime.RenderHubSettingsScreen(
                                                     config = config,
-                                                    onSave = { updated -> scope.launch { configStore.save(updated) } }
+                                                    onSave = { updated ->
+                                                        scope.launch {
+                                                            // 手动保存与备份恢复共用持久化事务。提交后才提示成功。
+                                                            val result = try {
+                                                                configStore.save(updated)
+                                                                SmartEndpointResolver.invalidate()
+                                                                "中枢配置已保存"
+                                                            } catch (e: CancellationException) {
+                                                                throw e
+                                                            } catch (_: Exception) {
+                                                                "保存失败，请检查设备存储和密钥状态"
+                                                            }
+                                                            Toast.makeText(applicationContext, result, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
                                                 )
                                             }
                                         } else {
@@ -481,8 +507,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    if (explain && !isInPipMode) {
+                        PermissionEducationDialog(missing) { grant ->
+                            permissionHistory.edit().putBoolean("explained_v1", true).apply()
+                            explain = false
+                            // 按下确认时重查，防止从系统设置返回后重复申请已授予的项目。
+                            if (grant) {
+                                val needed = missingRuntimePermissions().filter { it in missing }
+                                if (needed.isNotEmpty()) {
+                                    requestingPermissions = true
+                                    permLauncher.launch(needed.toTypedArray())
+                                }
+                            }
+                        }
+                    }
+
                     // 首次启动弹出皮肤与个性化向导（全屏时钟模式下延后到中枢页再展示）
-                    if (!isInPipMode && appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin && !(BuildConfig.IS_HUB_EDITION && hubClockMode)) {
+                    if (!explain && !requestingPermissions && !isInPipMode && appearanceLoaded != null && !appearanceLoaded!!.hasPickedInitialSkin && !dismissedWelcomeSkin && !(BuildConfig.IS_HUB_EDITION && hubClockMode)) {
                         ThemeStudioDialog(
                             current = appearanceLoaded!!,
                             isFirstLaunch = true,
@@ -491,7 +532,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // 其他 App 分享文件过来时，按 FIFO 队列依次弹出目标目录选择框并入队后台上传至 NAS
-                    pendingShare?.let { share ->
+                    if (!explain && !requestingPermissions) pendingShare?.let { share ->
                         key(share.id) {
                             val previewNames = share.cachedFiles.joinToString("、") { it.second }
                             val queueHint = if (pendingShareQueue.size > 1) "（队列剩余 ${pendingShareQueue.size - 1} 批）" else ""
@@ -530,7 +571,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // 点击系统通知弹出纯净液态玻璃「通知全文阅读弹窗」
-                    aiEventModal?.let { ev ->
+                    if (!explain && !requestingPermissions) aiEventModal?.let { ev ->
                         AiEventFullReaderDialog(
                             event = ev,
                             onApprove = { handleAiEventDecision(ev, "approve") },
@@ -709,7 +750,7 @@ class MainActivity : ComponentActivity() {
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
-    private fun requestRuntimePermissions() {
+    private fun missingRuntimePermissions(): List<String> {
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -732,9 +773,7 @@ class MainActivity : ComponentActivity() {
                 needed += lanPerm
             }
         }
-        if (needed.isNotEmpty()) {
-            permLauncher.launch(needed.toTypedArray())
-        }
+        return needed
     }
 
     private fun computeAccountScopeKey(cfg: ServerConfig): String {
@@ -746,6 +785,50 @@ class MainActivity : ComponentActivity() {
         val raw = "$primaryHost|${cfg.nasPort}|$cleanUser"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun PermissionEducationDialog(missing: List<String>, onChoice: (Boolean) -> Unit) {
+    Dialog(onDismissRequest = { onChoice(false) }) {
+        LiquidGlassCard(
+            cornerRadius = AppleCardRadius,
+            contentPadding = 20.dp,
+            baseAlpha = if (LiquidPalette.IsLightTheme) 0.94f else 0.84f,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("让设备协同工作", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = LiquidPalette.TextPrimary)
+                if (Manifest.permission.POST_NOTIFICATIONS in missing) {
+                    Text("通知 · 显示服务运行状态和任务提醒。拒绝后，通知栏可能不显示这些消息。",
+                        color = LiquidPalette.TextPrimary)
+                }
+                if ("android.permission.ACCESS_LOCAL_NETWORK" in missing) {
+                    Text("本地网络 · 连接家里的中枢和 NAS。拒绝后，局域网直连可能不可用。",
+                        color = LiquidPalette.TextPrimary)
+                }
+                if (Manifest.permission.BLUETOOTH_SCAN in missing) {
+                    Text("蓝牙扫描 · 查找附近的灯带，不用于定位。拒绝后无法发现新灯带。",
+                        color = LiquidPalette.TextPrimary)
+                }
+                if (Manifest.permission.BLUETOOTH_CONNECT in missing) {
+                    Text("蓝牙连接 · 绑定灯带并控制颜色。拒绝后，本机控灯和桥接不可用。",
+                        color = LiquidPalette.TextPrimary)
+                }
+                Text("零遥测 · 不上报权限选择或使用统计。可稍后在系统设置中逐项授权。",
+                    color = LiquidPalette.TextSecondary, fontSize = 13.sp)
+                LiquidGlassButton(
+                    text = "去授权", icon = Icons.Rounded.Check, accentStart = LiquidPalette.FireflyTeal,
+                    modifier = Modifier.fillMaxWidth(), onClick = { onChoice(true) }
+                )
+                androidx.compose.material3.TextButton(
+                    onClick = { onChoice(false) }, modifier = Modifier.fillMaxWidth()
+                ) { Text("暂不授权", color = LiquidPalette.TextSecondary) }
+            }
+        }
     }
 }
 

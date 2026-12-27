@@ -160,6 +160,7 @@ fun DashboardScreen(
             title = target.title,
             trustedHosts = trustedWebHosts,
             strictHttpsHosts = strictHttpsHosts,
+            hubCookieToken = target.hubCookieToken,
             onDismiss = requestClose
         )
     }
@@ -570,7 +571,11 @@ fun DashboardScreen(
                     style = TnumStyle
                 )
                 Spacer(Modifier.height(6.dp))
-                val (guardIcon, guardColor, guardTxt) = when (bat?.guardAction) {
+                // v6.0：服务端检测到「停充掉电」异常时优先红橙警示，避免误显示「补电中」
+                val anomaly = bat?.chargeAnomaly.orEmpty().isNotBlank()
+                val (guardIcon, guardColor, guardTxt) = if (anomaly) {
+                    Triple(Icons.Rounded.Thermostat, LiquidPalette.SystemRed, "充电异常 ${bat?.stalledMinutes ?: 0} 分钟，请重插线")
+                } else when (bat?.guardAction) {
                     "paused_limit" -> Triple(Icons.Rounded.Shield, LiquidPalette.SystemGreen, "停充 ${bat.minCap}-${bat.maxCap}%")
                     "paused_overheat" -> Triple(Icons.Rounded.Thermostat, LiquidPalette.SystemRed, "高温断充")
                     "charging" -> Triple(Icons.Rounded.Bolt, LiquidPalette.SystemOrange, "补电 ${bat.minCap}-${bat.maxCap}%")
@@ -764,7 +769,7 @@ fun DashboardScreen(
                                 .size(26.dp)
                                 .clip(CircleShape)
                                 .background(preset.swatch)
-                                .border(0.5.dp, LiquidPalette.CardBorder, CircleShape)
+                                .border(1.dp, LiquidPalette.TextPrimary.copy(alpha = 0.22f), CircleShape)
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
@@ -905,15 +910,21 @@ fun DashboardScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val canOpenOpenList = svcs?.openlist5244 == true && endpoint.host.isNotBlank()
+                // 禁止在无 Token/HMAC 头的内置 WebView 中打开公网网关或强鉴权 /nas 反代，防连续触发 404/401 自封 IP
+                val isDirectRoute = endpoint.routeType == RouteType.DIRECT_IPV6 || SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config)
+                val canOpenOpenListWeb = svcs?.openlist5244 == true && endpoint.host.isNotBlank() && !isDirectRoute && config.hubToken.isBlank()
                 ServiceStatusItem(
                     label = "OpenList :5244",
                     ok = svcs?.openlist5244 == true,
                     modifier = Modifier.weight(1f),
-                    onClick = if (canOpenOpenList) {
+                    onClick = if (svcs?.openlist5244 == true && endpoint.host.isNotBlank()) {
                         {
-                            val nasUrl = SmartEndpointResolver.buildNasBaseUrl(endpoint.host, config.nasPort, config)
-                            inAppWebTarget = InAppWebTarget("OpenList 网盘", nasUrl)
+                            if (canOpenOpenListWeb) {
+                                val nasUrl = SmartEndpointResolver.buildNasBaseUrl(endpoint.host, config.nasPort, config)
+                                inAppWebTarget = InAppWebTarget("OpenList 网盘", nasUrl)
+                            } else {
+                                onOpenFiles()
+                            }
                         }
                     } else null
                 )
@@ -940,17 +951,27 @@ fun DashboardScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 suite.items.forEachIndexed { idx, item ->
-                    val canOpen = item.webPort > 0 && endpoint.host.isNotBlank()
+                    val isDirectRoute = endpoint.routeType == RouteType.DIRECT_IPV6 || SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config)
+                    val canOpen = item.webPort > 0 && endpoint.host.isNotBlank() && !isDirectRoute
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(AppleInputRadius))
-                            .clickable(enabled = canOpen) {
-                                val isDirectHttps = SmartEndpointResolver.isEnterpriseDirectHost(endpoint.host, config) && config.directUseHttps
-                                val scheme = if (isDirectHttps) "https" else "http"
+                            .clickable(enabled = item.webPort > 0 && endpoint.host.isNotBlank()) {
+                                if (!canOpen) {
+                                    Toast.makeText(context, "微服管理页仅限家庭局域网或 Tailscale 内网访问", Toast.LENGTH_SHORT).show()
+                                    return@clickable
+                                }
                                 val formattedHost = SmartEndpointResolver.formatHostForUrl(endpoint.host)
-                                val url = "$scheme://$formattedHost:${item.webPort}"
-                                inAppWebTarget = InAppWebTarget(item.name, url)
+                                // AdGuard 优先走 Hub 鉴权反代 /suite/adguard/（不暴露 3000 裸端口，经一次性路径受限 Cookie 鉴权）
+                                val isAdGuard = item.id == "adguard"
+                                val url = if (isAdGuard) "http://$formattedHost:${config.hubPort}/suite/adguard/"
+                                else "http://$formattedHost:${item.webPort}"
+                                inAppWebTarget = InAppWebTarget(
+                                    title = item.name,
+                                    url = url,
+                                    hubCookieToken = if (isAdGuard) config.hubToken else ""
+                                )
                             }
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,

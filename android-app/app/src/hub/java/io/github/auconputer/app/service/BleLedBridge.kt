@@ -26,7 +26,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -45,7 +44,6 @@ class BleLedBridge(private val context: Context) : BleController {
         private const val PREFS_BLE = "hub_ble_bridge_prefs"
         private const val KEY_BOUND_ADDR = "bound_addr"
         private const val KEY_BOUND_NAME = "bound_name"
-        private const val KEY_BRIDGE_TOKEN = "bridge_token"
         private const val MAX_HTTP_BODY_BYTES = 64 * 1024
 
         @Volatile
@@ -78,33 +76,14 @@ class BleLedBridge(private val context: Context) : BleController {
     @Volatile
     private var workerPool: ExecutorService? = null
     @Volatile
-    private var bridgeToken: String = ""
-    @Volatile
     private var cachedDevice: BluetoothDevice? = null
 
-    fun setBridgeToken(token: String) {
-        val clean = token.trim()
-        if (clean.isNotEmpty()) {
-            bridgeToken = clean
-            prefs.edit().putString(KEY_BRIDGE_TOKEN, clean).apply()
-        }
-    }
-
-    private fun currentBridgeToken(): String {
-        val mem = bridgeToken
-        if (mem.isNotEmpty()) return mem
-        val saved = prefs.getString(KEY_BRIDGE_TOKEN, "")?.trim().orEmpty()
-        if (saved.isNotEmpty()) bridgeToken = saved
-        return saved
-    }
-
-    private fun isTokenAuthorized(provided: String): Boolean {
-        val expected = currentBridgeToken()
-        if (expected.isEmpty()) return true
-        val h1 = MessageDigest.getInstance("SHA-256").digest(provided.trim().toByteArray(Charsets.UTF_8))
-        val h2 = MessageDigest.getInstance("SHA-256").digest(expected.toByteArray(Charsets.UTF_8))
-        return MessageDigest.isEqual(h1, h2)
-    }
+    /**
+     * 回环地址并不等于可信调用方。每次请求在工作线程向主进程核对当前值，
+     * 禁止从 Intent、SharedHttpPool 或旧版明文偏好回退，保存空值后旧令牌立即失效。
+     */
+    private fun isTokenAuthorized(provided: String): Boolean =
+        provided.isNotBlank() && BleTokenProvider.check(context, provided)
 
     // 热复用 GATT 长连接（连续切色/调亮 0ms 重连开销，5 分钟无操作自动断开释放灯带）
     private val gattLock = Any()
@@ -168,21 +147,27 @@ class BleLedBridge(private val context: Context) : BleController {
                                     val reader = BufferedReader(InputStreamReader(client.getInputStream()))
                                     val reqLine = reader.readLine() ?: return@use
                                     var contentLen = 0
-                                    var providedTok = ""
+                                    var providedTok: String? = null
+                                    var completeHeaders = false
+                                    var duplicateToken = false
                                     var headerCount = 0
                                     while (headerCount < 32) {
                                         val line = reader.readLine() ?: break
-                                        if (line.isEmpty()) break
+                                        if (line.isEmpty()) {
+                                            completeHeaders = true
+                                            break
+                                        }
                                         headerCount++
                                         val lower = line.lowercase()
                                         if (lower.startsWith("content-length:")) {
                                             contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
                                         } else if (lower.startsWith("x-ble-token:") || lower.startsWith("x-hub-token:")) {
+                                            if (providedTok != null) duplicateToken = true
                                             providedTok = line.substringAfter(":").trim()
                                         }
                                     }
                                     val out = client.getOutputStream()
-                                    if (!isTokenAuthorized(providedTok)) {
+                                    if (!completeHeaders || duplicateToken || !isTokenAuthorized(providedTok.orEmpty())) {
                                         val body = JSONObject().put("ok", false).put("error", "unauthorized").toString().toByteArray(Charsets.UTF_8)
                                         out.write("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
                                         out.write(body)
