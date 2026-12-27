@@ -6,13 +6,13 @@
 
 **在 Android 上跑一个自己的私人 NAS —— 5G 直连，零 Tailscale，全程 TLS 1.3。**
 
-[![Release](https://img.shields.io/badge/release-v4.1.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
+[![Release](https://img.shields.io/badge/release-v6.0.0-2f81f7?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas/releases)
 [![Bilibili](https://img.shields.io/badge/Bilibili-v4.1.0%20演示视频-fb7299?style=flat-square&logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1vUmfzhENU/)
 [![Platform](https://img.shields.io/badge/Android-12--17%20(API%2031--37)-3ddc84?style=flat-square)](https://github.com/luojiayiainioooo/my_au_nas)
 [![Rust Hub](https://img.shields.io/badge/hub-Rust%20%2B%20TLS%201.3-dea584?style=flat-square)](server/hub-rs/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-6366f1?style=flat-square)](LICENSE)
 
-[🎬 B站演示视频](https://www.bilibili.com/video/BV1vUmfzhENU/) · [部署指南](./docs/DEPLOY_GUIDE.md) · [Agent 部署](./AGENT_DEPLOY.md) · [更新日志](./CHANGELOG.md)
+[**🚀 3 分钟傻瓜部署教程（免 Termux）**](./docs/EASY-DEPLOY.md) · [🎬 B站演示视频](https://www.bilibili.com/video/BV1vUmfzhENU/) · [进阶部署指南](./docs/DEPLOY_GUIDE.md) · [更新日志](./CHANGELOG.md)
 
 [安全审查](./docs/SECURITY-REVIEW.md) · [权限与隐私](./docs/PERMISSIONS.md) · [双端架构](./docs/ARCHITECTURE.md)
 
