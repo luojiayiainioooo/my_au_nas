@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import android.os.SystemClock
 import android.system.ErrnoException
@@ -141,11 +142,23 @@ class HubEngineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bin by lazy { File(applicationInfo.nativeLibraryDir) }
     private val home by lazy { File(noBackupFilesDir, "hub-engine") }
-    private val nas by lazy { File(home, "NAS") }
+    private val privateNas by lazy { File(home, "NAS") }
     private val data by lazy { File(home, "openlist-data") }
     private val hub by lazy { File(bin, "libgrammer_hub_server.so") }
     private val openList by lazy { File(bin, "libopenlist.so") }
     private var supervising = false
+
+    /**
+     * 若已授予全部文件访问权限且共享存储 /storage/emulated/0/NAS 可用，则直接复用已有 NAS 目录；
+     * 否则安全回退至应用私有目录，确保零权限弹窗也能开箱运行。
+     */
+    private fun resolveNasRoot(): File {
+        val shared = File(Environment.getExternalStorageDirectory(), "NAS")
+        if (Environment.isExternalStorageManager()) {
+            if (shared.isDirectory || shared.mkdirs()) return shared
+        }
+        return privateNas
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -226,7 +239,8 @@ class HubEngineService : Service() {
 
     private fun initialize(token: String) {
         val serviceDir = File(home, "nas-service")
-        listOf(home, serviceDir, nas, data).forEach { check(it.isDirectory || it.mkdirs()) }
+        val nasRoot = resolveNasRoot()
+        listOf(home, serviceDir, nasRoot, data).forEach { check(it.isDirectory || it.mkdirs()) }
         prepareSystemRoots()
         val env = File(serviceDir, "nas.env")
         val config = File(data, "config.json")
@@ -284,8 +298,8 @@ class HubEngineService : Service() {
     private fun environment() = mapOf(
         "HUB_HOME_DIR" to home.absolutePath,
         "HUB_BIN_DIR" to bin.absolutePath,
-        "HUB_NAS_ROOT" to nas.absolutePath,
-        "HUB_HOST" to HOST,
+        "HUB_NAS_ROOT" to resolveNasRoot().absolutePath,
+        "HUB_HOST" to "0.0.0.0",
         "HUB_PORT" to "5245",
         "OPENLIST_URL" to "http://$HOST:5244",
         "OPENLIST_LOCAL_ONLY" to "1",
@@ -293,6 +307,30 @@ class HubEngineService : Service() {
         "GOMEMLIMIT" to "24MiB",
         "SSL_CERT_FILE" to File(home, "system-roots.pem").absolutePath
     )
+
+    /** 读取 nas-service/nas.env 中的用户配置（如 HUB_TLS_PORT、STRICT_HMAC、DDNS、WoL 等），跳过注释与非法行。 */
+    private fun readNasEnvFile(): Map<String, String> {
+        val envFile = File(File(home, "nas-service"), "nas.env")
+        if (!envFile.isFile) return emptyMap()
+        val out = linkedMapOf<String, String>()
+        runCatching {
+            envFile.forEachLine(Charsets.UTF_8) { raw ->
+                val line = raw.trim()
+                if (line.isEmpty() || line.startsWith("#")) return@forEachLine
+                val idx = line.indexOf('=')
+                if (idx <= 0) return@forEachLine
+                val k = line.substring(0, idx).trim()
+                var v = line.substring(idx + 1).trim()
+                if ((v.startsWith("\"") && v.endsWith("\"") && v.length >= 2) ||
+                    (v.startsWith("'") && v.endsWith("'") && v.length >= 2)
+                ) {
+                    v = v.substring(1, v.length - 1)
+                }
+                if (k.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) out[k] = v
+            }
+        }
+        return out
+    }
 
     private fun spawn(binary: File, token: String? = null): java.lang.Process {
         // 不通过 shell，不执行 nas.env。原生程序输出可能包含初始密码，禁止写入 logcat；
@@ -303,6 +341,9 @@ class HubEngineService : Service() {
         val builder = ProcessBuilder(command).directory(home)
             .redirectErrorStream(true).redirectOutput(File("/dev/null"))
         builder.environment().apply {
+            if (binary == hub) {
+                putAll(readNasEnvFile())
+            }
             putAll(this@HubEngineService.environment())
             remove("HUB_TOKEN")
             remove("HUB_API_TOKEN")

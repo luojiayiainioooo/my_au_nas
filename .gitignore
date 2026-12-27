@@ -52,3 +52,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 **/.kotlin/
+
+# 免 Termux 单 APK 本地构建时放入的大体积原生二进制（不入 Git）
+android-app/app/src/hub/jniLibs/
+
