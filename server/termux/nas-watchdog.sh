@@ -1,117 +1,156 @@
-#!/data/data/com.termux/files/usr/bin/sh
-# my_au_nas Termux 轻 NAS + 纯 Rust 中枢统一启动与自愈巡检守护
-HOME_DIR="/data/data/com.termux/files/home"
-BIN_DIR="/data/data/com.termux/files/usr/bin"
-NAS_DIR="$HOME_DIR/nas-service"
-LOG_DIR="$NAS_DIR/logs"
-PID_FILE="$NAS_DIR/watchdog.pid"
+#!/data/data/com.termux/files/usr/bin/bash
+# Termux 守护与安装器共用的运行约定。被安装器加载时只定义函数，不执行巡检。
+# 服务根与可执行文件目录由启动者确定，不能被 nas.env 中的路径重定向。
 
-mkdir -p "$LOG_DIR"
-
-# 防重入
-if [ -f "$PID_FILE" ]; then
-    OLD_PID=$(cat "$PID_FILE" 2>/dev/null)
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-        exit 0
-    fi
-fi
-echo $$ > "$PID_FILE"
-
-trim_log() {
-    f="$1"
-    if [ -f "$f" ]; then
-        sz=$(wc -c < "$f" 2>/dev/null || echo 0)
-        if [ "$sz" -gt 2097152 ]; then
-            tail -n 300 "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
-        fi
-    fi
+valid_port() {
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 ))
 }
 
-ensure_wol_sshd() {
-    if ! pgrep -f "sshd_wol_config" >/dev/null 2>&1; then
-        "$BIN_DIR/sshd" -f "$HOME_DIR/sshd_wol_config" -E "$HOME_DIR/sshd-wol.log" -o LogLevel=VERBOSE
+# nas.env 是数据，不是脚本。仅导入服务确实需要的键，拒绝重复、空密钥及控制字符。
+# 兼容旧版缺少非敏感默认项的文件；不自动补写或执行其中的命令。
+load_nas_env() {
+    local file="$NAS_DIR/nas.env" key value line seen=' '
+    [[ -f $file && ! -L $file && -r $file ]] || return 1
+    chmod 600 "$file" || return 1
+    HUB_API_TOKEN="" HUB_HMAC_SECRET=""
+    DDNS_TOKEN="" DDNS_HOSTNAME="" DDNS_ZONE_ID="" DDNS_PROVIDER=skip
+    HUB_PORT=5245 HUB_TLS_PORT=29443 OPENLIST_LOCAL_PORT=5244 OPENLIST_LOCAL_ONLY=1
+    OPENLIST_ADDRESS=127.0.0.1 NAS_V6_GUARD=0 STRICT_HMAC=1
+    while IFS= read -r line || [[ -n $line ]]; do
+        case "$line" in ''|'#'*) continue ;; esac
+        [[ $line == *=* && $line != *[[:cntrl:]]* ]] || return 1
+        key=${line%%=*}
+        value=${line#*=}
+        case "$key" in
+            HUB_API_TOKEN|HUB_HMAC_SECRET|HUB_PORT|HUB_TLS_PORT|STRICT_HMAC|NAS_V6_GUARD|\
+            OPENLIST_LOCAL_ONLY|OPENLIST_LOCAL_PORT|OPENLIST_ADDRESS|\
+            DDNS_PROVIDER|DDNS_HOSTNAME|DDNS_ZONE_ID|DDNS_TOKEN|\
+            PC_LAN_IP|PC_MAC|PC_SSH_PORT|PC_SLEEP_USER|UU_BUFFER_SEC) ;;
+            *) continue ;;
+        esac
+        [[ $seen != *" $key "* ]] || return 1
+        seen+="$key "
+        export "$key=$value"
+    done < "$file"
+    valid_port "$HUB_PORT" && valid_port "$HUB_TLS_PORT" || return 1
+    [[ $HUB_PORT != "$HUB_TLS_PORT" && $HUB_PORT != 5244 && $HUB_TLS_PORT != 5244 &&
+       $STRICT_HMAC == 1 && $NAS_V6_GUARD =~ ^[01]$ && $OPENLIST_LOCAL_ONLY == 1 &&
+       $OPENLIST_LOCAL_PORT == 5244 && $OPENLIST_ADDRESS == 127.0.0.1 &&
+       $HUB_API_TOKEN =~ ^[A-Za-z0-9._+/=-]{16,}$ && $HUB_HMAC_SECRET =~ ^[A-Za-z0-9._+/=-]{16,}$ &&
+       $HUB_API_TOKEN != "$HUB_HMAC_SECRET" ]] || return 1
+    if [[ $DDNS_PROVIDER == cloudflare ]]; then
+        [[ -n $DDNS_ZONE_ID && -n $DDNS_TOKEN && -n $DDNS_HOSTNAME ]] || return 1
     fi
+    export NAS_DIR HUB_PORT HUB_TLS_PORT STRICT_HMAC OPENLIST_LOCAL_ONLY OPENLIST_LOCAL_PORT OPENLIST_ADDRESS
+    export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem" GOGC=30 GOMEMLIMIT=24MiB
+    [[ -s $SSL_CERT_FILE ]]
 }
 
-ensure_nas_sshd() {
-    if [ -f "$NAS_DIR/sshd_nas_config" ] && ! pgrep -f "sshd_nas_config" >/dev/null 2>&1; then
-        "$BIN_DIR/sshd" -f "$NAS_DIR/sshd_nas_config" -E "$LOG_DIR/sshd-nas.log" -o LogLevel=INFO
-    fi
+# 不用 sed 猜测或修改用户已有配置。非回环、额外 HTTPS 监听和损坏的配置均拒绝启动。
+validate_openlist() {
+    local data="$NAS_DIR/openlist-data"
+    [[ -d $data && ! -L $data && -f $data/config.json && ! -L $data/config.json ]] &&
+        jq -e '.scheme | .address == "127.0.0.1" and .http_port == 5244 and
+               ((.https_port // -1) == -1)' "$data/config.json" >/dev/null
 }
 
-ensure_ipv6_firewall() {
-    # 始终启用公网 IPv6 最小暴露防火墙（仅放行唯一 TLS 网关端口，阻断其余公网入站探测）
-    TLS_PORT=""
-    if [ -f "$NAS_DIR/nas.env" ]; then
-        TLS_PORT=$(grep -E '^HUB_TLS_PORT=' "$NAS_DIR/nas.env" 2>/dev/null | tail -n 1 | cut -d= -f2 | tr -dc '0-9')
-    fi
-    [ -z "$TLS_PORT" ] && TLS_PORT=29443
-    su -c "
-        ip6tables -N NAS_V6_GUARD 2>/dev/null || ip6tables -F NAS_V6_GUARD
-        ip6tables -A NAS_V6_GUARD -i lo -j RETURN
-        ip6tables -A NAS_V6_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-        ip6tables -A NAS_V6_GUARD -p ipv6-icmp -j RETURN
-        ip6tables -A NAS_V6_GUARD -s fe80::/10 -j RETURN
-        ip6tables -A NAS_V6_GUARD -s fc00::/7 -j RETURN
-        ip6tables -A NAS_V6_GUARD -p tcp --dport $TLS_PORT -j RETURN
-        ip6tables -A NAS_V6_GUARD -j DROP
+# 仅显式启用 Root 规则的部署调用 su。交给 Root 的唯一变量必须先严格校验。
+# 用 --noflush 事务只重建专用链，不清空 INPUT 或其它应用的规则。
+# 回环、已建立连接和 IPv6 必需控制报文交还系统处理；新入站 TCP 仅放行 TLS。
+apply_v6_guard() {
+    [[ $NAS_V6_GUARD == 1 ]] || return 0
+    valid_port "$HUB_TLS_PORT" || return 1
+    timeout 20 su -c "
+        set -e
+        ip6tables-restore --noflush <<'RULES'
+*filter
+:NAS_V6_GUARD - [0:0]
+-F NAS_V6_GUARD
+-A NAS_V6_GUARD -i lo -j RETURN
+-A NAS_V6_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A NAS_V6_GUARD -p ipv6-icmp -j RETURN
+-A NAS_V6_GUARD -p tcp --dport $HUB_TLS_PORT -j RETURN
+-A NAS_V6_GUARD -j DROP
+COMMIT
+RULES
         ip6tables -C INPUT -j NAS_V6_GUARD 2>/dev/null || ip6tables -I INPUT 1 -j NAS_V6_GUARD
-    " 2>/dev/null || true
+        ip6tables -C NAS_V6_GUARD -p tcp --dport $HUB_TLS_PORT -j RETURN
+        ip6tables -S NAS_V6_GUARD | tail -n 1 | grep -qx -- '-A NAS_V6_GUARD -j DROP'
+    "
 }
 
-ensure_openlist() {
-    [ -f "$NAS_DIR/nas.env" ] && chmod 600 "$NAS_DIR/nas.env" 2>/dev/null || true
-    CONFIG_CHANGED=0
-    if [ -f "$NAS_DIR/nas.env" ] && grep -q '^OPENLIST_LOCAL_ONLY=1' "$NAS_DIR/nas.env" 2>/dev/null; then
-        OL_CFG="$NAS_DIR/openlist-data/config.json"
-        if [ -f "$OL_CFG" ] && grep -q '"address":[[:space:]]*"0.0.0.0"' "$OL_CFG" 2>/dev/null; then
-            sed -i 's/"address":[[:space:]]*"0.0.0.0"/"address": "127.0.0.1"/g' "$OL_CFG" 2>/dev/null && CONFIG_CHANGED=1
+# 保留同一文件的 inode，常驻服务已打开的日志描述符才能继续写入可见文件。
+trim_log() {
+    local f=$1 size tail_text
+    [[ -f $f && ! -L $f ]] || return 0
+    size=$(wc -c < "$f") || return 1
+    if (( size > 2097152 )); then
+        tail_text=$(tail -c 131072 "$f" | tail -n 300) || return 1
+        printf '%s\n' "$tail_text" > "$f"
+    fi
+}
+
+# 只有已经配置过的 SSH 服务才参与巡检，不为新用户额外开放端口。
+ensure_sshd() {
+    local cfg=$1 log=$2
+    [[ -f $cfg && ! -L $cfg && -x $PREFIX/bin/sshd ]] || return 0
+    if ! pgrep -f "sshd .*${cfg##*/}" >/dev/null 2>&1; then
+        "$PREFIX/bin/sshd" -f "$cfg" -E "$log" -o LogLevel=INFO 9>&-
+    fi
+}
+
+# 不向 OpenList 传递 Hub 密钥、DDNS 令牌或管理员口令。首次启动和自愈使用相同工作目录。
+ensure_services() {
+    validate_openlist || return 1
+    if ! pgrep -f "^$BIN_DIR/openlist server --data $NAS_DIR/openlist-data( |$)" >/dev/null; then
+        nohup env -i HOME="$HOME" PATH="$PATH" PREFIX="$PREFIX" TMPDIR="$TMPDIR" \
+            GOGC=30 GOMEMLIMIT=24MiB SSL_CERT_FILE="$SSL_CERT_FILE" OPENLIST_LOCAL_ONLY=1 \
+            "$BIN_DIR/openlist" server --data "$NAS_DIR/openlist-data" \
+            </dev/null >> "$LOG_DIR/openlist.log" 2>&1 9>&- &
+    fi
+    if ! pgrep -f "^$NAS_DIR/grammer-hub-server( |$)" >/dev/null; then
+        nohup "$NAS_DIR/grammer-hub-server" </dev/null >> "$LOG_DIR/home-hub.log" 2>&1 9>&- &
+    fi
+}
+
+watchdog_main() {
+    umask 077
+    NAS_DIR="${MY_AU_NAS_DIR:-$HOME/nas-service}"
+    BIN_DIR="${MY_AU_BIN_DIR:-$HOME/.local/bin}"
+    LOG_DIR="$NAS_DIR/logs"
+    [[ $NAS_DIR == "$HOME/"* && $BIN_DIR == "$HOME/"* && ! -L $NAS_DIR && ! -L $LOG_DIR ]] || return 1
+    cd "$NAS_DIR" && mkdir -p "$LOG_DIR" || return 1
+    # 锁由守护进程持有；所有常驻子进程关闭描述符 9，退出后不会遗留死锁。
+    exec 9>> "$NAS_DIR/watchdog.lock" || return 1
+    flock -n 9 || return 0
+    printf '%s\n' "$$" > "$NAS_DIR/watchdog.pid" || return 1
+    termux-wake-lock 2>/dev/null || :
+    while :; do
+        if ! load_nas_env || ! validate_openlist; then
+            echo "配置校验失败，拒绝启动服务。" >&2
+            return 1
         fi
-    fi
-    OPENLIST_BIN="$HOME_DIR/.local/bin/openlist"
-    if [ ! -x "$OPENLIST_BIN" ] && [ -x "$BIN_DIR/openlist" ]; then
-        OPENLIST_BIN="$BIN_DIR/openlist"
-    fi
-    if [ "$CONFIG_CHANGED" = "1" ]; then
-        OLD_OL=$(pgrep -f "openlist server" 2>/dev/null | head -n 1)
-        [ -n "$OLD_OL" ] && kill "$OLD_OL" 2>/dev/null && sleep 1
-    fi
-    if [ -x "$OPENLIST_BIN" ] && ! pgrep -f "openlist server" >/dev/null 2>&1; then
-        GOGC=30 GOMEMLIMIT=24MiB nohup "$OPENLIST_BIN" server --data "$NAS_DIR/openlist-data" >> "$LOG_DIR/openlist.log" 2>&1 &
-    fi
+        [[ ${1:-} != --no-root ]] || NAS_V6_GUARD=0
+        if ! apply_v6_guard; then
+            echo "IPv6 防火墙应用失败，暂停拉起服务；请核对现有监听。" >&2
+        else
+            ensure_sshd "$HOME/sshd_wol_config" "$HOME/sshd-wol.log"
+            ensure_sshd "$NAS_DIR/sshd_nas_config" "$LOG_DIR/sshd-nas.log"
+            if [[ -x $NAS_DIR/grammer-hub-server ]]; then
+                ensure_services || return 1
+            elif [[ -f $NAS_DIR/suite_manager.py ]]; then
+                # 仅旧版无 Rust 网关时使用 Python 套件兜底。
+                "$PREFIX/bin/python" "$NAS_DIR/suite_manager.py" ensure 9>&- || :
+            fi
+        fi
+        trim_log "$HOME/sshd-wol.log"
+        for name in sshd-nas openlist home-hub adguard mosquitto watchdog; do
+            trim_log "$LOG_DIR/$name.log"
+        done
+        sleep 60 9>&-
+    done
 }
 
-ensure_home_hub() {
-    RUST_HUB="$NAS_DIR/grammer-hub-server"
-    if [ -x "$RUST_HUB" ] && ! pgrep -f "grammer-hub-server" >/dev/null 2>&1; then
-        nohup "$RUST_HUB" >> "$LOG_DIR/home-hub.log" 2>&1 &
-    fi
-}
-
-ensure_suite_services() {
-    # Rust 中枢内置 60s 异步套件自愈守护；仅在未启用 Rust 中枢时回退脚本检测
-    if [ ! -x "$NAS_DIR/grammer-hub-server" ] && [ -f "$NAS_DIR/suite_manager.py" ]; then
-        "$BIN_DIR/python" "$NAS_DIR/suite_manager.py" ensure >/dev/null 2>&1 || true
-    fi
-}
-
-"$BIN_DIR/termux-wake-lock" 2>/dev/null
-
-while true; do
-    ensure_wol_sshd
-    ensure_nas_sshd
-    ensure_ipv6_firewall
-    ensure_openlist
-    ensure_home_hub
-    ensure_suite_services
-
-    trim_log "$HOME_DIR/sshd-wol.log"
-    trim_log "$LOG_DIR/sshd-nas.log"
-    trim_log "$LOG_DIR/openlist.log"
-    trim_log "$LOG_DIR/home-hub.log"
-    trim_log "$LOG_DIR/adguard.log"
-    trim_log "$LOG_DIR/memos.log"
-    trim_log "$LOG_DIR/syncthing.log"
-    trim_log "$LOG_DIR/mosquitto.log"
-    sleep 60
-done
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    watchdog_main "$@"
+fi

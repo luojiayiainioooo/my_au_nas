@@ -20,6 +20,10 @@ import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * OpenList 客户端的数据边界。目录项是列表快照，sign 可用于生成下载直链，缺失时再查元数据。
+ * 业务调用通常返回 Result，调用方应区分“成功但目录为空”和“请求失败”，不要凭空列表判断删除成功。
+ */
 data class NasFileItem(
     val name: String,
     val size: Long,
@@ -50,6 +54,8 @@ class OpenListClient {
         private val tokenCache = ConcurrentHashMap<String, String>()
         private const val MAX_DIR_CACHE = 60
 
+        // 访问顺序型 LinkedHashMap 在读取时也会改顺序，因此读写都要持同一把锁。
+        // 缓存键包含地址、端口、目录和用户名，切换账号时不能直接复用另一个用户的清单。
         private val dirCacheLock = Any()
         private val dirCache = object : LinkedHashMap<String, List<NasFileItem>>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<NasFileItem>>?): Boolean {
@@ -132,6 +138,7 @@ class OpenListClient {
 
     private fun baseUrl(host: String, port: Int) = SharedHttpPool.buildUrlFor(host, port, isNas = true)
 
+    /** 登录命中缓存时也需更新共享请求层。缓存键包含凭据，禁止将键、请求体或响应令牌写入日志。 */
     suspend fun ensureToken(host: String, port: Int, user: String, pass: String, forceRefresh: Boolean = false): String =
         withContext(Dispatchers.IO) {
             val key = "$host:$port:$user:$pass"
@@ -155,6 +162,12 @@ class OpenListClient {
             }
         }
 
+    /**
+     * JSON 接口有两层状态：HTTP 是传输结果，响应体 code 是 OpenList 业务结果。
+     * 429 立即停止；首次 HTTP 或业务 401 才强制刷新令牌并重试一次，不进行无限登录。
+     * 空响应或解析失败按缺少业务码处理；HTTP 出错且无有效业务码时报告 HTTP 状态，
+     * 其余情况按业务码判定，只有 code == 200 才交回 JSON。此重试分支不用于流式 PUT。
+     */
     private suspend fun authedPostJson(
         host: String,
         port: Int,
@@ -186,6 +199,7 @@ class OpenListClient {
         error(defaultErr)
     }
 
+    /** 这里实际请求服务器，成功后更新缓存。先展示旧快照、再按请求序号提交新列表由文件页负责。 */
     suspend fun listDir(
         host: String,
         port: Int,
@@ -322,6 +336,11 @@ class OpenListClient {
         }
     }
 
+    /**
+     * 直接把系统文档 URI 的输入流写进请求体，不把整个视频或 PDF 读入内存。
+     * 长度未知时向 OkHttp 报告 -1，不伪造百分比；已知长度时进度仅表示送入请求缓冲区的比例。
+     * 最后一块写完并不等于服务端保存成功，调用方必须等待返回的 Result。
+     */
     suspend fun uploadFile(
         context: Context,
         host: String,
@@ -342,9 +361,12 @@ class OpenListClient {
             val streamBody = object : RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
                 override fun contentLength(): Long = if (totalBytes > 0) totalBytes else -1L
+                // 提供方可能只允许读取一次，且部分内容可能已抵达服务端。isOneShot=true 告知
+                // OkHttp 不应自动重放已经发出的请求体；用户主动重试时必须重新获取可读输入流。
                 override fun isOneShot(): Boolean = true
                 override fun writeTo(sink: BufferedSink) {
                     val input: InputStream = context.contentResolver.openInputStream(uri) ?: error("无法读取本地文件")
+                    // 仅负责关闭自己打开的流；64 KiB 缓冲区反复使用，网络 sink 由 OkHttp 管理。
                     input.use { stream ->
                         val buf = ByteArray(64 * 1024)
                         var sent = 0L
@@ -371,6 +393,7 @@ class OpenListClient {
                 if (resp.code == 429) error("当前设备已触发服务端防爆破保护（HTTP 429）")
                 val raw = resp.body?.string().orEmpty()
                 val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                // 不把 HTTP 2xx 当成业务成功；未返回 code=200 时不使目录缓存失效，也不在这里重传。
                 if (!resp.isSuccessful && j.optInt("code") == 0) error("上传失败 (HTTP ${resp.code})")
                 if (j.optInt("code") != 200) error(j.optString("message", "上传失败"))
                 invalidateDir(host, port, user, remoteDir)
@@ -426,6 +449,7 @@ class OpenListClient {
         }
     }
 
+    /** 保留网关地址和已编码的签名参数。返回值可能包含临时授权信息，不应用于日志或错误提示。 */
     private fun resolveSafeDownloadUrl(host: String, port: Int, fullPath: String, rawUrl: String): String {
         val raw = rawUrl.trim()
         val fallback = "${baseUrl(host, port)}/d${encodePathSegments(fullPath)}"

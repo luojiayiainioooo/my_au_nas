@@ -1,3 +1,5 @@
+//! 管理 TLS 证书与指纹，提供请求验签、重放检查、来源封禁和审计记录。
+//! 验签与防重放是独立步骤；封禁和已用 nonce 只保存在当前守卫实例的内存中。
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -15,6 +17,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub struct TlsCertInfo {
     pub cert_path: PathBuf,
     pub key_path: PathBuf,
+    /// 对整张证书的 DER 字节计算 SHA-256，输出十六进制文本；不是公钥或 PEM 文本的摘要。
     pub sha256_pin: String,
 }
 
@@ -41,6 +44,7 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+// 只提取第一个 PEM 块的正文用于计算指纹，不验证证书链或有效期。
 fn pem_to_der(pem: &str) -> Result<Vec<u8>, String> {
     let mut b64 = String::new();
     let mut collecting = false;
@@ -67,6 +71,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
+/// 两个文件都非空时复用现有证书，不核对私钥是否匹配。
+/// 额外的主机名只在新签发时加入 SAN，修改参数不会自动重签已有证书。
 pub fn ensure_tls_cert(base_dir: &Path, extra_san_host: Option<&str>) -> Result<TlsCertInfo, String> {
     let tls = base_dir.join("tls");
     fs::create_dir_all(&tls).map_err(|e| format!("mkdir tls: {e}"))?;
@@ -94,6 +100,7 @@ pub fn ensure_tls_cert(base_dir: &Path, extra_san_host: Option<&str>) -> Result<
     fs::write(&cert_path, ck.cert.pem().as_bytes()).map_err(|e| e.to_string())?;
     fs::write(&key_path, ck.key_pair.serialize_pem().as_bytes()).map_err(|e| e.to_string())?;
 
+    // 仅新写入的私钥走此分支；在 Unix 上将其权限收紧为仅所有者可读写。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -106,12 +113,15 @@ pub fn ensure_tls_cert(base_dir: &Path, extra_san_host: Option<&str>) -> Result<
     Ok(TlsCertInfo { cert_path, key_path, sha256_pin: pin })
 }
 
+/// 对等长摘要做常量时间比较；之前计算摘要的耗时仍与输入长度有关。
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     let ha = Sha256::digest(a.as_bytes());
     let hb = Sha256::digest(b.as_bytes());
     bool::from(ha.ct_eq(&hb))
 }
 
+/// 签名原文为 `method|path|ts_str|nonce|body_sha256` 的 UTF-8 字节，五个字段均按传入值拼接。
+/// 只有收到的签名会去首尾空白并转小写。调用方负责核对请求体摘要、时间戳和 nonce。
 pub fn verify_hmac_signature(
     secret: &str,
     method: &str,
@@ -136,6 +146,7 @@ pub fn verify_hmac_signature(
     constant_time_eq(&computed, &sig_hex.trim().to_lowercase())
 }
 
+// 追加前若日志已超过 2 MiB，尝试轮转到 .1。轮转和写入失败均不向调用方报错。
 fn append_log(path: &Path, line: &str) {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -160,6 +171,7 @@ fn read_last_lines(path: &Path, n: usize) -> Vec<String> {
     v
 }
 
+// IP 表达到阈值时触发清理；nonce 表清理后仍满则拒收，不能丢弃有效记录来腾位置。
 const MAX_TRACKED_IPS: usize = 8192;
 const MAX_TRACKED_NONCES: usize = 16384;
 
@@ -223,6 +235,8 @@ impl SecurityGuard {
         false
     }
 
+    /// 非回环来源在 5 分钟内累计 5 次失败即触发封禁，并清空该地址桶的失败窗口。
+    /// 首次封禁 15 分钟，保留的封禁计数达到两次后为 24 小时。返回值只表示本次是否触发封禁。
     pub fn record_auth_failure(&self, ip: IpAddr, reason: &str) -> bool {
         if ip.is_loopback() {
             return false;
@@ -243,6 +257,7 @@ impl SecurityGuard {
                     inner.failures.clear();
                 }
             }
+            // 封禁表只移除过期项；清空累计次数不会提前解除仍生效的封禁。
             if inner.bans.len() >= MAX_TRACKED_IPS {
                 inner.bans.retain(|_, &mut until| until > now);
             }
@@ -266,11 +281,13 @@ impl SecurityGuard {
                 banned_now = true;
             }
         }
+        // 离开临界区再写审计文件，避免磁盘操作阻塞其他请求的封禁和重放检查。
         let event = if banned_now { "auth_failure_ban" } else { "auth_failure" };
         self.log_audit(ip, event, reason);
         banned_now
     }
 
+    /// 成功认证重置失败窗口和累计封禁次数，不直接移除已有的封禁期限。
     pub fn record_auth_success(&self, ip: IpAddr) {
         let key = normalize_ip_bucket(ip);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -278,9 +295,11 @@ impl SecurityGuard {
         inner.ban_counts.remove(&key);
     }
 
+    /// 请求时间与服务器时间最多相差 60 秒，nonce 长度须为 8 到 128 字节，含两端。
+    /// 同一实例的所有来源共用 nonce 表，查重与登记在同一个临界区完成。
     pub fn check_and_store_nonce(&self, ts_sec: i64, nonce: &str) -> Result<(), &'static str> {
         let now_sec = chrono::Utc::now().timestamp();
-        if (now_sec - ts_sec).abs() > 60 {
+        if now_sec.abs_diff(ts_sec) > 60 {
             return Err("timestamp_expired");
         }
         let len = nonce.len();
@@ -288,6 +307,8 @@ impl SecurityGuard {
             return Err("invalid_nonce");
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // 按接收时间保留 120 秒内的记录：同一时间戳从领先 60 秒到落后 60 秒都可能被接受。
+        // 有请求时才清理，距上次清理满 5 秒或表已满时触发。
         if inner.last_prune.elapsed() >= Duration::from_secs(5) || inner.nonces.len() >= MAX_TRACKED_NONCES {
             let cutoff = now_sec - 120;
             inner.nonces.retain(|_, &mut t| t >= cutoff);
@@ -303,6 +324,7 @@ impl SecurityGuard {
         Ok(())
     }
 
+    /// 详情会写入日志并可能出现在状态响应中。这里只替换换行符，调用方应先去除敏感信息。
     pub fn log_audit(&self, ip: IpAddr, event: &str, detail: &str) {
         let line = format!(
             "{} ip={} event={} detail={}\n",
@@ -339,5 +361,22 @@ impl SecurityGuard {
         headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
         headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_extremes_and_nonce_replay_fail_closed() {
+        // nonce 表只在内存中维护，不触发审计文件写入。
+        let guard = SecurityGuard::new(PathBuf::new());
+        for bad in [i64::MAX, i64::MIN] {
+            assert_eq!(guard.check_and_store_nonce(bad, "test_nonce"), Err("timestamp_expired"));
+        }
+        let now = chrono::Utc::now().timestamp();
+        assert!(guard.check_and_store_nonce(now, "test_nonce").is_ok());
+        assert_eq!(guard.check_and_store_nonce(now, "test_nonce"), Err("replay_detected"));
     }
 }

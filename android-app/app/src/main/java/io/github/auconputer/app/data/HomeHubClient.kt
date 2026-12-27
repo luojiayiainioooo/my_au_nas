@@ -1,5 +1,6 @@
 package io.github.auconputer.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -22,7 +23,11 @@ data class BatteryStatus(
     val currentNow: Int = 0,
     val guardAction: String = "unknown",
     val minCap: Int = 45,
-    val maxCap: Int = 60
+    val maxCap: Int = 60,
+    /** v6.0 服务端新增：停充掉电异常标识（如 "stalled"），空串表示正常 */
+    val chargeAnomaly: String = "",
+    /** 异常已持续分钟数（配合 chargeAnomaly 展示「请重插线」） */
+    val stalledMinutes: Int = 0
 )
 
 data class StorageStatus(
@@ -174,10 +179,18 @@ data class SuiteServiceItem(
     val rssMb: Double
 )
 
+/** GitHub Releases 最新版本检查结果（仅用户手动点击时请求，零静默遥测） */
+data class LatestReleaseResult(
+    val tag: String,
+    val name: String,
+    val htmlUrl: String,
+    val body: String,
+    val publishedAt: String
+)
+
 data class SuiteStatusResult(
     val ytdlpAvailable: Boolean = false,
     val totalRssMb: Double = 0.0,
-    val musicDir: String = "/Music",
     val items: List<SuiteServiceItem> = emptyList()
 )
 
@@ -252,10 +265,67 @@ data class ArchiveProgressResult(
     val speedMbps: Double = 0.0
 )
 
+/**
+ * 分享管理页的一条记录。ref 用来撤销分享，不是访客的下载地址。
+ * used 是已经消耗的下载次数；只记录是否设了密码，不把密码保存到列表中。
+ */
+data class ShareLinkItem(
+    val ref: String,
+    val relPath: String,
+    val expiresAt: Long,
+    val maxDownloads: Int,
+    val used: Int,
+    val hasPassword: Boolean,
+    val revoked: Boolean
+)
+
+/** 创建时返回的 pathUrl 是给访客的相对路径，可能包含访问凭据，不要写入日志。 */
+data class ShareCreateResult(
+    val ref: String,
+    val pathUrl: String,
+    val expiresAt: Long
+)
+
+/**
+ * 收件箱的配额与使用情况。acceptedFiles 是已接收的文件数，committedBytes 是已提交的字节数。
+ * 创建时按 MB 设置上限，列表中服务端已经换算成字节；大文件计数必须保留为 Long。
+ */
+data class DropBoxItem(
+    val ref: String,
+    val expiresAt: Long,
+    val maxFiles: Int,
+    val acceptedFiles: Int,
+    val maxFileBytes: Long,
+    val maxTotalBytes: Long,
+    val committedBytes: Long,
+    val revoked: Boolean
+)
+
+/** ref 留给管理端撤销收件箱，pathUrl 才是可交给访客的匿名投递入口。 */
+data class DropBoxCreateResult(
+    val ref: String,
+    val pathUrl: String,
+    val expiresAt: Long
+)
+
+/**
+ * present：目标已有相同内容；reusable：可凭本次票据复用；upload：需要正常上传。
+ * 票据只属于这次探测，不能跨文件共用，也不要把整个结果打印到日志中。
+ */
+data class UploadProbeResult(
+    val status: String,
+    val ticket: String
+)
+
 class HomeHubClient {
     companion object {
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
         internal val statusHttp = SharedHttpPool.newClient(connectSec = 5, readSec = 8, writeSec = 10)
+        // 更新请求与家庭服务的鉴权拦截器完全隔离，不随跨域重定向转发请求。
+        private val releaseHttp by lazy {
+            OkHttpClient.Builder().followRedirects(false)
+                .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+        }
         private val streamHttp = SharedHttpPool.newClient(connectSec = 8, readSec = 90, writeSec = 15)
         internal val opsHttp = SharedHttpPool.newClient(connectSec = 10, readSec = 180, writeSec = 30)
 
@@ -305,6 +375,133 @@ class HomeHubClient {
             }
             j
         }
+    }
+
+    /**
+     * 管理分享、收件箱和秒传都必须由当前调用方提供令牌，不能因传入空串而借用连接池里的其他身份。
+     * requestJson 在没有请求体时发送 GET，有请求体时发送 JSON POST，并检查 HTTP 状态和 ok。
+     * 取消并发任务时继续向外传播取消信号，避免调用方把取消当成探测失败又发起一次完整上传。
+     */
+    private suspend inline fun <T> authenticatedOperation(token: String, block: () -> T): Result<T> =
+        try {
+            require(token.isNotBlank()) { "缺少 Hub 令牌，无法执行管理操作" }
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+    // Android 的 getString 可能把 JSON null 转成字面量 "null"；管理标识和票据不能这样兜底。
+    private fun JSONObject.requiredText(key: String): String =
+        (opt(key) as? String)?.takeIf { it.isNotBlank() } ?: error("服务端未返回有效的 $key")
+
+    /** 创建限时分享。密码只放在请求体里，未设置时省略该字段，不拼入网址或查询参数。 */
+    suspend fun createShareLink(
+        host: String, port: Int, token: String, path: String, ttlSec: Long,
+        maxDownloads: Int, password: String? = null
+    ): Result<ShareCreateResult> = authenticatedOperation(token) {
+        val body = JSONObject().put("path", path).put("ttl_sec", ttlSec).put("max_downloads", maxDownloads)
+        if (!password.isNullOrEmpty()) body.put("password", password)
+        val j = requestJson(opsHttp, host, port, "/api/share/create", token, body, defaultErr = "创建分享链接失败")
+        ShareCreateResult(j.requiredText("ref"), j.requiredText("path_url"), j.getLong("expires_at"))
+    }
+
+    /** 列出分享记录。缺少列表或关键字段属于协议错误，不能误报为没有分享或尚未撤销。 */
+    suspend fun listShareLinks(
+        host: String, port: Int, token: String
+    ): Result<List<ShareLinkItem>> = authenticatedOperation(token) {
+        val j = requestJson(opsHttp, host, port, "/api/share/list", token, defaultErr = "读取分享列表失败")
+        val items = j.getJSONArray("items")
+        List(items.length()) { index ->
+            val item = items.getJSONObject(index)
+            ShareLinkItem(
+                ref = item.requiredText("ref"),
+                relPath = item.requiredText("rel_path"),
+                expiresAt = item.getLong("expires_at"),
+                maxDownloads = item.getInt("max_downloads"),
+                used = item.getInt("used"),
+                hasPassword = item.getBoolean("has_password"),
+                revoked = item.getBoolean("revoked")
+            )
+        }
+    }
+
+    /** 只提交管理标识，不把公开下载地址或提取密码当作撤销凭据。 */
+    suspend fun revokeShareLink(
+        host: String, port: Int, token: String, ref: String
+    ): Result<Boolean> = authenticatedOperation(token) {
+        require(ref.isNotBlank()) { "缺少分享标识" }
+        val body = JSONObject().put("ref", ref)
+        requestJson(opsHttp, host, port, "/api/share/revoke", token, body, defaultErr = "撤销分享失败")
+            .optBoolean("revoked", true)
+    }
+
+    /** 创建匿名投递入口。有效期按秒、单文件和总容量按 MB 发送，不在客户端重复换算。 */
+    suspend fun createDropBox(
+        host: String, port: Int, token: String, ttlSec: Long, maxFiles: Int, maxFileMb: Int, maxTotalMb: Int
+    ): Result<DropBoxCreateResult> = authenticatedOperation(token) {
+        val body = JSONObject().put("ttl_sec", ttlSec).put("max_files", maxFiles)
+            .put("max_file_mb", maxFileMb).put("max_total_mb", maxTotalMb)
+        val j = requestJson(opsHttp, host, port, "/api/drop/create", token, body, defaultErr = "创建收件箱失败")
+        DropBoxCreateResult(j.requiredText("ref"), j.requiredText("path_url"), j.getLong("expires_at"))
+    }
+
+    /** 读取收件箱实际用量，不根据已选文件数推算服务端已经收到了多少内容。 */
+    suspend fun listDropBoxes(
+        host: String, port: Int, token: String
+    ): Result<List<DropBoxItem>> = authenticatedOperation(token) {
+        val j = requestJson(opsHttp, host, port, "/api/drop/list", token, defaultErr = "读取收件箱列表失败")
+        val items = j.getJSONArray("items")
+        List(items.length()) { index ->
+            val item = items.getJSONObject(index)
+            DropBoxItem(
+                ref = item.requiredText("ref"),
+                expiresAt = item.getLong("expires_at"),
+                maxFiles = item.getInt("max_files"),
+                acceptedFiles = item.getInt("accepted_files"),
+                maxFileBytes = item.getLong("max_file_bytes"),
+                maxTotalBytes = item.getLong("max_total_bytes"),
+                committedBytes = item.getLong("committed_bytes"),
+                revoked = item.getBoolean("revoked")
+            )
+        }
+    }
+
+    /** 撤销收件箱走管理接口，不向访客投递入口发送令牌。 */
+    suspend fun revokeDropBox(
+        host: String, port: Int, token: String, ref: String
+    ): Result<Boolean> = authenticatedOperation(token) {
+        require(ref.isNotBlank()) { "缺少收件箱标识" }
+        val body = JSONObject().put("ref", ref)
+        requestJson(opsHttp, host, port, "/api/drop/revoke", token, body, defaultErr = "撤销收件箱失败")
+            .optBoolean("revoked", true)
+    }
+
+    /** 只发送目标路径、字节数和摘要。探测本身不代表已写入，只有 reusable 可以进入复用步骤。 */
+    suspend fun probeUploadDedup(
+        host: String, port: Int, token: String, destPath: String, size: Long, sha256: String
+    ): Result<UploadProbeResult> = authenticatedOperation(token) {
+        val body = JSONObject().put("dest_path", destPath).put("size", size).put("sha256", sha256)
+        val j = requestJson(opsHttp, host, port, "/api/nas/upload/probe", token, body, defaultErr = "探测秒传失败")
+        val status = j.requiredText("status")
+        // 未知状态或缺失复用票据时不能报告成功，否则上层可能跳过真正的上传。
+        val ticket = when (status) {
+            "reusable" -> j.requiredText("ticket")
+            "present", "upload" -> ""
+            else -> error("服务端返回了未知的秒传状态")
+        }
+        UploadProbeResult(status, ticket)
+    }
+
+    /** 只提交当前文件的探测票据，由服务端核对绑定的目标路径和内容，不另传可变路径。 */
+    suspend fun reuseUploadDedup(
+        host: String, port: Int, token: String, ticket: String
+    ): Result<Boolean> = authenticatedOperation(token) {
+        require(ticket.isNotBlank()) { "缺少秒传复用票据" }
+        val body = JSONObject().put("ticket", ticket)
+        requestJson(opsHttp, host, port, "/api/nas/upload/reuse", token, body, defaultErr = "复用上传内容失败")
+            .optBoolean("reused", true)
     }
 
     suspend fun fetchStatus(host: String, port: Int, token: String): Result<TerminalStatus> = runCatching {
@@ -589,9 +786,37 @@ class HomeHubClient {
         SuiteStatusResult(
             ytdlpAvailable = j.optBoolean("ytdlp_available", false),
             totalRssMb = j.optDouble("total_rss_mb", 0.0),
-            musicDir = j.optString("music_dir", "/Music"),
             items = list
         )
+    }
+
+    /**
+     * 手动检查更新：仅在用户点击「检查新版本」时访问 GitHub Releases API，
+     * 绝不在后台静默请求，不携带任何 Token / 设备标识。
+     */
+    suspend fun checkLatestRelease(): Result<LatestReleaseResult> = runCatching {
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/luojiayiainioooo/my_au_nas/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .build()
+            releaseHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("检查更新失败（HTTP ${resp.code}），可稍后重试或访问国内镜像")
+                val j = JSONObject(resp.body?.string() ?: "{}")
+                LatestReleaseResult(
+                    tag = j.optString("tag_name"),
+                    name = j.optString("name"),
+                    htmlUrl = j.optString("html_url"),
+                    body = j.optString("body"),
+                    publishedAt = j.optString("published_at")
+                )
+            }
+        }
+    }
+
+    /** 调用服务端 /api/hub/backup/export 导出服务端配置备份 JSON（需 Hub Token） */
+    suspend fun backupExport(host: String, port: Int, token: String): Result<JSONObject> = runCatching {
+        requestJson(opsHttp, host, port, "/api/hub/backup/export", token, checkOk = false)
     }
 
     suspend fun toggleSuiteService(host: String, port: Int, token: String, serviceId: String, enabled: Boolean): Result<Boolean> =
@@ -1108,7 +1333,10 @@ class HomeHubClient {
                 currentNow = b?.optInt("current_now", 0) ?: 0,
                 guardAction = b?.optString("guard_action", "unknown") ?: "unknown",
                 minCap = b?.optInt("min_cap", 45) ?: 45,
-                maxCap = b?.optInt("max_cap", 60) ?: 60
+                maxCap = b?.optInt("max_cap", 60) ?: 60,
+                // 兼容未提供字段和显式 JSON null；不能把字符串 "null" 当成停充告警。
+                chargeAnomaly = if (b == null || b.isNull("charge_anomaly")) "" else b.optString("charge_anomaly").trim(),
+                stalledMinutes = b?.optInt("stalled_minutes", 0) ?: 0
             ),
             storage = StorageStatus(
                 path = s?.optString("path", "/storage/emulated/0/NAS") ?: "/storage/emulated/0/NAS",

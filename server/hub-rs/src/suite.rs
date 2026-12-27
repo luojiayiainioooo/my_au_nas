@@ -1,15 +1,49 @@
+//! 按配置管理家庭服务。端口可达不代表本进程拥有该服务，退出时只清理自己登记的进程组。
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-pub const HOME_DIR: &str = "/data/data/com.termux/files/home";
-pub const BIN_DIR: &str = "/data/data/com.termux/files/usr/bin";
-pub const SSL_CERT_FILE: &str = "/data/data/com.termux/files/usr/etc/tls/cert.pem";
+// 切换、巡检、退出和恢复共享一个顺序，避免刚停止又被旧配置拉起。
+pub(crate) static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+fn children() -> &'static Mutex<HashMap<String, Child>> {
+    static CHILDREN: OnceLock<Mutex<HashMap<String, Child>>> = OnceLock::new();
+    CHILDREN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn launch(id: &str, cmd: &mut Command) -> Result<(), String> {
+    let mut map = children().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = map.get_mut(id) {
+        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            return Ok(());
+        }
+        map.remove(id);
+    }
+    let child = crate::process::spawn_group(cmd).map_err(|e| e.to_string())?;
+    map.insert(id.to_owned(), child);
+    Ok(())
+}
+
+/// su 只能接收命令字符串；环境覆盖的路径也必须当成单个参数，不能拼成新命令。
+fn shell_path(p: &Path) -> String {
+    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+}
+
+pub fn shutdown() {
+    let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owned = std::mem::take(&mut *children().lock().unwrap_or_else(|e| e.into_inner()));
+    for (id, child) in owned {
+        if let Err(e) = crate::process::terminate(child) {
+            eprintln!("套件 {id} 进程组回收失败：{e}");
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct ServiceSpec {
@@ -54,7 +88,7 @@ pub struct SuiteItemStatus {
 }
 
 fn suite_dir() -> PathBuf {
-    PathBuf::from(HOME_DIR).join("nas-service").join("suite")
+    crate::paths::service_dir().join("suite")
 }
 
 fn suite_bin_dir() -> PathBuf {
@@ -62,7 +96,7 @@ fn suite_bin_dir() -> PathBuf {
 }
 
 fn log_dir() -> PathBuf {
-    PathBuf::from(HOME_DIR).join("nas-service").join("logs")
+    crate::paths::service_dir().join("logs")
 }
 
 fn state_file() -> PathBuf {
@@ -74,7 +108,7 @@ pub fn ensure_dirs() {
         suite_dir(),
         suite_bin_dir(),
         log_dir(),
-        PathBuf::from("/storage/emulated/0/NAS/Inbox/Videos"),
+        crate::paths::nas_root().join("Inbox/Videos"),
         suite_dir().join("adguard"),
     ];
     for d in dirs {
@@ -118,7 +152,7 @@ pub fn is_local_port_open(port: u16) -> bool {
 pub fn bin_path(id: &str) -> Option<PathBuf> {
     let p = match id {
         "adguard" => suite_bin_dir().join("AdGuardHome"),
-        "mosquitto" => PathBuf::from(BIN_DIR).join("mosquitto"),
+        "mosquitto" => crate::paths::bin_dir().join("mosquitto"),
         _ => return None,
     };
     if p.is_file() {
@@ -129,7 +163,7 @@ pub fn bin_path(id: &str) -> Option<PathBuf> {
 }
 
 pub fn has_ytdlp() -> bool {
-    Path::new(BIN_DIR).join("yt-dlp").is_file()
+    crate::paths::bin_dir().join("yt-dlp").is_file()
 }
 
 /// 零子进程开销：直接扫描 /proc 读取目标进程 VmRSS (MB)；对 Root 进程（如 AdGuardHome）按需兜底 su 查一次
@@ -315,31 +349,29 @@ pub fn start_service(id: &str) -> Value {
             let cfg_path = work_dir.join("AdGuardHome.yaml");
             let rooted = has_root_su();
             write_default_adguard_config(&cfg_path, if rooted { 53 } else { 5353 });
-            let log_p = log_dir().join("adguard.log");
-            if rooted {
-                let cmd = format!(
-                    "export SSL_CERT_FILE='{}' GOGC=40 GOMEMLIMIT=64MiB; nohup '{}' --no-check-update -c '{}' -w '{}' >> '{}' 2>&1 </dev/null &",
-                    SSL_CERT_FILE,
-                    bin.display(),
-                    cfg_path.display(),
-                    work_dir.display(),
-                    log_p.display()
+            // 不再用 nohup ... &：那会让代理 shell 立刻退出，丢失可回收的组长。
+            let mut cmd = if rooted {
+                let script = format!(
+                    "export SSL_CERT_FILE={} GOGC=40 GOMEMLIMIT=64MiB; exec {} --no-check-update -c {} -w {}",
+                    shell_path(crate::paths::ssl_cert_file()), shell_path(&bin),
+                    shell_path(&cfg_path), shell_path(&work_dir)
                 );
-                let _ = Command::new("su").args(["-c", &cmd]).status();
+                let mut cmd = Command::new("su");
+                cmd.args(["-c", &script]);
+                cmd
             } else {
-                // 免 Root 自动降级：监听非特权 DNS 端口 (:5353) 与 Web 面板 (:3000)
-                let _ = Command::new(&bin)
-                    .env("SSL_CERT_FILE", SSL_CERT_FILE)
-                    .env("GOGC", "40")
-                    .env("GOMEMLIMIT", "64MiB")
-                    .args(["--no-check-update", "-c"])
-                    .arg(&cfg_path)
-                    .arg("-w")
-                    .arg(&work_dir)
-                    .stdin(Stdio::null())
-                    .stdout(open_append_log("adguard.log"))
-                    .stderr(open_append_log("adguard.log"))
-                    .spawn();
+                // 免 Root 自动降级：监听非特权 DNS 端口 (:5353) 与 Web 面板 (:3000)。
+                let mut cmd = Command::new(&bin);
+                cmd.env("SSL_CERT_FILE", crate::paths::ssl_cert_file())
+                    .env("GOGC", "40").env("GOMEMLIMIT", "64MiB")
+                    .args(["--no-check-update", "-c"]).arg(&cfg_path).arg("-w").arg(&work_dir);
+                cmd
+            };
+            cmd.stdin(Stdio::null())
+                .stdout(open_append_log("adguard.log"))
+                .stderr(open_append_log("adguard.log"));
+            if let Err(e) = launch(id, &mut cmd) {
+                return json!({"ok":false,"error":e});
             }
             std::thread::sleep(Duration::from_millis(1400));
             let up = is_local_port_open(3000);
@@ -351,13 +383,15 @@ pub fn start_service(id: &str) -> Value {
             }
             let cfg_path = suite_dir().join("mosquitto.conf");
             write_default_mosquitto_config(&cfg_path);
-            let _ = Command::new(&bin)
-                .arg("-c")
+            let mut cmd = Command::new(&bin);
+            cmd.arg("-c")
                 .arg(&cfg_path)
                 .stdin(Stdio::null())
                 .stdout(open_append_log("mosquitto.log"))
-                .stderr(open_append_log("mosquitto.log"))
-                .spawn();
+                .stderr(open_append_log("mosquitto.log"));
+            if let Err(e) = launch(id, &mut cmd) {
+                return json!({"ok":false,"error":e});
+            }
             std::thread::sleep(Duration::from_millis(700));
             let up = is_local_port_open(1883);
             json!({"ok": up, "running": up})
@@ -366,26 +400,47 @@ pub fn start_service(id: &str) -> Value {
     }
 }
 
+fn stop_legacy_instance(id: &str) {
+    let Some(bin) = bin_path(id) else { return };
+    let config = if id == "adguard" {
+        suite_dir().join("adguard/AdGuardHome.yaml")
+    } else {
+        suite_dir().join("mosquitto.conf")
+    };
+    // 仅传递两个服务的固定参数。先核实可执行文件和完整参数再发送 TERM。
+    let script = format!(
+        r#"for p in /proc/[0-9]*; do
+            [ "$(readlink "$p/exe")" = {} ] || continue
+            tr '\000' '\n' < "$p/cmdline" | grep -Fxq -- {} || continue
+            kill -TERM "$(basename "$p")"
+        done"#, shell_path(&bin), shell_path(&config)
+    );
+    let program = if id == "adguard" && has_root_su() { "su" } else { "sh" };
+    let _ = Command::new(program).args(["-c", &script]).status();
+}
+
 pub fn stop_service(id: &str) -> Value {
     let Some(spec) = SERVICES.iter().find(|s| s.id == id) else {
         return json!({"ok": false, "error": "unknown_service"});
     };
-    if id == "adguard" {
-        let _ = Command::new("su")
-            .args(["-c", &format!("pkill -f '{}' 2>/dev/null || true", spec.match_key)])
-            .status();
-    } else {
-        let _ = Command::new(PathBuf::from(BIN_DIR).join("pkill"))
-            .args(["-f", spec.match_key])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    let child = children().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    if let Some(child) = child {
+        if let Err(e) = crate::process::terminate(child) {
+            return json!({"ok":false, "error":e.to_string(), "running":is_local_port_open(spec.port)});
+        }
+    }
+    // 旧版 ensure-suite 也可能单独启动服务。仅匹配安装路径和配置文件均相同的进程；
+    // 不用 pkill -f 子串匹配，避免停止同机的其他实例。
+    if is_local_port_open(spec.port) {
+        stop_legacy_instance(id);
     }
     std::thread::sleep(Duration::from_millis(450));
-    json!({"ok": true, "running": is_local_port_open(spec.port)})
+    let running = is_local_port_open(spec.port);
+    json!({"ok": !running, "running": running})
 }
 
 pub fn toggle_service(id: &str, enabled: bool) -> Value {
+    let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = load_enabled();
     if !cfg.contains_key(id) {
         return json!({"ok": false, "error": format!("未知服务: {id}")});
@@ -405,6 +460,8 @@ pub fn toggle_service(id: &str, enabled: bool) -> Value {
 }
 
 pub fn ensure_enabled_services() {
+    let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if crate::process::stopping() { return; }
     let cfg = load_enabled();
     for spec in SERVICES {
         if *cfg.get(spec.id).unwrap_or(&false) && bin_path(spec.id).is_some() {
@@ -446,4 +503,14 @@ pub fn get_suite_status() -> Value {
         "total_rss_mb": (total_rss * 10.0).round() / 10.0,
         "items": items
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_path_is_a_single_shell_argument() {
+        assert_eq!(shell_path(Path::new("/a b/c'd")), "'/a b/c'\\''d'");
+    }
 }

@@ -77,21 +77,25 @@ object SmartEndpointResolver {
         }
     }
 
+    /** 清空端点缓存，下次 [resolve] 将重新并发探测（网络切换、手动刷新时调用） */
     fun invalidate() {
         cachedEndpoint = null
         cachedAtMs = 0L
     }
 
+    /** IPv6 字面量需要加方括号才能拼进 URL（如 `[2408::1]`），IPv4/域名原样返回 */
     fun formatHostForUrl(rawHost: String): String {
         val h = rawHost.trim()
         return if (h.contains(':') && !h.startsWith('[')) "[$h]" else h
     }
 
+    /** 判断 host 是否为「企业直连（IPv6 DDNS + TLS 网关）」地址，直连路由需走 HTTPS 与 HMAC 签名 */
     fun isEnterpriseDirectHost(host: String, config: ServerConfig): Boolean {
         val d = config.directHost.trim().trim('[', ']')
         return d.isNotBlank() && host.trim().trim('[', ']').equals(d, ignoreCase = true)
     }
 
+    /** 拼 Hub(5245) 基础 URL：直连走 TLS 端口 + https，局域网/内网走明文 http */
     fun buildHubBaseUrl(host: String, port: Int, config: ServerConfig): String {
         val isDirect = isEnterpriseDirectHost(host, config)
         val scheme = if (isDirect && config.directUseHttps) "https" else "http"
@@ -99,6 +103,12 @@ object SmartEndpointResolver {
         return "$scheme://${formatHostForUrl(host)}:$realPort"
     }
 
+    /**
+     * 拼 OpenList(5244) 基础 URL：
+     * - 直连：经企业网关路径前缀转发；
+     * - 内网且配置了 Hub Token：走 Hub 鉴权反代 `/nas`，不暴露 5244 裸端口；
+     * - 否则直连 5244。
+     */
     fun buildNasBaseUrl(host: String, port: Int, config: ServerConfig): String {
         val isDirect = isEnterpriseDirectHost(host, config)
         if (!isDirect) {

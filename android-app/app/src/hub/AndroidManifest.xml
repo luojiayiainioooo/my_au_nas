@@ -9,16 +9,39 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <application>
+        <!-- 配置文件只由主进程的 DataStore 打开；独立桥接进程只能向同 UID 校验凭据。 -->
+        <provider
+            android:name=".service.BleTokenProvider"
+            android:authorities="${applicationId}.ble-auth"
+            android:exported="false" />
+
         <service
             android:name=".service.BleBridgeService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|dataSync"
+            android:foregroundServiceType="connectedDevice"
             android:process=":ble" />
+
+        <!-- 内置/协同引擎监管前台服务：探测外部 Termux 引擎，否则拉起 jniLibs 内置二进制 -->
+        <service
+            android:name=".service.HubEngineService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local_home_nas_engine_supervisor" />
+        </service>
 
         <receiver
             android:name=".service.BleBridgeBootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>

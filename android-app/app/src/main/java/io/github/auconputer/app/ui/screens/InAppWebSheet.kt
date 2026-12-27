@@ -84,7 +84,9 @@ import java.io.ByteArrayInputStream
 
 data class InAppWebTarget(
     val title: String,
-    val url: String
+    val url: String,
+    /** 仅用于局域网 Hub 反代套件面板（如 /suite/adguard/）的一次性路径受限会话 Cookie，关闭弹窗即清除 */
+    val hubCookieToken: String = ""
 )
 
 private data class PendingHttpAuth(
@@ -196,6 +198,7 @@ fun InAppWebSheet(
     title: String = "",
     trustedHosts: Set<String> = emptySet(),
     strictHttpsHosts: Set<String> = emptySet(),
+    hubCookieToken: String = "",
     onDismiss: () -> Unit
 ) {
     val normalizedStrictHttpsHosts = remember(strictHttpsHosts) {
@@ -257,12 +260,32 @@ fun InAppWebSheet(
         }
     }
 
-    DisposableEffect(Unit) {
+    val scopedCookieOrigin = remember(parsedInitial, initialValid, hubCookieToken) {
+        val clean = hubCookieToken.trim()
+        val okToken = clean.isNotEmpty() && !clean.any { it == ';' || it == '\r' || it == '\n' }
+        val isAdGuardProxy = parsedInitial?.encodedPath?.startsWith("/suite/adguard") == true
+        if (initialValid && okToken && isAdGuardProxy && parsedInitial != null) {
+            val hostPart = if (parsedInitial.host.contains(':')) "[${parsedInitial.host}]" else parsedInitial.host
+            "${parsedInitial.scheme}://$hostPart:${parsedInitial.port}" to clean
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(scopedCookieOrigin) {
         onDispose {
             pendingHttpAuth?.handler?.cancel()
             pendingHttpAuth = null
             authUser = ""
             authPass = ""
+            // 关闭内置面板立即失效并清空受限路径的 hub_token Cookie，不留持久化凭据
+            scopedCookieOrigin?.let { (origin, _) ->
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.setCookie(origin, "hub_token=; Path=/suite/adguard; Max-Age=0")
+                    cm.flush()
+                }
+            }
         }
     }
 
@@ -548,6 +571,11 @@ fun InAppWebSheet(
                         SharedWebViewPool.create(ctx).apply {
                             webViewRef = this
                             CookieManager.getInstance().setAcceptCookie(true)
+                            scopedCookieOrigin?.let { (origin, token) ->
+                                val cm = CookieManager.getInstance()
+                                cm.setCookie(origin, "hub_token=$token; Path=/suite/adguard; HttpOnly; SameSite=Lax")
+                                cm.flush()
+                            }
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true

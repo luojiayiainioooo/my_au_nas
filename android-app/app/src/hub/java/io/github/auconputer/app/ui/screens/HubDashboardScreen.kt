@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +30,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +54,9 @@ import io.github.auconputer.app.data.ServerConfig
 import io.github.auconputer.app.data.SuiteStatusResult
 import io.github.auconputer.app.data.TerminalStatus
 import io.github.auconputer.app.service.BleBridgeClient
+import io.github.auconputer.app.service.HubEngineService
+import io.github.auconputer.app.service.HubNsdPublisher
+import io.github.auconputer.app.service.NsdBroadcastState
 import io.github.auconputer.app.service.PowerActionService
 import io.github.auconputer.app.ui.glass.CustomBrandAvatar
 import io.github.auconputer.app.ui.glass.IosHairlineDivider
@@ -69,9 +69,9 @@ import io.github.auconputer.app.ui.glass.iosPressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class LedPresetColor(val label: String, val rgb: Triple<Int, Int, Int>, val swatch: Color)
+internal data class LedPresetColor(val label: String, val rgb: Triple<Int, Int, Int>, val swatch: Color)
 
-private val HUB_LED_PRESETS = listOf(
+internal val HUB_LED_PRESETS = listOf(
     LedPresetColor("流萤绿", Triple(45, 232, 184), Color(0xFF2DE8B8)),
     LedPresetColor("暖白", Triple(255, 214, 148), Color(0xFFFFD694)),
     LedPresetColor("冰蓝", Triple(80, 200, 255), Color(0xFF50C8FF)),
@@ -96,6 +96,7 @@ fun HubDashboardScreen(
     val scope = rememberCoroutineScope()
     val hubClient = remember { HomeHubClient() }
     val bleBridge = remember { BleBridgeClient.getInstance(context) }
+    val engine by HubEngineService.status.collectAsState()
     val bleState by bleBridge.state.collectAsState()
 
     var status by remember { mutableStateOf<TerminalStatus?>(null) }
@@ -111,12 +112,22 @@ fun HubDashboardScreen(
     val localHost = "127.0.0.1"
 
     suspend fun refreshAll() {
+        // DataStore 首帧可能还没有交付凭据。空令牌不向外部生产守护连续发送匿名请求。
+        if (config.hubToken.isBlank()) {
+            status = null
+            batteryPolicy = null
+            suiteStatus = null
+            hubError = "请先设置 Hub Token"
+            loading = false
+            return
+        }
         loading = true
         hubClient.fetchStatus(localHost, config.hubPort, config.hubToken).onSuccess {
             status = it
             hubError = null
         }.onFailure {
-            hubError = it.message
+            status = null
+            hubError = it.message ?: "暂时无法连接"
         }
         hubClient.fetchBatteryPolicy(localHost, config.hubPort, config.hubToken).onSuccess { pol ->
             batteryPolicy = pol
@@ -131,8 +142,6 @@ fun HubDashboardScreen(
     }
 
     LaunchedEffect(config.hubPort, config.hubToken) {
-        // 服务端打开看板时确保本地 BLE 桥接服务处于就绪状态
-        bleBridge.start()
         refreshAll()
         while (true) {
             delay(15_000L)
@@ -182,6 +191,17 @@ fun HubDashboardScreen(
             }
         }
 
+        // 区分进程归属与 API 可用性：外部守护在线也可能因 Token 不匹配而无法读取状态。
+        LiquidGlassCard {
+            Text("服务引擎状态", color = LiquidPalette.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(engine, color = LiquidPalette.TextSecondary, fontSize = 14.sp)
+            Spacer(Modifier.height(12.dp))
+            IosHairlineDivider(startIndent = 0.dp)
+            Spacer(Modifier.height(12.dp))
+            HubDiscoveryControl(config, "局域网自动发现（mDNS）")
+        }
+
         // 1. 中枢服务健康状态 + PC 远控快捷卡
         LiquidGlassCard {
             Row(
@@ -198,7 +218,7 @@ fun HubDashboardScreen(
             Spacer(Modifier.height(10.dp))
             if (hubError != null) {
                 Text(
-                    text = "本机 Home Hub 未响应：$hubError（请确认 Termux 守护已启动或核对 Token）",
+                    text = if (config.hubToken.isBlank()) "请先设置 Hub Token" else "本机 Home Hub 未响应：$hubError（请检查引擎状态、端口和 Token）",
                     color = LiquidPalette.DangerCoral,
                     fontSize = 12.sp
                 )
@@ -448,6 +468,14 @@ fun HubDashboardScreen(
 
             Spacer(Modifier.height(10.dp))
             val pol = batteryPolicy
+            // 停充掉电是服务端独立判定的异常，不等同于达到上限后的正常保护性停充。
+            // 即使用户关闭了 Root 增强，也不能把已有的告警隐藏。
+            status?.battery?.takeIf { it.chargeAnomaly.isNotBlank() }?.let { battery ->
+                val duration = if (battery.stalledMinutes > 0) " · 持续 ${battery.stalledMinutes} 分钟" else ""
+                Text("停充异常$duration", color = LiquidPalette.DangerCoral, fontWeight = FontWeight.Bold)
+                Text("请检查电源并重新插拔充电线", color = LiquidPalette.SystemOrange, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+            }
             if (!config.hubUseRootFeatures) {
                 Text(
                     text = "你在「服务端配置」中关闭了 Root 硬件能力，充电保护与后台强跳已停用（随时可重新开启）。",
@@ -558,7 +586,7 @@ fun HubDashboardScreen(
             }
         }
 
-        // 4. 家庭微服套件总控（Rust 原生托管：AdGuard / Navidrome / Memos / Syncthing / MQTT）
+        // 4. 套件名称、可用性及开关状态完全以 /api/suite/status 的实时响应为准。
         val suite = suiteStatus
         if (suite != null && suite.items.isNotEmpty()) {
             LiquidGlassCard {
@@ -623,6 +651,46 @@ fun HubDashboardScreen(
         }
 
         Spacer(Modifier.height(92.dp))
+    }
+}
+
+/**
+ * 看板与配置页共用这一行，避免两处各记一份开关，出现“这里已关、那里还在播”。
+ * 点击开启后才检查服务，不以看板缓存或 Token 是否匹配判断外部引擎是否在线。
+ * 检查和注册期间允许立即取消；只有等待系统确认注销时暂时禁止重复点击。
+ */
+@Composable
+internal fun HubDiscoveryControl(config: ServerConfig, title: String) {
+    val context = LocalContext.current
+    val broadcast by HubNsdPublisher.state.collectAsState()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = LiquidPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = broadcast.hint,
+                color = when (broadcast) {
+                    is NsdBroadcastState.Broadcasting -> LiquidPalette.FireflyEmerald
+                    is NsdBroadcastState.Error -> LiquidPalette.DangerCoral
+                    else -> LiquidPalette.TextSecondary
+                },
+                fontSize = 13.sp
+            )
+        }
+        IosSwitch(
+            checked = broadcast.checked,
+            enabled = broadcast !== NsdBroadcastState.Stopping,
+            onCheckedChange = { enabled ->
+                if (enabled) {
+                    HubNsdPublisher.start(context, config.hubPort, config.directTlsPort)
+                } else {
+                    HubNsdPublisher.stop(context)
+                }
+            }
+        )
     }
 }
 

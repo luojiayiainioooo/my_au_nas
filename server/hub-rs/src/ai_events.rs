@@ -1,3 +1,5 @@
+//! 管理 AI 通知的近期列表，向订阅端提供快照和后续变更。
+//! 列表按新到旧排列，最多保留 50 条；广播缓冲区的 64 个位置按消息帧计数。
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,8 @@ pub struct AiEvent {
     pub dedupe_key: Option<String>,
 }
 
+/// 客户端按 `op` 区分帧类型。`snapshot` 给出完整列表，增量帧只描述一次变更。
+/// `resync` 表示订阅端落后，`lagged` 是错过的帧数，不能据此推算缺了几条事件。
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AiWireFrame {
@@ -63,6 +67,8 @@ struct State {
     seq: u64,
 }
 
+// 同一事件中心的所有克隆共用一把锁。写操作持锁更新列表、尝试写盘并广播，
+// 使各次变更的发送顺序与修改顺序一致；磁盘慢时也会阻塞列表读取。
 struct Inner {
     state: Mutex<State>,
     tx: broadcast::Sender<AiWireFrame>,
@@ -80,10 +86,12 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+// 字段限额按去除首尾空白后的 Unicode 标量值计数，不按 UTF-8 字节数计。
 fn truncate(value: &str, max: usize) -> String {
     value.trim().chars().take(max).collect()
 }
 
+// 来源由上报方填写，归一化只用于分类，不能证明发送者身份。
 fn normalize_source(raw: &str) -> String {
     let normalized: String = raw
         .trim()
@@ -140,15 +148,13 @@ fn normalize_kind(raw: &str) -> String {
     }
 }
 
-fn store_file_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(std::path::PathBuf::from(home).join(".my_au_nas_ai_events.json"))
+fn store_file_path() -> std::path::PathBuf {
+    crate::paths::home_dir().join(".my_au_nas_ai_events.json")
 }
 
+// 读文件失败或整份列表解析失败时，都从空列表启动。
 fn load_persisted_events() -> Vec<AiEvent> {
-    let Some(path) = store_file_path() else {
-        return Vec::new();
-    };
+    let path = store_file_path();
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
@@ -160,10 +166,9 @@ fn load_persisted_events() -> Vec<AiEvent> {
         .unwrap_or_default()
 }
 
+// 先写临时文件再替换旧列表。写入失败不会回滚内存状态，也不会阻止广播。
 fn persist_events(events: &[AiEvent]) {
-    let Some(path) = store_file_path() else {
-        return;
-    };
+    let path = store_file_path();
     let tmp = path.with_extension("json.tmp");
     if let Ok(json) = serde_json::to_string(events) {
         if std::fs::write(&tmp, json).is_ok() {
@@ -187,6 +192,7 @@ impl AiEventCenter {
         }
     }
 
+    /// 返回事件和是否命中去重。命中时沿用原事件，不刷新创建时间，也不重复广播。
     pub fn push_event(&self, req: NotifyAiEventReq) -> (AiEvent, bool) {
         let now = now_ms();
         let source = normalize_source(&req.source);
@@ -215,6 +221,8 @@ impl AiEventCenter {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
+        // 在同一把锁下查重并插入，避免并发上报各自创建一条。
+        // 只比较截断后的非空键，不区分来源或项目；距创建恰好 3 秒仍算重复。
         if let Some(key) = dedupe_key.as_deref() {
             let existing = state.events.iter().find(|event| {
                 event.dedupe_key.as_deref() == Some(key)
@@ -255,6 +263,8 @@ impl AiEventCenter {
         (event, false)
     }
 
+    /// 先订阅再复制列表，避免在两步之间漏掉更新。期间的变更可能同时出现在
+    /// 快照和广播中，订阅端应按事件 ID 合并，不能把每个创建帧都当作新行追加。
     pub fn subscribe_and_snapshot(&self) -> (broadcast::Receiver<AiWireFrame>, Vec<AiEvent>) {
         let receiver = self.inner.tx.subscribe();
         let state = self
@@ -286,6 +296,8 @@ impl AiEventCenter {
         })
     }
 
+    /// 仅将未读事件标为已读。已读的审批通知不再计入待审批数，但这不等于批准或拒绝。
+    /// 只广播本次从未读变为已读的 ID，重复确认不会改写首次确认时间。
     pub fn ack(&self, id: Option<&str>, all: bool) -> serde_json::Value {
         let now = now_ms();
         let mut state = self
@@ -324,6 +336,8 @@ impl AiEventCenter {
         })
     }
 
+    /// 决策会移除事件，而不是把结果写回列表。这里只校验动作和 ID，不检查事件类型或已读状态。
+    /// 返回成功表示中心已处理该事件，不代表遥控端已收到或执行动作。
     pub fn decide(&self, id: &str, raw_action: &str) -> Result<serde_json::Value, &'static str> {
         let action = match raw_action.trim().to_ascii_lowercase().as_str() {
             "approve" | "allow" | "yes" => "approve",
@@ -369,6 +383,7 @@ impl AiEventCenter {
         }))
     }
 
+    /// 删除条件按全选、非空 ID、非空去重键的顺序择一使用。按键删除不受创建时的去重窗口限制。
     pub fn delete(&self, id: Option<&str>, dedupe_key: Option<&str>, all: bool) -> serde_json::Value {
         let mut state = self
             .inner
@@ -417,5 +432,17 @@ impl AiEventCenter {
 impl Default for AiEventCenter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_limits_and_compatibility_labels() {
+        assert_eq!(truncate("  通知正文  ", 2), "通知");
+        assert_eq!(normalize_source("unknown"), "custom");
+        assert_eq!(normalize_kind("permission-request"), "approval");
     }
 }

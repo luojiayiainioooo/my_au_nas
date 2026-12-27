@@ -1,3 +1,4 @@
+//! 记录有限窗口内的容量、温度与充电状态。正常样本降频，异常及恢复事件不应被降频吞掉。
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,11 @@ pub struct HealthSample {
     pub total_bytes: u64,
     pub temp_c: f32,
     pub battery_pct: i32,
+    // 老版本历史记录没有充电诊断字段，反序列化缺省不应导致整份历史消失。
+    #[serde(default)]
+    pub charge_anomaly: String,
+    #[serde(default)]
+    pub stalled_minutes: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -60,8 +66,7 @@ pub struct HealthHistoryResponse {
 }
 
 pub fn default_history_path() -> PathBuf {
-    PathBuf::from(crate::suite::HOME_DIR)
-        .join("nas-service")
+    crate::paths::service_dir()
         .join("health_history.json")
 }
 
@@ -130,6 +135,7 @@ pub fn record_sample_in(path: &Path, sample: HealthSample) -> Result<bool, Strin
         let delta = sample.ts_ms - last.ts_ms;
         if delta >= 0
             && delta < MIN_INTERVAL_MS
+            && sample.charge_anomaly == last.charge_anomaly
             && sample.temp_c < HIGH_TEMP_WARN
             && !is_critical_low_space(&sample)
         {
@@ -191,6 +197,16 @@ pub fn get_history_in(
     let mut alerts: Vec<HealthAlert> = Vec::new();
 
     if let Some(latest_ref) = latest.as_ref() {
+        // 只看最新状态，恢复供电后不让昨日的停充继续显示为当前告警。
+        if matches!(latest_ref.charge_anomaly.as_str(), "charging_stalled" | "charge_stalled" | "critical_drain") {
+            let critical = latest_ref.charge_anomaly == "critical_drain";
+            alerts.push(HealthAlert {
+                code: "charge_stalled".into(),
+                level: if critical { "critical" } else { "warn" }.into(),
+                message: format!("充电已停滞 {} 分钟，当前电量 {}%", latest_ref.stalled_minutes, latest_ref.battery_pct),
+                ts_ms: latest_ref.ts_ms,
+            });
+        }
         if latest_ref.total_bytes > 0
             && (latest_ref.free_bytes < CRITICAL_FREE_BYTES
                 || (latest_ref.free_bytes as f64 / latest_ref.total_bytes as f64) < LOW_SPACE_RATIO)
@@ -290,6 +306,8 @@ mod tests {
             total_bytes: total,
             temp_c: temp,
             battery_pct: 100,
+            charge_anomaly: String::new(),
+            stalled_minutes: 0,
         }
     }
 
@@ -406,5 +424,25 @@ mod tests {
         assert!(r2.alerts.iter().all(|a| a.code != "collection_gap"));
 
         let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn legacy_sample_and_charge_transitions() {
+        let p = tmp_path("charge");
+        let old: HealthSample = serde_json::from_str(
+            r#"{"ts_ms":1,"free_bytes":0,"total_bytes":0,"temp_c":20,"battery_pct":41}"#
+        ).unwrap();
+        assert!(old.charge_anomaly.is_empty());
+        let mut s = sample(NOW - 10, 0, 0, 22.0);
+        for (state, level) in [("charging_stalled", "warn"), ("critical_drain", "critical"), ("", "")] {
+            s.charge_anomaly = state.into();
+            s.stalled_minutes = 30;
+            s.ts_ms += 1;
+            assert!(record_sample_in(&p, s.clone()).unwrap());
+            let history = get_history_in(&p, 7, NOW).unwrap();
+            let alert = history.alerts.iter().find(|a| a.code == "charge_stalled");
+            assert_eq!(alert.map(|a| a.level.as_str()).unwrap_or(""), level);
+        }
+        fs::remove_file(p).unwrap();
     }
 }

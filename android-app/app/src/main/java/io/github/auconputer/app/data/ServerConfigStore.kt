@@ -9,20 +9,22 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import org.json.JSONObject
+import io.github.auconputer.app.BuildConfig
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private object KeystoreSecretBox {
     private const val ALIAS = "my_au_nas_config_aes_gcm_v1"
     private const val PREFIX = "enc:v1:"
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey) ?: run {
@@ -215,7 +217,8 @@ class ServerConfigStore(private val context: Context) {
             hubUseRootFeatures = p[Keys.HUB_USE_ROOT] ?: true,
             aiPushEnabled = p[Keys.AI_PUSH_ENABLED] ?: true
         )
-        if (cfg.lanHost.isNotBlank() || cfg.directHost.isNotBlank() || cfg.tailscaleHost.isNotBlank()) {
+        // Hub 允许预配置只有 Token 没有 LAN 地址；轮换或清空仍要同步桥接客户端的请求头。
+        if (BuildConfig.IS_HUB_EDITION || cfg.isConfigured) {
             SharedHttpPool.configureEnterpriseSecurity(
                 directHost = cfg.directHost,
                 certSha256Pin = cfg.directTlsPinSha256,
@@ -227,6 +230,35 @@ class ServerConfigStore(private val context: Context) {
             )
         }
         cfg
+    }
+
+    /**
+     * 仅供主进程内的桥接鉴权入口使用。直接读取已提交的单个字段，不触发 configFlow
+     * 中 HTTP 连接池的全局配置，也不把其他服务器凭据传给独立进程。
+     * 旧配置缺字段、显式清空或 Keystore 解密失败都按未配置处理；读取异常由调用方拒绝。
+     */
+    internal suspend fun persistedHubToken(): String {
+        val stored = context.configDataStore.data.first()[Keys.HUB_TOKEN].orEmpty()
+        return KeystoreSecretBox.decrypt(stored).trim()
+    }
+
+    /**
+     * 仅内置引擎首次部署可生成凭据。判断依据是 DataStore 尚无任何字段，而非 Token 为空：
+     * 老用户清空、解密失败或已有配置时不得重置。事务内再次判断，避免覆盖同时到达的预配置。
+     */
+    internal suspend fun initializeLocalHubIfNew() {
+        context.configDataStore.edit { p ->
+            if (p.asMap().isNotEmpty()) return@edit
+            val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val token = Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
+            bytes.fill(0)
+            val encrypted = KeystoreSecretBox.encrypt(token)
+            check(encrypted != token)
+            p[Keys.HUB_TOKEN] = encrypted
+            p[Keys.LAN_HOST] = "127.0.0.1"
+            p[Keys.HUB_PORT] = 5245
+            p[Keys.NAS_PORT] = 5244
+        }
     }
 
     suspend fun getCurrent(): ServerConfig = configFlow.first()
@@ -243,7 +275,14 @@ class ServerConfigStore(private val context: Context) {
             p[Keys.HMAC_SECRET] = KeystoreSecretBox.encrypt(config.hmacSecret.trim())
             p[Keys.TAILSCALE_HOST] = config.tailscaleHost.trim()
             p[Keys.HUB_PORT] = config.hubPort
-            p[Keys.HUB_TOKEN] = KeystoreSecretBox.encrypt(config.hubToken.trim())
+            val token = config.hubToken.trim()
+            val storedToken = KeystoreSecretBox.encrypt(token)
+            // Hub 不接受伪装成密文的输入，也不在 Keystore 不可用时悄悄写下明文。
+            // 事务中抛出异常会整体回滚，主动清空则必须正常提交以撤销旧凭据。
+            if (BuildConfig.IS_HUB_EDITION && token.isNotEmpty()) {
+                check(token != storedToken && KeystoreSecretBox.decrypt(storedToken) == token)
+            }
+            p[Keys.HUB_TOKEN] = storedToken
             p[Keys.NAS_PORT] = config.nasPort
             p[Keys.NAS_USERNAME] = config.nasUsername.trim()
             p[Keys.NAS_PASSWORD] = KeystoreSecretBox.encrypt(config.nasPassword)

@@ -19,6 +19,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.github.auconputer.app.MainActivity
 import io.github.auconputer.app.R
+import io.github.auconputer.app.data.ContentHashUploader
+import io.github.auconputer.app.data.HomeHubClient
 import io.github.auconputer.app.data.NasExtrasStore
 import io.github.auconputer.app.data.OpenListClient
 import io.github.auconputer.app.data.ServerConfigStore
@@ -29,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -108,6 +112,7 @@ class PhotoBackupService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var backupJob: Job? = null
     private val openList = OpenListClient()
+    private val hubClient = HomeHubClient()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -250,8 +255,9 @@ class PhotoBackupService : Service() {
 
             var uploadedImg = 0
             var uploadedVid = 0
+            var instantCount = 0
             for ((idx, item) in pending.withIndex()) {
-                if (backupJob?.isCancelled == true) throw CancellationException("canceled")
+                currentCoroutineContext().ensureActive()
 
                 val ym = ymFmt.format(Date(item.dateSec * 1000L))
                 val targetDir = if (splitByType) {
@@ -279,7 +285,21 @@ class PhotoBackupService : Service() {
                 val pct = ((idx.toFloat() / pending.size.toFloat()) * 100).toInt()
                 notifyProgress("相册备份中 (${idx + 1}/${pending.size})", "[$kindTag] ${item.name}", pct)
 
-                val res = openList.uploadFile(
+                // 查重走控制中枢，普通上传走网盘；两条路径必须指向同一份年月目录和文件名。
+                // 未配置控制令牌时不做无效的整文件读取。媒体提供方暂时不可读时仍让原上传器重试。
+                val instant = if (cfg.hubToken.isBlank() || cfg.hubPort !in 1..65535) false else try {
+                    val digest = ContentHashUploader.sha256(applicationContext, item.uri, item.size)
+                    ContentHashUploader.tryInstantDedup(
+                        hubClient, ep.host, cfg.hubPort, cfg.hubToken, "$targetDir/${item.name}", item.size, digest
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                currentCoroutineContext().ensureActive()
+                // 利用短路求值：秒传成功时不会再打开上传流，两种成功路径共用一次签名落库。
+                val success = instant || openList.uploadFile(
                     context = applicationContext,
                     host = ep.host,
                     port = cfg.nasPort,
@@ -290,15 +310,18 @@ class PhotoBackupService : Service() {
                     uri = item.uri,
                     totalBytes = item.size,
                     onProgress = {}
-                )
-                if (res.isSuccess) {
+                ).isSuccess
+                currentCoroutineContext().ensureActive()
+                if (success) {
                     extras.addBackedUpSignature(item.signature)
+                    if (instant) instantCount++
                     if (item.isVideo) uploadedVid++ else uploadedImg++
                 }
             }
 
             extras.lastBackupTimeMs = System.currentTimeMillis()
-            finishBackup("备份完成：新增 $uploadedImg 张图片、$uploadedVid 个视频（跳过已备 $skipped 项）")
+            val failed = pending.size - uploadedImg - uploadedVid
+            finishBackup("已备份 $uploadedImg 张图片、$uploadedVid 个视频（含秒传去重 $instantCount 项）· 已备跳过 $skipped 项 · 失败 $failed 项")
         } catch (_: CancellationException) {
             finishBackup("已取消相册备份")
         } catch (e: Exception) {

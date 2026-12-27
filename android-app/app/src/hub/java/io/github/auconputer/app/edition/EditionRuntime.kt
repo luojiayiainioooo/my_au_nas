@@ -2,13 +2,16 @@ package io.github.auconputer.app.edition
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import io.github.auconputer.app.data.HubClockStore
 import io.github.auconputer.app.data.ServerConfig
-import kotlinx.coroutines.flow.first
 import io.github.auconputer.app.service.BleBridgeClient
+import io.github.auconputer.app.service.HubEngineService
 import io.github.auconputer.app.ui.screens.HubDashboardScreen
 import io.github.auconputer.app.ui.screens.HubFlipClockScreen
 import io.github.auconputer.app.ui.screens.HubSettingsScreen
+import kotlinx.coroutines.flow.first
 
 /**
  * 服务端 (hub) 编译期运行时绑定：极简 NAS + 独立 :ble 蓝牙控制与中枢看板
@@ -64,8 +67,19 @@ object EditionRuntime {
         // 服务端不集成客户端网盘浏览器与图库/播放器重依赖
     }
 
+    /** 两个全屏入口互斥。默认直接进时钟时也要启动引擎，不在公共 Activity 引用 Hub 类。 */
+    @Composable
+    private fun EnsureHubServices(config: ServerConfig) {
+        val context = LocalContext.current.applicationContext
+        LaunchedEffect(context) { HubEngineService.ensureStarted(context) }
+        LaunchedEffect(context, config.hubToken) {
+            if (config.hubToken.isNotBlank()) BleBridgeClient.getInstance(context).start()
+        }
+    }
+
     @Composable
     fun RenderHubClockScreen(config: ServerConfig, onOpenDashboard: () -> Unit) {
+        EnsureHubServices(config)
         HubFlipClockScreen(config = config, onOpenDashboard = onOpenDashboard)
     }
 
@@ -75,6 +89,7 @@ object EditionRuntime {
         onOpenSettings: () -> Unit,
         onOpenClock: () -> Unit = {}
     ) {
+        EnsureHubServices(config)
         HubDashboardScreen(config = config, onOpenSettings = onOpenSettings, onOpenClock = onOpenClock)
     }
 

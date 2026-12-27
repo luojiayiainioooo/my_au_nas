@@ -14,6 +14,10 @@
 
 [🎬 B站演示视频](https://www.bilibili.com/video/BV1vUmfzhENU/) · [部署指南](./docs/DEPLOY_GUIDE.md) · [Agent 部署](./AGENT_DEPLOY.md) · [更新日志](./CHANGELOG.md)
 
+[安全审查](./docs/SECURITY-REVIEW.md) · [权限与隐私](./docs/PERMISSIONS.md) · [双端架构](./docs/ARCHITECTURE.md)
+
+**零遥测**：不向开发者上报使用统计、崩溃日志或私人文件。安装更新、DDNS 与主动启用的联网功能会访问对应服务。
+
 </div>
 
 ---
@@ -64,7 +68,7 @@
 | L6 · 抗压 | 128 并发连接上限，防 Slowloris 慢速攻击 |
 | L7 · 系统 | 白名单内核 `ip6tables`（`NAS_V6_GUARD`）· PBKDF2-HMAC-SHA256 (100k) 服务端隐私锁 · DNS 解析级 SSRF / ZipBomb 防护 · 客户端 Android Keystore AES-256-GCM + `allowBackup="false"` |
 
-覆盖清单合计 **21 项加固**，默认全部开启，无需手工调参。
+以上是 **21 项加固** 的设计概览。Root 防火墙需要显式启用，部署后请按[安全审查](./docs/SECURITY-REVIEW.md)核对实际监听和配置。
 
 ---
 
@@ -83,7 +87,7 @@
 以下为**可选 Root 增强**，不装也不影响主体体验：
 
 - ⚠️ `AdGuardHome` 系统级 `:53` DNS 接管
-- ⚠️ `45%–60%` 硬件停充守护（绕过部分厂商充电策略）
+- ⚠️ `45%–60%` 硬件停充守护（仅操作普通充电开关，保留内核温控）
 - ⚠️ 内核 `ip6tables` 白名单（`NAS_V6_GUARD`，全局防火墙强制）
 
 ---
@@ -136,13 +140,16 @@
 
 ## 快速开始
 
-### 一键脚本（全品牌免 Root）
+### Termux 兼容模式（aarch64，免 Root）
+
+在 Termux 中进入已审阅的仓库根目录，选择一个入口运行。使用内置引擎时无需再运行安装脚本。
 
 ```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/auto-setup-android.sh | bash
+bash server/install-noroot.sh
+# 或使用完整入口：bash server/auto-setup-android.sh
 ```
 
-脚本会自动完成：依赖检测 → APK 安装 → 中枢拉起 → TLS 1.3 自签证书 → DDNS 绑定 → 网关健康检查，全程无需手工干预。
+安装器部署服务端程序，不代装 APK。默认保留已有配置与网盘数据；自检失败返回非零。客户端 JSON 默认脱敏，只有在可信终端追加 `--show-secrets` 才显示明文。需要轮换凭据时，先备份配置、停止服务，再显式使用 `--reset`。旧密码未托管时请手动填写。
 
 ### 下载安装包
 
@@ -169,12 +176,10 @@ curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioo
 ## 架构一图流
 
 ```
-   公网 5G/4G                    VPS / 家庭公网                 手机宿主
-┌──────────────┐    TLS 1.3   ┌──────────────────┐   HTTP/2  ┌──────────────────┐
-│ Client APK   │ ──────────▶ │ hub-rs           │ ────────▶ │ Hub APK          │
-│ 证书钉扎 +   │  :29443     │ 单端口网关        │           │ 文件 · Office    │
-│ Keystore     │             │ + DDNS 120s      │           │ 视频 · 桌宠      │
-└──────────────┘             └──────────────────┘           └──────────────────┘
+随身手机                             宿主手机（内置引擎或 Termux）
+Client APK ── TLS 1.3 :29443 ──▶ Rust 网关 ── 回环 :5244 ──▶ OpenList ──▶ NAS
+                                     ▲
+                              Hub APK / 看门狗
 ```
 
 **中枢 `hub-rs` 特性**：纯静态编译、零外部运行时、单端口多协议、内建 DDNS 心跳，自带 `NAS_V6_GUARD` 内核护栏可选项。
@@ -199,12 +204,12 @@ cd android/client && ./gradlew assembleRelease
 
 ## 安全声明
 
-- 全仓库无任何私人域名 / IP / Token / 密码硬编码
+- 不要提交私人域名、地址、Token、密码或配对 JSON
 - 默认开启 TLS 1.3 强加密 + 证书钉扎，不提供 CA 回退路径
 - 隐私锁由服务端 PBKDF2-HMAC-SHA256 (100k) 强制校验
 - 客户端 `allowBackup="false"`，凭据加密存储于 Android Keystore（AES-256-GCM）
 
-如发现安全问题，请通过仓库 Issue 私密反馈，勿公开传播 PoC。
+如发现安全问题，请通过仓库 Security 页的私密渠道反馈（如已启用），勿公开传播 PoC。
 
 ---
 

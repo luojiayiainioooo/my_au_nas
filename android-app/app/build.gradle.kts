@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.auconputer.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 41
-        versionName = "4.1.0"
+        versionCode = 60
+        versionName = "6.0.0"
     }
 
     flavorDimensions += "edition"
@@ -71,6 +71,11 @@ android {
     }
 
     packaging {
+        // 单 APK 免 Termux：解压 src/hub/jniLibs/arm64-v8a/ 下的 libgrammer_hub_server.so / libopenlist.so
+        // 到可执行的 nativeLibraryDir（目录为空时不影响构建）
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "org/bouncycastle/pqc/**"
         }
@@ -105,6 +110,9 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.4")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
+
+    // JVM 单元测试（ConfigBackupCodec 加解密往返等）
+    testImplementation("junit:junit:4.13.2")
 
     // 客户端专属：图库缩略图加载 & Media3 ExoPlayer 后台音视频流式播放（Hub 服务端完全不引入）
     "clientImplementation"("io.coil-kt:coil-compose:2.7.0")

@@ -160,6 +160,7 @@ fun DashboardScreen(
             title = target.title,
             trustedHosts = trustedWebHosts,
             strictHttpsHosts = strictHttpsHosts,
+            hubCookieToken = target.hubCookieToken,
             onDismiss = requestClose
         )
     }
@@ -570,7 +571,11 @@ fun DashboardScreen(
                     style = TnumStyle
                 )
                 Spacer(Modifier.height(6.dp))
-                val (guardIcon, guardColor, guardTxt) = when (bat?.guardAction) {
+                // v6.0：服务端检测到「停充掉电」异常时优先红橙警示，避免误显示「补电中」
+                val anomaly = bat?.chargeAnomaly.orEmpty().isNotBlank()
+                val (guardIcon, guardColor, guardTxt) = if (anomaly) {
+                    Triple(Icons.Rounded.Thermostat, LiquidPalette.SystemRed, "充电异常 ${bat?.stalledMinutes ?: 0} 分钟，请重插线")
+                } else when (bat?.guardAction) {
                     "paused_limit" -> Triple(Icons.Rounded.Shield, LiquidPalette.SystemGreen, "停充 ${bat.minCap}-${bat.maxCap}%")
                     "paused_overheat" -> Triple(Icons.Rounded.Thermostat, LiquidPalette.SystemRed, "高温断充")
                     "charging" -> Triple(Icons.Rounded.Bolt, LiquidPalette.SystemOrange, "补电 ${bat.minCap}-${bat.maxCap}%")
@@ -764,7 +769,7 @@ fun DashboardScreen(
                                 .size(26.dp)
                                 .clip(CircleShape)
                                 .background(preset.swatch)
-                                .border(0.5.dp, LiquidPalette.CardBorder, CircleShape)
+                                .border(1.dp, LiquidPalette.TextPrimary.copy(alpha = 0.22f), CircleShape)
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(preset.label, color = LiquidPalette.TextSecondary, fontSize = 12.sp)
@@ -918,7 +923,7 @@ fun DashboardScreen(
                                 val nasUrl = SmartEndpointResolver.buildNasBaseUrl(endpoint.host, config.nasPort, config)
                                 inAppWebTarget = InAppWebTarget("OpenList 网盘", nasUrl)
                             } else {
-                                Toast.makeText(context, "安全网关模式请直接使用底部「网盘」页访问", Toast.LENGTH_SHORT).show()
+                                onOpenFiles()
                             }
                         }
                     } else null
@@ -958,8 +963,15 @@ fun DashboardScreen(
                                     return@clickable
                                 }
                                 val formattedHost = SmartEndpointResolver.formatHostForUrl(endpoint.host)
-                                val url = "http://$formattedHost:${item.webPort}"
-                                inAppWebTarget = InAppWebTarget(item.name, url)
+                                // AdGuard 优先走 Hub 鉴权反代 /suite/adguard/（不暴露 3000 裸端口，经一次性路径受限 Cookie 鉴权）
+                                val isAdGuard = item.id == "adguard"
+                                val url = if (isAdGuard) "http://$formattedHost:${config.hubPort}/suite/adguard/"
+                                else "http://$formattedHost:${item.webPort}"
+                                inAppWebTarget = InAppWebTarget(
+                                    title = item.name,
+                                    url = url,
+                                    hubCookieToken = if (isAdGuard) config.hubToken else ""
+                                )
                             }
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,

@@ -1,3 +1,4 @@
+//! 动态域名更新。取不到可用的公网地址时不提交变更；日志与状态返回前须移除凭据。
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
@@ -363,5 +364,19 @@ impl DdnsManager {
                 tokio::time::sleep(Duration::from_secs(120)).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_address_only_and_redacted_errors() {
+        let report = "1: wlan0 inet6 fe80::1/64 scope link\n\
+                      2: wlan0 inet6 2001:db8::2/64 scope global temporary\n\
+                      3: wlan0 inet6 2001:db8::3/64 scope global";
+        assert_eq!(DdnsManager::parse_ip_addr_output(report).as_deref(), Some("2001:db8::3"));
+        assert_eq!(sanitize_secret("error example", "example"), "error ***");
     }
 }

@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -62,7 +61,7 @@ import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
 // 导出符号：WorldCityPreset / WORLD_CITY_PRESETS / cityDisplayName
-//          parseHexColorSafe / HubClockAppearanceDialog / HubWorldClockDialog
+//          HubClockAppearanceDialog / HubWorldClockDialog
 // ---------------------------------------------------------------------------
 
 data class WorldCityPreset(
@@ -101,21 +100,6 @@ val WORLD_CITY_PRESETS: List<WorldCityPreset> = listOf(
 
 fun cityDisplayName(id: String): String =
     WORLD_CITY_PRESETS.firstOrNull { it.id == id || it.timeZoneId == id }?.displayName ?: id
-
-fun parseHexColorSafe(hex: String): Color? {
-    var s = hex.trim().removePrefix("#")
-    if (s.isEmpty()) return null
-    if (s.length == 3) {
-        s = buildString { for (c in s) { append(c); append(c) } }
-    }
-    if (s.length == 6) s = "FF$s"
-    if (s.length != 8) return null
-    return try {
-        Color(s.toLong(16).toInt())
-    } catch (_: NumberFormatException) {
-        null
-    }
-}
 
 // ---------------------------------------------------------------------------
 // 内部常量 / 选项

@@ -14,6 +14,10 @@
 
 [DEPLOY_GUIDE.md](./docs/DEPLOY_GUIDE.md) · [AGENT_DEPLOY.md](./AGENT_DEPLOY.md) · [CHANGELOG.md](./CHANGELOG.md)
 
+[Security review](./docs/SECURITY-REVIEW.md) · [Permissions & privacy](./docs/PERMISSIONS.md) · [Architecture](./docs/ARCHITECTURE.md)
+
+**Zero telemetry:** no usage statistics, crash logs or personal files are sent to the developers. Installation, updates, DDNS and opt-in network features contact their respective providers.
+
 </div>
 
 ![Preview](assets/screenshots/preview_showcase.png)
@@ -116,11 +120,16 @@ Only three things benefit from optional root, and each degrades gracefully witho
 
 ## Quick Start
 
-### 1. One-shot setup script (all brands, no root)
+### 1. Optional Termux setup (aarch64, no root required)
+
+Skip this step if you use the embedded Hub engine. In Termux, run one entry point from a reviewed checkout:
 
 ```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/luojiayiainioooo/my_au_nas/main/server/auto-setup-android.sh | bash
+bash server/install-noroot.sh
+# Alternatively: bash server/auto-setup-android.sh
 ```
+
+These scripts install server components, not APKs. Existing configuration and OpenList data are preserved by default. Failed checks return a nonzero exit status. Pairing JSON is redacted unless you pass `--show-secrets` in a trusted terminal. Back up the configuration and stop the services before using `--reset` to rotate credentials. Enter unmanaged legacy passwords manually.
 
 ### 2. Install the v2.8.0 packages
 
@@ -180,7 +189,7 @@ my_au_nas/
 - Tokens are header/HMAC-bound only — never accepted from a URL.
 - Credentials live in Android Keystore with AES-256-GCM and `allowBackup="false"`.
 - Remote fetches are SSRF-checked at DNS resolution time; archive extraction is ZipBomb-bounded.
-- No private domains, IPs, tokens or passwords are committed to this repository — configure your own values locally.
+- Keep private addresses, credentials and pairing JSON out of version control.
 
 ## Changelog & License
 

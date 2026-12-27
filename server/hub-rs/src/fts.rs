@@ -1,3 +1,4 @@
+//! 按目录建立全文索引。重建与删除修改原文，查询使用只读快照；每次返回前重查隐私边界，避免旧索引泄漏。
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,8 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
-use crate::nas_ops::{is_path_always_protected, normalize_logical_rel_path, resolve_nas_path, NAS_ROOT};
-use crate::suite::HOME_DIR;
+use crate::nas_ops::{is_path_always_protected, normalize_logical_rel_path, resolve_nas_path};
 
 const MAX_INDEXABLE_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 const MAX_STORED_TEXT_CHARS: usize = 250_000;
@@ -23,7 +23,7 @@ pub struct FtsConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct IndexedPage {
-    page_num: usize, // 1-based for PDF, 1 for text
+    page_num: usize, // PDF 从第 1 页起，纯文本固定为第 1 页。
     text: String,
 }
 
@@ -56,7 +56,7 @@ fn fts_building_flag() -> &'static AtomicBool {
 }
 
 fn default_fts_dir() -> PathBuf {
-    PathBuf::from(HOME_DIR).join("nas-service")
+    crate::paths::service_dir()
 }
 
 fn now_epoch_ms() -> u64 {
@@ -91,6 +91,8 @@ fn load_config_in(meta_dir: &Path) -> FtsConfig {
     FtsConfig::default()
 }
 
+pub(crate) static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+
 fn save_config_in(meta_dir: &Path, dirs: Vec<String>) -> Result<FtsConfig, String> {
     let mut clean = Vec::new();
     for raw in dirs {
@@ -102,7 +104,6 @@ fn save_config_in(meta_dir: &Path, dirs: Vec<String>) -> Result<FtsConfig, Strin
     }
     clean.sort();
     let cfg = FtsConfig { dirs: clean };
-    static CONFIG_WRITE: Mutex<()> = Mutex::new(());
     let _guard = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     atomic_write_json(&meta_dir.join("fts_config.json"), &cfg)?;
     Ok(cfg)
@@ -627,7 +628,7 @@ pub fn set_config(dirs: Vec<String>) -> Result<Value, String> {
 }
 
 pub fn rebuild_index(force_full: bool) -> Result<Value, String> {
-    let root = fs::canonicalize(NAS_ROOT).unwrap_or_else(|_| PathBuf::from(NAS_ROOT));
+    let root = fs::canonicalize(crate::paths::nas_root()).unwrap_or_else(|_| crate::paths::nas_root().to_path_buf());
     rebuild_index_in(&default_fts_dir(), &root, force_full)
 }
 
