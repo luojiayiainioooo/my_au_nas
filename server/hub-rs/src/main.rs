@@ -4,8 +4,11 @@ mod auth;
 mod backup;
 mod dedup;
 mod dropbox;
+mod edge_gateway;
+mod edge_proxy;
 mod grants;
 mod mcp;
+mod prism_relay;
 mod process;
 mod proxy;
 mod share;
@@ -1806,7 +1809,9 @@ async fn run() {
         }
     };
 
-    let mut protected_router: Router = routes().with_state(state.clone());
+    let mut protected_router: Router = routes()
+        .with_state(state.clone())
+        .merge(edge_gateway::admin_routes());
     let mut public_grant_router: Option<Router> = None;
     if let Some(store) = grant_store {
         protected_router = protected_router
@@ -1833,7 +1838,10 @@ async fn run() {
             if let Some(pub_r) = public_grant_router.clone() {
                 tls_router = tls_router.merge(pub_r);
             }
-            // 最外层统一施加 IP 封禁 + TLS 128 并发闸门，公开短链同样受控
+            tls_router = tls_router
+                .merge(prism_relay::routes())
+                .merge(edge_proxy::routes());
+            // 最外层统一施加 IP 封禁 + TLS 128 并发闸门，公开短链与盲中继同样受控
             let tls_router = tls_router.layer(middleware::from_fn_with_state(
                 auth::Gate::new(&state, true),
                 auth::outer_net_guard,
@@ -1868,6 +1876,9 @@ async fn run() {
     if let Some(pub_r) = public_grant_router {
         lan_router = lan_router.merge(pub_r);
     }
+    lan_router = lan_router
+        .merge(prism_relay::routes())
+        .merge(edge_proxy::routes());
     let lan_router = lan_router.layer(middleware::from_fn_with_state(
         auth::Gate::new(&state, false),
         auth::outer_net_guard,

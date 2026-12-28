@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -508,6 +509,26 @@ fun SettingsScreen(
 
         // 客户端专属：学习与离线缓存管理
         EditionRuntime.RenderClientStudyCacheSettingsCard()
+
+        // 客户端专属：户外边缘连接网关（TCP 隧道 / HTTP 反代 / 安卓业务底座）
+        var showEdgeGateway by remember { mutableStateOf(false) }
+        IosGroupedSection(title = "户外连接网关") {
+            IosGroupedRow(
+                title = "Edge Gateway（TCP 隧道 / HTTP 反代）",
+                subtitle = "管理自有软件与安卓业务后端公网入口",
+                icon = Icons.Rounded.Public,
+                iconTint = LiquidPalette.FireflyTeal,
+                showDivider = false,
+                onClick = { showEdgeGateway = true },
+                trailing = { SettingsChevron() }
+            )
+        }
+        if (showEdgeGateway) {
+            EdgeGatewayDialog(
+                config = config,
+                onDismiss = { showEdgeGateway = false }
+            )
+        }
 
         ConfigBackupSection(edited = { buildEdited() }) { imported ->
             onSave(imported)

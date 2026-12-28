@@ -1316,6 +1316,89 @@ class HomeHubClient {
         )
     }
 
+    // ===== 户外边缘连接网关（Edge Gateway：TCP 隧道 & HTTP 子路径反代） =====
+
+    suspend fun fetchEdgeApps(host: String, port: Int, token: String): Result<EdgeGatewayState> = runCatching {
+        val j = requestJson(statusHttp, host, port, "/api/edge/apps", token, defaultErr = "获取户外连接网关列表失败")
+        val arr = j.optJSONArray("apps")
+        val list = ArrayList<EdgeAppItem>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list += EdgeAppItem(
+                    id = o.optString("id", ""),
+                    name = o.optString("name", ""),
+                    kind = o.optString("kind", "http_proxy"),
+                    upstream = o.optString("upstream", ""),
+                    publicMode = o.optBoolean("public_mode", false),
+                    enabled = o.optBoolean("enabled", true),
+                    maxConns = o.optInt("max_conns", 4),
+                    createdAt = o.optLong("created_at", 0L),
+                    publicUrl = o.optString("public_url", ""),
+                    activeConns = o.optInt("active_conns", 0),
+                    totalRequests = o.optLong("total_requests", 0L),
+                    bytesIn = o.optLong("bytes_in", 0L),
+                    bytesOut = o.optLong("bytes_out", 0L)
+                )
+            }
+        }
+        EdgeGatewayState(
+            ddnsHost = j.optString("ddns_host", ""),
+            tlsPort = j.optInt("tls_port", 29443),
+            certPin = j.optString("cert_pin", ""),
+            localBizPortRange = j.optString("local_biz_port_range", "18000-19999"),
+            apps = list
+        )
+    }
+
+    suspend fun createEdgeApp(
+        host: String,
+        port: Int,
+        token: String,
+        id: String,
+        name: String,
+        kind: String,
+        upstream: String,
+        publicMode: Boolean,
+        maxConns: Int
+    ): Result<EdgeCreateResult> = runCatching {
+        val body = JSONObject()
+            .put("id", id.trim())
+            .put("name", name.trim())
+            .put("kind", kind)
+            .put("upstream", upstream.trim())
+            .put("public_mode", publicMode)
+            .put("max_conns", maxConns)
+        val j = requestJson(statusHttp, host, port, "/api/edge/apps/create", token, body, defaultErr = "创建户外接入应用失败")
+        EdgeCreateResult(
+            id = j.optString("id", id),
+            kind = j.optString("kind", kind),
+            upstream = j.optString("upstream", upstream),
+            publicMode = j.optBoolean("public_mode", publicMode),
+            token = j.optString("token", ""),
+            publicUrl = j.optString("public_url", ""),
+            certPin = j.optString("cert_pin", "")
+        )
+    }
+
+    suspend fun toggleEdgeApp(host: String, port: Int, token: String, id: String, enabled: Boolean): Result<Boolean> = runCatching {
+        val body = JSONObject().put("id", id).put("enabled", enabled)
+        requestJson(statusHttp, host, port, "/api/edge/apps/toggle", token, body, defaultErr = "切换应用启停状态失败")
+        true
+    }
+
+    suspend fun deleteEdgeApp(host: String, port: Int, token: String, id: String): Result<Boolean> = runCatching {
+        val body = JSONObject().put("id", id)
+        requestJson(statusHttp, host, port, "/api/edge/apps/delete", token, body, defaultErr = "删除户外接入应用失败")
+        true
+    }
+
+    suspend fun rotateEdgeAppToken(host: String, port: Int, token: String, id: String): Result<String> = runCatching {
+        val body = JSONObject().put("id", id)
+        val j = requestJson(statusHttp, host, port, "/api/edge/apps/rotate_token", token, body, defaultErr = "轮换应用令牌失败")
+        j.optString("token", "").ifBlank { error("服务端未返回新令牌") }
+    }
+
     private fun parseStatus(j: JSONObject): TerminalStatus {
         val b = j.optJSONObject("battery")
         val s = j.optJSONObject("storage")
@@ -1355,3 +1438,40 @@ class HomeHubClient {
         )
     }
 }
+
+/** 户外边缘连接网关单个接入应用状态 */
+data class EdgeAppItem(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val upstream: String,
+    val publicMode: Boolean,
+    val enabled: Boolean,
+    val maxConns: Int,
+    val createdAt: Long,
+    val publicUrl: String,
+    val activeConns: Int,
+    val totalRequests: Long,
+    val bytesIn: Long,
+    val bytesOut: Long
+)
+
+/** 户外边缘连接网关整体快照 */
+data class EdgeGatewayState(
+    val ddnsHost: String,
+    val tlsPort: Int,
+    val certPin: String,
+    val localBizPortRange: String,
+    val apps: List<EdgeAppItem>
+)
+
+/** 创建户外接入应用时一次性返回的明文凭据结果 */
+data class EdgeCreateResult(
+    val id: String,
+    val kind: String,
+    val upstream: String,
+    val publicMode: Boolean,
+    val token: String,
+    val publicUrl: String,
+    val certPin: String
+)

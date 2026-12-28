@@ -90,9 +90,12 @@ fn denied(tls: bool) -> Response {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TlsMode(pub bool);
+
 /// 全站最外层网络防线：在受保护路由与公开能力短链（`/s/:id`、`/d/:id`）合并后统一执行，
 /// 保证已被封禁的公网 IP（含 IPv6 /64 桶）及 TLS 128 并发连接闸门绝不可被公开路由绕过，
-/// 并将 `Arc<SecurityGuard>` 注入请求扩展，供分享口令校验失败时计入暴力破解封禁。
+/// 并将 `Arc<SecurityGuard>` 与 `TlsMode` 注入请求扩展，供分享口令校验失败与反代 Cookie Secure 标志使用。
 pub async fn outer_net_guard(
     State(state): State<Gate>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -112,6 +115,7 @@ pub async fn outer_net_guard(
         None
     };
     req.extensions_mut().insert(state.security.clone());
+    req.extensions_mut().insert(TlsMode(state.tls));
     next.run(req).await
 }
 
@@ -142,6 +146,7 @@ pub async fn guard(
     let backup_route = path.starts_with("/api/hub/backup/");
     let cookie_ok = !tls && !backup_route && !path.starts_with("/api/ai/")
         && !path.starts_with("/api/mcp")
+        && !path.starts_with("/api/edge/")
         && !path.starts_with("/api/share/")
         && !path.starts_with("/api/drop/")
         && !path.starts_with("/api/nas/upload/")
